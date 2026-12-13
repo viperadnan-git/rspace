@@ -38,20 +38,6 @@ fn check() -> Option<Available> {
     Some(Available { version: update.version.to_string(), notes: update.body.clone() })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Hits the live latest.json: fetch + parse + pubkey + version compare.
-    #[test]
-    #[ignore = "network"]
-    fn updater_sees_the_published_release() {
-        let config = updater_config().expect("pubkey embedded");
-        let update = check_update("0.0.1".parse().unwrap(), config).expect("check succeeds");
-        assert!(update.is_some(), "an update is available vs 0.0.1");
-    }
-}
-
 /// Blocking; run off the main thread.
 fn install() -> bool {
     let Some(config) = updater_config() else { return false };
@@ -121,5 +107,19 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Hits the live latest.json: fetch + parse + pubkey + version compare.
+    #[test]
+    #[ignore = "network"]
+    fn updater_sees_the_published_release() {
+        let config = updater_config().expect("pubkey embedded");
+        let update = check_update("0.0.1".parse().unwrap(), config).expect("check succeeds");
+        assert!(update.is_some(), "an update is available vs 0.0.1");
     }
 }

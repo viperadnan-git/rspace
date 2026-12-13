@@ -25,18 +25,7 @@ impl Workspace {
     /// Open a new tab on the welcome screen in the focused group and focus it.
     /// Inherits the focused pane's column widths so it matches what's on screen.
     pub(crate) fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        let weak = cx.entity().downgrade();
-        let (sort, refresh_secs) = {
-            let s = self.store.get();
-            ((s.sort_field, s.sort_order), s.refresh_secs)
-        };
-        let cols = {
-            let e = self.explorer().read(cx);
-            (e.col_date_width(), e.col_size_width())
-        };
-        let id = self.next_tab_id;
-        self.next_tab_id += 1;
-        let tab = Self::build_tab(id, &weak, &self.app.service, sort, refresh_secs, cols, window, cx);
+        let tab = self.fresh_tab(window, cx);
         let group = self.active_group_mut();
         group.tabs.push(tab);
         let last = group.tabs.len() - 1;

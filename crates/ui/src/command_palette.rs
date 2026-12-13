@@ -161,13 +161,13 @@ impl CommandPaletteDelegate {
     pub(crate) fn new(
         previous_focus: FocusHandle,
         workspace: WeakEntity<Workspace>,
-        service: Service,
-        db: Db,
+        app: AppState,
         remotes: Vec<RemoteInfo>,
         current_remote: Option<String>,
         window: &mut Window,
         cx: &App,
     ) -> Self {
+        let AppState { service, db, .. } = app;
         let os = cx.platform_info().os;
         let mut items: Vec<Item> = action_defs(cx)
             .into_iter()
@@ -242,7 +242,7 @@ impl CommandPaletteDelegate {
                 fuzzy_match(query, &r.name).map(|m| (m.score, Row { candidate: make(r), positions: m.positions }))
             })
             .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0));
+        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         scored.into_iter().map(|(_, r)| r).collect()
     }
 

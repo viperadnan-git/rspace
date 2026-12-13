@@ -61,12 +61,14 @@ impl Workspace {
                 mode.cli_verb(is_dir),
                 &[&format!("{src_remote}:{path}"), &format!("{dst_remote}:{dst_path}")],
             );
-            let (from_remote, into_remote, into_dir) = (src_remote.clone(), dst_remote.clone(), dst_dir.clone());
+            let args = vec![
+                ArgValue::Path { remote: src_remote.clone(), path, is_dir },
+                ArgValue::Path { remote: dst_remote.clone(), path: dst_dir.clone(), is_dir: true },
+            ];
             let service = self.app.service.clone();
             self.spawn_job(verb, vec![source, destination], command, true, cx, move |group| {
-                let (service, from_remote, path, into_remote, into_dir) =
-                    (service.clone(), from_remote.clone(), path.clone(), into_remote.clone(), into_dir.clone());
-                async move { service.paste(from_remote, path, is_dir, into_remote, into_dir, mode, group).await }
+                let (service, args) = (service.clone(), args.clone());
+                async move { service.run_operation(mode.operation(), args, group).await }
             });
         }
     }
@@ -237,10 +239,8 @@ impl Workspace {
     pub(crate) fn spawn_sync(
         &mut self,
         mode: SyncMode,
-        src_remote: String,
-        src_path: String,
-        dst_remote: String,
-        dst_path: String,
+        (src_remote, src_path): (String, String),
+        (dst_remote, dst_path): (String, String),
         resync: bool,
         cx: &mut Context<Self>,
     ) {
@@ -483,8 +483,6 @@ impl Workspace {
             };
             let (src_remote, src_path, is_dir, mode) =
                 (clip.remote.clone(), entry.path.clone(), entry.is_dir, clip.mode);
-            let dst_remote = dst_remote.clone();
-            let dst_dir = dst_dir.clone();
             let dst_path = join_path(&dst_dir, &entry.name);
             let source = JobTarget::new(entry.name.clone(), src_remote.clone(), src_path.clone(), is_dir);
             let destination = JobTarget::new(entry.name.clone(), dst_remote.clone(), dst_path.clone(), is_dir);
@@ -492,11 +490,14 @@ impl Workspace {
                 mode.cli_verb(is_dir),
                 &[&format!("{src_remote}:{src_path}"), &format!("{dst_remote}:{dst_path}")],
             );
+            let args = vec![
+                ArgValue::Path { remote: src_remote.clone(), path: src_path, is_dir },
+                ArgValue::Path { remote: dst_remote.clone(), path: dst_dir.clone(), is_dir: true },
+            ];
             let service = self.app.service.clone();
             self.spawn_job(verb, vec![source, destination], command, true, cx, move |group| {
-                let (service, src_remote, src_path, dst_remote, dst_dir) =
-                    (service.clone(), src_remote.clone(), src_path.clone(), dst_remote.clone(), dst_dir.clone());
-                async move { service.paste(src_remote, src_path, is_dir, dst_remote, dst_dir, mode, group).await }
+                let (service, args) = (service.clone(), args.clone());
+                async move { service.run_operation(mode.operation(), args, group).await }
             });
         }
         if matches!(clip.mode, TransferMode::Move) {

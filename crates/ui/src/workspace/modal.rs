@@ -1,10 +1,12 @@
 //! The single active modal overlay (Zed's `ModalLayer`): one slot holds any
-//! modal as an `AnyView` plus its event subscription, replacing a field pair
-//! per modal kind. Action side-effects stay in the opener's subscription.
+//! modal as an `AnyView` plus its event subscription. Action side-effects live
+//! in the opener's subscription.
 
 use gpui::AnyView;
 
 use super::*;
+
+type DismissHook = Box<dyn Fn(&mut Workspace, &mut Context<Workspace>)>;
 
 /// The modal currently shown over the workspace. At most one is open at a time.
 pub(crate) struct ActiveModal {
@@ -14,7 +16,7 @@ pub(crate) struct ActiveModal {
     /// Render in a deferred layer (so it paints above sibling content).
     deferred: bool,
     /// Run on dismiss, before the view drops (e.g. stop an in-flight OAuth server).
-    on_dismiss: Option<Box<dyn Fn(&mut Workspace, &mut Context<Workspace>)>>,
+    on_dismiss: Option<DismissHook>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 

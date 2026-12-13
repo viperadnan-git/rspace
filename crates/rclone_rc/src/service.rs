@@ -68,7 +68,7 @@ impl TransferMode {
         }
     }
 
-    fn operation(self) -> Operation {
+    pub fn operation(self) -> Operation {
         match self {
             Self::Copy => Operation::Copy,
             Self::Move => Operation::Move,
@@ -124,9 +124,9 @@ impl Service {
         self.client.read().unwrap().clone()
     }
 
-    /// Restart the daemon: stop `rcd`, spawn a fresh one (unlocked and
-    /// limited as before), and swap in the new client so all service clones use
-    /// the new endpoint.
+    /// Restart the daemon: stop `rcd`, spawn a fresh one with the same launch
+    /// settings, and swap in the new client so all service clones use the new
+    /// endpoint.
     pub async fn restart_daemon(&self) -> Result<(), ServiceError> {
         let (daemon, client) = (self.daemon.clone(), self.client.clone());
         let (tx, rx) = oneshot::channel();
@@ -340,23 +340,6 @@ impl Service {
     pub async fn run_operation(&self, op: Operation, args: Vec<ArgValue>, group: String) -> Result<u64, ServiceError> {
         let (method, params) = op.build(&args).ok_or(ServiceError::InvalidArgs(op.label()))?;
         self.submit(method, params, group).await
-    }
-
-    pub async fn paste(
-        &self,
-        src_remote: String,
-        src_path: String,
-        is_dir: bool,
-        dst_remote: String,
-        dst_dir: String,
-        mode: TransferMode,
-        group: String,
-    ) -> Result<u64, ServiceError> {
-        let args = vec![
-            ArgValue::Path { remote: src_remote, path: src_path, is_dir },
-            ArgValue::Path { remote: dst_remote, path: dst_dir, is_dir: true },
-        ];
-        self.run_operation(mode.operation(), args, group).await
     }
 
     pub async fn move_to(

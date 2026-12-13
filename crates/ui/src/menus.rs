@@ -117,7 +117,7 @@ impl Workspace {
             sel.iter().map(|e| format!("{}:{}", remote, e.path)).collect()
         };
 
-        let spec = MenuSpec::new()
+        MenuSpec::new()
             .when(single && entry.is_dir, |m| {
                 let (e, r) = (entry.clone(), remote.clone());
                 m.item("ctx-open", "Open", "icons/folder_open.svg", move |this, _, cx| {
@@ -152,14 +152,13 @@ impl Workspace {
                 move |this, _, cx| this.copy_to_clipboard(paths.join("\n"), cx),
             )
             .separator()
-            .danger("ctx-delete", count("Delete"), "icons/trash.svg", |this, _, cx| this.request_delete_selected(cx));
-
-        spec
+            .danger("ctx-delete", count("Delete"), "icons/trash.svg", |this, _, cx| this.request_delete_selected(cx))
     }
 
     pub(crate) fn tab_menu_spec(&self, id: usize) -> MenuSpec {
         let pinned = self.is_tab_pinned(id);
-        let spec = MenuSpec::new()
+
+        MenuSpec::new()
             .item("tab-pin", if pinned { "Unpin Tab" } else { "Pin Tab" }, "icons/pin.svg", move |this, _, cx| {
                 this.toggle_pin_tab(id, cx)
             })
@@ -170,14 +169,14 @@ impl Workspace {
             .item("tab-close-right", "Close to the Right", "icons/x.svg", move |this, w, cx| {
                 this.close_tabs_to_right(id, w, cx)
             })
-            .item("tab-close-all", "Close All", "icons/trash.svg", move |this, w, cx| this.close_all_tabs(id, w, cx));
-        spec
+            .item("tab-close-all", "Close All", "icons/trash.svg", move |this, w, cx| this.close_all_tabs(id, w, cx))
     }
 
     pub(crate) fn remote_menu_spec(&self, name: String) -> MenuSpec {
         let pinned = self.is_pinned(&name);
         let mounted = self.mounted.contains(&name);
-        let spec = MenuSpec::new()
+
+        MenuSpec::new()
             .item("rm-open", "Open", "icons/folder_open.svg", {
                 let name = name.clone();
                 move |this, _, cx| {
@@ -222,8 +221,7 @@ impl Workspace {
             .danger("rm-delete", "Delete remote", "icons/trash.svg", {
                 let name = name.clone();
                 move |this, _, cx| this.request_delete_remote(name.clone(), cx)
-            });
-        spec
+            })
     }
 
     /// The task-row menu, over the current task selection. One job → the full
@@ -247,7 +245,7 @@ impl Workspace {
                 .collect()
         };
 
-        let spec = if let [t] = sel.as_slice() {
+        if let [t] = sel.as_slice() {
             let (id, command, targets) = (t.id, t.command.clone(), t.targets.clone());
             let (src, dst) = (targets.first().cloned(), targets.get(1).cloned());
             MenuSpec::new()
@@ -321,13 +319,13 @@ impl Workspace {
                         this.remove_selected_tasks(&ids, cx)
                     })
                 })
-        };
-        spec
+        }
     }
 
     pub(crate) fn bg_menu_spec(&self, cx: &mut Context<Self>) -> MenuSpec {
         let dir_path = self.copy_text(cx);
-        let spec = MenuSpec::new()
+
+        MenuSpec::new()
             .item("bg-new-folder", "New folder", "icons/new_folder.svg", |this, _, cx| this.begin_new_folder(cx))
             .item("bg-upload", "Upload", "icons/upload.svg", |this, _, cx| this.begin_upload(cx))
             .when(self.clipboard.is_some(), |m| {
@@ -336,8 +334,7 @@ impl Workspace {
             .item("bg-refresh", "Refresh", "icons/refresh.svg", |this, _, cx| this.force_reload_entries(cx))
             .item("bg-copy-path", "Copy path", "icons/copy.svg", move |this, _, cx| {
                 this.copy_to_clipboard(dir_path.clone(), cx)
-            });
-        spec
+            })
     }
 }
 

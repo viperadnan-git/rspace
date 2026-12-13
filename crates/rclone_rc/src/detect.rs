@@ -92,10 +92,10 @@ fn known_locations() -> Vec<PathBuf> {
             dirs.push(Path::new(&home).join(".local/bin"));
         }
     }
-    if cfg!(windows) {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            dirs.push(Path::new(&local).join("Microsoft\\WinGet\\Links"));
-        }
+    if cfg!(windows)
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+    {
+        dirs.push(Path::new(&local).join("Microsoft\\WinGet\\Links"));
     }
     dirs.into_iter().map(|d| d.join(BIN)).collect()
 }

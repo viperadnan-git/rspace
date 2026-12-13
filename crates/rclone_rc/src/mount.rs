@@ -31,17 +31,13 @@ const MOUNT_CMD: &str = "mount";
 /// too (better app compatibility, more disk); `Off`/`Minimal` are near read-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum CacheMode {
     Off,
     Minimal,
+    #[default]
     Writes,
     Full,
-}
-
-impl Default for CacheMode {
-    fn default() -> Self {
-        Self::Writes
-    }
 }
 
 impl CacheMode {

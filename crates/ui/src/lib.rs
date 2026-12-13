@@ -49,7 +49,9 @@ use gpui::{
     rgb, rgba, size, svg, uniform_list,
 };
 use gpui_platform::application;
-use rspace_core::{Db, Paths, SettingsStore, SortField, SortOrder, UiState, dir_size, mount_root, mounted_path};
+use rspace_core::{
+    Db, Paths, Settings, SettingsStore, SortField, SortOrder, UiState, dir_size, mount_root, mounted_path,
+};
 use rspace_rclone_rc::{
     ArgKind, ArgSpec, ArgValue, ConfigPaths, DiffEntry, DiffState, Entry, InfoOp, InfoResult, Matcher, MountConfig,
     Operation, Provider, RemoteInfo, RemoteOption, Service, ServiceError, SyncMode, TransferMode,
@@ -239,8 +241,8 @@ struct SyncState {
     bisync_resync: bool,
 }
 
-/// The app's shared, cheap-to-clone dependencies, bundled so the workspace holds
-/// one field instead of three; cloned out to async tasks as needed.
+/// The app's shared, cheap-to-clone dependencies; cloned out to async tasks as
+/// needed.
 #[derive(Clone)]
 struct AppState {
     service: Service,
@@ -248,8 +250,8 @@ struct AppState {
     paths: Paths,
 }
 
-/// One browse context — the unit a tab owns: its [`Pane`] (explorer + action bar
-/// + the location/history it's browsing). Lives in a [`PaneGroup`]; the workspace
+/// One browse context — the unit a tab owns: its [`Pane`] (explorer, action bar,
+/// and the location/history it's browsing). Lives in a [`PaneGroup`]; the workspace
 /// renders the active tab of each group.
 struct Tab {
     /// Stable identity (survives reordering on pin/unpin); used to track the
@@ -353,15 +355,14 @@ struct Workspace {
 
 impl Workspace {
     fn new(
-        service: Service,
+        app: AppState,
         rclone_bin: String,
         version: String,
-        paths: Paths,
         store: SettingsStore,
-        db: Db,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let AppState { service, db, paths } = app;
         let focus = cx.focus_handle();
         let ui = db.load_ui();
         let pinned = db.load_pinned();
@@ -397,20 +398,10 @@ impl Workspace {
         let toasts = cx.new(|cx| Toasts::new(window, cx));
         let weak = cx.entity().downgrade();
         let settings = store.get();
-        let (sort_field, sort_order, refresh_secs) = (settings.sort_field, settings.sort_order, settings.refresh_secs);
         let sidebar = cx.new(|cx| Sidebar::new(weak.clone(), sidebar_width, cx));
         sidebar.focus_handle(cx).focus(window, cx);
         let sidebar_sub = cx.subscribe(&sidebar, Self::on_sidebar_event);
-        let tab = Self::build_tab(
-            0,
-            &weak,
-            &service,
-            (sort_field, sort_order),
-            refresh_secs,
-            (col_date_width, col_size_width),
-            window,
-            cx,
-        );
+        let tab = Self::build_tab(0, &weak, &service, settings, (col_date_width, col_size_width), window, cx);
         let (first_explorer, first_action_bar) = {
             let pane = tab.pane.read(cx);
             (pane.explorer.clone(), pane.action_bar.clone())
@@ -545,20 +536,33 @@ impl Workspace {
         this
     }
 
-    /// Build a fresh browse-context tab (welcome screen; no remote open). Shared
-    /// by `new` (first tab) and the new-tab action.
+    /// Build a fresh browse-context tab (welcome screen; no remote open), sorted
+    /// and refreshed per `settings`, with `cols` column widths.
     fn build_tab(
         id: usize,
         weak: &WeakEntity<Workspace>,
         service: &Service,
-        sort: (SortField, SortOrder),
-        refresh_secs: u64,
+        settings: &Settings,
         cols: (Pixels, Pixels),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Tab {
-        let (pane, explorer_sub) = Pane::new(weak, service, sort, refresh_secs, cols, window, cx);
+        let sort = (settings.sort_field, settings.sort_order);
+        let (pane, explorer_sub) = Pane::new(weak, service, sort, settings.refresh_secs, cols, window, cx);
         Tab { id, pinned: false, pane, _explorer_sub: explorer_sub }
+    }
+
+    /// A fresh tab matching the focused pane's column widths, so it matches
+    /// what's on screen.
+    fn fresh_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Tab {
+        let weak = cx.entity().downgrade();
+        let cols = {
+            let e = self.explorer().read(cx);
+            (e.col_date_width(), e.col_size_width())
+        };
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        Self::build_tab(id, &weak, &self.app.service, self.store.get(), cols, window, cx)
     }
 
     fn active_group(&self) -> &PaneGroup {

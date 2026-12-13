@@ -13,23 +13,14 @@ impl Workspace {
         }
         let previous_focus = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let workspace = cx.entity().downgrade();
-        let service = self.app.service.clone();
-        let db = self.app.db.clone();
+        let app = self.app.clone();
         // Pinned-first (pin order preserved), matching the sidebar; the palette's
         // stable fuzzy sort keeps this order on empty query and score ties.
         let remotes = self.ordered_remotes();
         let current_remote = self.open_remote(cx);
         let palette = cx.new(|cx| {
-            let delegate = CommandPaletteDelegate::new(
-                previous_focus,
-                workspace,
-                service,
-                db,
-                remotes,
-                current_remote,
-                window,
-                cx,
-            );
+            let delegate =
+                CommandPaletteDelegate::new(previous_focus, workspace, app, remotes, current_remote, window, cx);
             Picker::new(delegate, window, cx)
         });
         let sub = cx.subscribe(&palette, |this, _, _: &DismissEvent, cx| this.close_modal(cx));
@@ -196,10 +187,10 @@ impl Workspace {
         let mut action = Some(action);
         let sub = cx.subscribe(&modal, move |this, _, event, cx| {
             this.modal = None;
-            if let confirm::ConfirmEvent::Accepted = event {
-                if let Some(action) = action.take() {
-                    action(this, cx);
-                }
+            if let confirm::ConfirmEvent::Accepted = event
+                && let Some(action) = action.take()
+            {
+                action(this, cx);
             }
             cx.notify();
         });
@@ -287,14 +278,14 @@ impl Workspace {
         let rx =
             cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                if let Some(dir) = paths.into_iter().next() {
-                    this.update(cx, |this, cx| {
-                        this.store.update(|s| s.download_dir = Some(dir.to_string_lossy().into_owned()));
-                        cx.notify();
-                    })
-                    .ok();
-                }
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                this.update(cx, |this, cx| {
+                    this.store.update(|s| s.download_dir = Some(dir.to_string_lossy().into_owned()));
+                    cx.notify();
+                })
+                .ok();
             }
         })
         .detach();

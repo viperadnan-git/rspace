@@ -187,13 +187,18 @@ impl TasksPane {
 
         let (primary, primary_color, secondary): (SharedString, u32, String) = match &status {
             TaskStatus::Running if total > 0 => {
-                let speed_s = (speed > 0.0).then(|| format!(" · {}/s", human_size(speed as i64))).unwrap_or_default();
-                let eta = (speed > 0.0 && total > bytes)
-                    .then(|| format!(" · {} left", human_duration(((total - bytes) as f64 / speed * 1000.0) as u64)))
-                    .unwrap_or_default();
-                let files = (total_transfers > 1)
-                    .then(|| format!(" · {transfers}/{total_transfers} files"))
-                    .unwrap_or_default();
+                let speed_s =
+                    if speed > 0.0 { format!(" · {}/s", human_size(speed as i64)) } else { Default::default() };
+                let eta = if speed > 0.0 && total > bytes {
+                    format!(" · {} left", human_duration(((total - bytes) as f64 / speed * 1000.0) as u64))
+                } else {
+                    Default::default()
+                };
+                let files = if total_transfers > 1 {
+                    format!(" · {transfers}/{total_transfers} files")
+                } else {
+                    Default::default()
+                };
                 (
                     format!("{}%", (pct * 100.0).round() as u32).into(),
                     FG,

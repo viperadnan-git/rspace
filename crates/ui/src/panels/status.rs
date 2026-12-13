@@ -208,46 +208,6 @@ impl Workspace {
         })
     }
 
-    /// A status-bar dock-panel toggle: an icon, highlighted when its panel shows,
-    /// like Zed's bottom-right panel buttons. `extra` adds trailing content (the
-    /// Tasks toggle's live job badges).
-    fn panel_toggle(
-        &self,
-        id: &'static str,
-        icon: &'static str,
-        label: &'static str,
-        on: bool,
-        enabled: bool,
-        tip: impl Into<SharedString>,
-        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-        extra: Option<AnyElement>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let color = if on {
-            FG
-        } else if enabled {
-            FG_MUTED
-        } else {
-            FG_SUBTLE
-        };
-        let tip: SharedString = tip.into();
-        h_flex()
-            .id(id)
-            .gap_1()
-            .px_1p5()
-            .py(px(2.0))
-            .rounded_md()
-            .cursor_pointer()
-            .text_color(rgb(color))
-            .when(on, |el| el.bg(rgba(SELECT_MUTED)))
-            .hover(|s| s.bg(rgba(OVERLAY)))
-            .tooltip(tooltip_text(tip))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)))
-            .child(svg().path(icon).size(rem(14.0)).flex_shrink_0().text_color(rgb(color)))
-            .child(label)
-            .children(extra)
-    }
-
     fn tasks_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // Only the actionable counts in the status bar — running and failed; the
         // full breakdown lives in the Tasks panel.
@@ -262,16 +222,24 @@ impl Workspace {
                 .into_any_element()
         });
         let tip = format!("Tasks ({})", if cfg!(target_os = "macos") { "\u{2318}T" } else { "Ctrl T" });
-        self.panel_toggle(
-            "tasks-toggle",
-            "icons/tasks.svg",
-            "Tasks",
-            self.dock_is(Panel::Tasks),
-            true,
-            tip,
-            |this, _, cx| this.toggle_panel(Panel::Tasks, cx),
-            badges,
-            cx,
-        )
+        // A dock-panel toggle like Zed's bottom-right panel buttons: highlighted
+        // while its panel shows.
+        let on = self.dock_is(Panel::Tasks);
+        let color = if on { FG } else { FG_MUTED };
+        h_flex()
+            .id("tasks-toggle")
+            .gap_1()
+            .px_1p5()
+            .py(px(2.0))
+            .rounded_md()
+            .cursor_pointer()
+            .text_color(rgb(color))
+            .when(on, |el| el.bg(rgba(SELECT_MUTED)))
+            .hover(|s| s.bg(rgba(OVERLAY)))
+            .tooltip(tooltip_text(tip))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_panel(Panel::Tasks, cx)))
+            .child(svg().path("icons/tasks.svg").size(rem(14.0)).flex_shrink_0().text_color(rgb(color)))
+            .child("Tasks")
+            .children(badges)
     }
 }

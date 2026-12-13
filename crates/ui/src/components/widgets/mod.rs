@@ -231,15 +231,15 @@ pub fn focus_once(done: &mut bool, handle: &FocusHandle, window: &mut Window, cx
 pub fn pick_file_into<V: 'static>(input: Entity<TextInput>, cx: &mut Context<V>) {
     let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
     cx.spawn(async move |this, cx| {
-        if let Ok(Ok(Some(paths))) = rx.await {
-            if let Some(p) = paths.into_iter().next() {
-                let text = p.to_string_lossy().into_owned();
-                this.update(cx, |_, cx| {
-                    input.update(cx, |i, cx| i.set_text(text, cx));
-                    cx.notify();
-                })
-                .ok();
-            }
+        if let Ok(Ok(Some(paths))) = rx.await
+            && let Some(p) = paths.into_iter().next()
+        {
+            let text = p.to_string_lossy().into_owned();
+            this.update(cx, |_, cx| {
+                input.update(cx, |i, cx| i.set_text(text, cx));
+                cx.notify();
+            })
+            .ok();
         }
     })
     .detach();

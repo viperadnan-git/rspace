@@ -128,7 +128,7 @@ fn classify(name: &str) -> Option<PreviewKind> {
         "webp" => PreviewKind::Image(ImageFormat::Webp),
         "bmp" => PreviewKind::Image(ImageFormat::Bmp),
         "tif" | "tiff" => PreviewKind::Image(ImageFormat::Tiff),
-        ext if ext == "svg" => PreviewKind::Image(ImageFormat::Svg),
+        "svg" => PreviewKind::Image(ImageFormat::Svg),
         ext if TEXT_EXTS.contains(&ext) => PreviewKind::Text,
         _ => return None,
     })

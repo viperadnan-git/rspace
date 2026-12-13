@@ -67,10 +67,10 @@ where
         if let Some(data) = self.data.as_mut() {
             f(data);
         }
-        if let Some(key) = self.current.clone() {
-            if let Some(v) = self.cache.get_mut(&key) {
-                f(v);
-            }
+        if let Some(key) = self.current.clone()
+            && let Some(v) = self.cache.get_mut(&key)
+        {
+            f(v);
         }
     }
 

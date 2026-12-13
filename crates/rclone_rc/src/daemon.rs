@@ -116,10 +116,9 @@ async fn spawn_healthy(
         .env("RCLONE_RC_PASS", &pass)
         // Serve remote objects over the same HTTP endpoint for file previews.
         .arg("--rc-serve");
-    // Job expiry stays at rclone's 60s default: every rc call (polls and
-    // listings included) is registered as a job with its output, so a long
-    // expiry grows rcd's memory without bound. Finished-task history lives in
-    // the UI instead.
+    // Job expiry is rclone's 60s default: every rc call (polls and listings
+    // included) is registered as a job with its output, so a long expiry grows
+    // rcd's memory without bound. Finished-task history lives in the UI.
     if let Some(rate) = bwlimit {
         cmd.arg("--bwlimit").arg(rate);
     }

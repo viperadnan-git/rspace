@@ -80,7 +80,7 @@ impl Toasts {
     /// it fades after a TTL; otherwise it stays until the user dismisses it.
     /// Falls back to a fresh toast if the pending one was dismissed.
     pub(crate) fn resolve(&mut self, id: usize, body: ToastBody, auto_dismiss: bool, cx: &mut Context<Self>) {
-        let ttl = auto_dismiss.then(|| if matches!(body, ToastBody::Info { .. }) { INFO_TTL } else { TOAST_TTL });
+        let ttl = auto_dismiss.then_some(if matches!(body, ToastBody::Info { .. }) { INFO_TTL } else { TOAST_TTL });
         match self.items.iter_mut().find(|t| t.id == id) {
             Some(t) => t.body = body,
             None => {

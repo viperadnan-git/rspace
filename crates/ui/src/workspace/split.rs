@@ -29,20 +29,8 @@ impl Workspace {
 
     /// A fresh tab showing the same location as the focused one.
     fn clone_focused_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Tab {
-        let weak = cx.entity().downgrade();
-        let (sort, refresh_secs) = {
-            let s = self.store.get();
-            ((s.sort_field, s.sort_order), s.refresh_secs)
-        };
-        let (cols, remote, path) = {
-            let p = self.focused_pane();
-            let p = p.read(cx);
-            let e = p.explorer.read(cx);
-            ((e.col_date_width(), e.col_size_width()), p.open_remote.clone(), p.path.clone())
-        };
-        let id = self.next_tab_id;
-        self.next_tab_id += 1;
-        let tab = Self::build_tab(id, &weak, &self.app.service, sort, refresh_secs, cols, window, cx);
+        let (remote, path) = (self.open_remote(cx), self.open_path(cx));
+        let tab = self.fresh_tab(window, cx);
         if let Some(remote) = remote {
             tab.pane.update(cx, |pane, cx| {
                 pane.open_remote = Some(remote.clone());
@@ -121,7 +109,8 @@ impl Workspace {
     /// The two endpoints (`src_remote`, `src_path`, `dst_remote`, `dst_path`) for a
     /// compare or sync — left is source, right is destination. `None` (with a toast
     /// naming `action`) when the view isn't split or a pane has no folder open.
-    fn pane_endpoints(&mut self, action: &str, cx: &mut Context<Self>) -> Option<(String, String, String, String)> {
+    /// The `(remote, path)` open in the left and right panes.
+    fn pane_endpoints(&mut self, action: &str, cx: &mut Context<Self>) -> Option<((String, String), (String, String))> {
         if self.groups.len() < 2 {
             return None;
         }
@@ -134,7 +123,7 @@ impl Workspace {
             (p.open_remote.clone(), p.path.clone())
         };
         match (lr, rr) {
-            (Some(lr), Some(rr)) => Some((lr, lp, rr, rp)),
+            (Some(lr), Some(rr)) => Some(((lr, lp), (rr, rp))),
             _ => {
                 self.toast_sticky(format!("Open a folder in both panes to {action}"), true, cx);
                 None
@@ -163,7 +152,7 @@ impl Workspace {
     /// rclone's own logic for the chosen mode, then overlay the result onto both
     /// file lists.
     pub(crate) fn run_compare(&mut self, cx: &mut Context<Self>) {
-        let Some((lr, lp, rr, rp)) = self.pane_endpoints("compare", cx) else {
+        let Some(((lr, lp), (rr, rp))) = self.pane_endpoints("compare", cx) else {
             return;
         };
         let left_ex = self.groups[0].active_tab().pane.read(cx).explorer.clone();
@@ -218,7 +207,7 @@ impl Workspace {
     /// Destructive modes confirm first; the compare result is the preview.
     pub(crate) fn start_sync(&mut self, cx: &mut Context<Self>) {
         let (mode, resync) = (self.sync.mode, self.sync.bisync_resync);
-        let Some((lr, lp, rr, rp)) = self.pane_endpoints("sync", cx) else {
+        let Some((src, dst)) = self.pane_endpoints("sync", cx) else {
             return;
         };
         if mode.destructive() {
@@ -237,11 +226,11 @@ impl Workspace {
                 message.to_string(),
                 mode.label(),
                 true,
-                move |this, cx| this.spawn_sync(mode, lr, lp, rr, rp, resync, cx),
+                move |this, cx| this.spawn_sync(mode, src, dst, resync, cx),
                 cx,
             );
         } else {
-            self.spawn_sync(mode, lr, lp, rr, rp, resync, cx);
+            self.spawn_sync(mode, src, dst, resync, cx);
         }
     }
 

@@ -99,10 +99,10 @@ impl Sidebar {
     /// passes the current ordered list so this never re-reads the workspace
     /// while the workspace is mid-update.
     pub(crate) fn select_by_name(&mut self, name: Option<&str>, ordered: &[RemoteInfo]) {
-        if let Some(name) = name {
-            if let Some(ix) = ordered.iter().position(|r| r.name == name) {
-                self.remote_sel = ix;
-            }
+        if let Some(name) = name
+            && let Some(ix) = ordered.iter().position(|r| r.name == name)
+        {
+            self.remote_sel = ix;
         }
     }
 

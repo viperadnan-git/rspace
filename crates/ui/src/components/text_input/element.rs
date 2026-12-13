@@ -141,10 +141,10 @@ impl Element for TextElement {
         let line = prepaint.line.take().unwrap();
         let text_origin = point(prepaint.origin, bounds.top());
         line.paint(text_origin, window.line_height(), gpui::TextAlign::Left, None, window, cx).ok();
-        if focus.is_focused(window) {
-            if let Some(cursor) = prepaint.cursor.take() {
-                window.paint_quad(cursor);
-            }
+        if focus.is_focused(window)
+            && let Some(cursor) = prepaint.cursor.take()
+        {
+            window.paint_quad(cursor);
         }
         self.input.update(cx, |input, _| {
             input.last_layout = Some(line);

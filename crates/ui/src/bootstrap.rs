@@ -231,7 +231,7 @@ pub fn run(startup: Startup) {
                     _ => (String::new(), String::new()),
                 };
                 let task = cx.open_window(options, |window, cx| {
-                    cx.new(|cx| Workspace::new(service, rclone_bin, version, paths, store, db, window, cx))
+                    cx.new(|cx| Workspace::new(AppState { service, db, paths }, rclone_bin, version, store, window, cx))
                 });
                 quit_unless_opened(task, cx);
             }
