@@ -48,9 +48,3 @@ lto = "fat"           # cross-crate dead-code elimination + inlining
 codegen-units = 1     # best whole-program optimization / smallest output
 strip = true          # drop symbols
 # panic = "abort" omitted: gpui relies on unwinding.
-
-[workspace.lints.rust]
-unsafe_op_in_unsafe_fn = "warn"
-
-[workspace.lints.clippy]
-all = { level = "warn", priority = -1 }

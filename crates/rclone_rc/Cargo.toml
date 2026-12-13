@@ -21,6 +21,3 @@ tokio = { workspace = true, features = ["process", "time", "rt", "sync", "signal
 [dev-dependencies]
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-
-[lints]
-workspace = true
