@@ -26,7 +26,8 @@ binaries = [{ path = "rspace", main = true }]
 icons = ["resources/rspace.icns", "resources/icon.ico", "resources/app-icon.png"]
 
 [package.metadata.packager.macos]
-minimum-system-version = "11.0"
+# gpui compiles its Metal shaders for macOS 12 (gpui_platform_apple's build.rs).
+minimum-system-version = "12.0"
 # Ad-hoc sign the assembled bundle. Without this only the linker's signature is
 # present, which promises a _CodeSignature the bundle doesn't have, and macOS
 # rejects the download as "damaged". Notarization is skipped (no Apple account),
