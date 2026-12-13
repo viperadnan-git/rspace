@@ -311,6 +311,12 @@ impl RcClient {
         Ok(())
     }
 
+    /// Startup readiness probe: [`Self::noop`] without failure logging, since
+    /// connection refusals are expected until the daemon binds its port.
+    pub(crate) async fn is_ready(&self) -> bool {
+        self.call_inner::<Value>("rc/noop", &json!({})).await.is_ok()
+    }
+
     pub async fn list_remotes(&self) -> Result<Vec<String>, RcError> {
         #[derive(serde::Deserialize)]
         struct Remotes {

@@ -7,10 +7,10 @@ use std::time::Duration;
 #[cfg(unix)]
 pub(crate) fn terminate(pid: u32) {
     let pid = pid.to_string();
-    let _ = std::process::Command::new("kill").args(["-TERM", &pid]).status();
+    kill("-TERM", &pid);
     std::thread::sleep(Duration::from_millis(500));
     if is_alive(&pid) {
-        let _ = std::process::Command::new("kill").args(["-KILL", &pid]).status();
+        kill("-KILL", &pid);
     }
 }
 
@@ -18,7 +18,7 @@ pub(crate) fn terminate(pid: u32) {
 /// itself on this, where SIGKILL would orphan a hung NFS mount.
 #[cfg(unix)]
 pub(crate) fn signal_term(pid: u32) {
-    let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    kill("-TERM", &pid.to_string());
 }
 
 #[cfg(windows)]
@@ -28,11 +28,18 @@ pub(crate) fn signal_term(pid: u32) {
 
 #[cfg(unix)]
 fn is_alive(pid: &str) -> bool {
+    kill("-0", pid)
+}
+
+/// Run `kill <signal> <pid>`; true if it succeeded. Its stderr is discarded: a
+/// pid that has already exited ("No such process") is an expected answer here.
+#[cfg(unix)]
+fn kill(signal: &str, pid: &str) -> bool {
     std::process::Command::new("kill")
-        .args(["-0", pid])
+        .args([signal, pid])
+        .stderr(std::process::Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success())
 }
 
 /// Whether `pid` is a running process. Used to tell a crashed run's leftovers

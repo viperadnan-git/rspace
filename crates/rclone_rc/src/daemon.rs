@@ -126,7 +126,7 @@ async fn spawn_healthy(rclone: &Path, pidfile: &Path) -> Result<(Child, RcClient
 async fn await_healthy(client: &RcClient, timeout: Duration) -> Result<(), DaemonError> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if client.noop().await.is_ok() {
+        if client.is_ready().await {
             return Ok(());
         }
         sleep(Duration::from_millis(100)).await;
