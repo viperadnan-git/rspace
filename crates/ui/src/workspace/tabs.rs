@@ -12,6 +12,7 @@ impl Workspace {
         match &pane.open_remote {
             None => "New Tab".to_string(),
             Some(remote) if pane.path.is_empty() => remote.clone(),
+            Some(_) if pane.path == "/" => "/".to_string(),
             Some(_) => pane.path.rsplit('/').next().unwrap_or_default().to_string(),
         }
     }

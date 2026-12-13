@@ -10,6 +10,7 @@ impl Workspace {
             this.update(cx, |this, cx| {
                 match result {
                     Ok(remotes) => this.remotes = remotes,
+                    Err(e) if e.is_config_locked() => this.unlock_config(cx),
                     Err(e) => this.toast(format!("Couldn't load remotes: {e}"), true, cx),
                 }
                 cx.notify();

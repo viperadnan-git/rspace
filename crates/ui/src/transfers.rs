@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::EventEmitter;
+use rspace_rclone_rc::{JobStatus, Stats, Transfer};
 
 use super::*;
 
@@ -45,6 +46,11 @@ pub(crate) struct Job {
     /// User-stopped: shown as a neutral "Cancelled", not a failure.
     pub(crate) cancelled: bool,
     pub(crate) error: Option<String>,
+    /// Files that failed (from `core/transferred`, read when the job fails).
+    pub(crate) failed_files: Rc<[Transfer]>,
+    /// The daemon instance running it (from its first status), to tell it from
+    /// a same-numbered job after a daemon restart.
+    execute_id: Option<String>,
     pub(crate) bytes: u64,
     pub(crate) total: u64,
     pub(crate) speed: f64,
@@ -128,99 +134,129 @@ impl Jobs {
         self.items.iter().filter(|j| j.done).count()
     }
 
+    pub(crate) fn running_count(&self) -> usize {
+        self.items.iter().filter(|j| !j.done).count()
+    }
+
     pub(crate) fn label_of(&self, id: usize) -> Option<String> {
         self.items.iter().find(|j| j.id == id).map(|j| j.label())
     }
 
-    /// Poll rclone every second for the state and progress of active jobs.
+    /// Poll rclone every second for the state and progress of active jobs. A
+    /// finished job's record lives here (bounded by `trim_history`), not in the
+    /// daemon, which expires finished jobs after a minute.
     pub(crate) fn start_polling(&self, cx: &mut Context<Self>) {
         let service = self.service.clone();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                // The daemon owns the task list: drop any job it no longer tracks
-                // (finished + expired, or gone after a daemon restart). A failed
-                // query leaves the list alone so a transient blip doesn't wipe it.
-                let live = service
-                    .job_list()
-                    .await
-                    .ok()
-                    .map(|ids| ids.into_iter().collect::<std::collections::HashSet<u64>>());
-                let active = match this.update(cx, |this, cx| {
-                    if let Some(live) = &live {
-                        let before = this.items.len();
-                        this.items.retain(|j| j.jobid.is_none_or(|id| live.contains(&id)));
-                        if this.items.len() != before {
-                            cx.notify();
-                        }
-                    }
-                    this.items
-                        .iter()
-                        .filter(|j| !j.done && j.jobid.is_some())
-                        .map(|j| (j.id, j.group.clone(), j.jobid.unwrap()))
-                        .collect::<Vec<_>>()
-                }) {
-                    Ok(active) => active,
-                    Err(_) => return,
+                let Ok(active) = this.update(cx, |this, _| this.active_jobs()) else {
+                    return;
                 };
-                for (id, group, jobid) in active {
-                    let status = service.job_status(jobid).await.ok();
+                for (id, jobid, group) in active {
+                    let status = service.job_status(jobid).await;
                     let stats = service.stats(group).await.ok();
-                    let alive = this.update(cx, |this, cx| {
-                        // Dirs to invalidate once the borrow on `j` ends (empty = nothing).
-                        let mut invalidate: Vec<(String, String)> = Vec::new();
-                        // Set when the job finishes this tick, to emit after the borrow.
-                        let mut finished: Option<(SharedString, SharedString, bool, Option<SharedString>)> = None;
-                        if let Some(j) = this.items.iter_mut().find(|j| j.id == id) {
-                            if let Some(s) = &stats {
-                                j.bytes = s.bytes;
-                                j.total = s.total_bytes;
-                                j.speed = s.speed;
-                                j.transfers = s.transfers;
-                                j.total_transfers = s.total_transfers;
-                                j.removed = s.deletes + s.deleted_dirs;
-                                j.elapsed_ms = (s.elapsed_time * 1000.0) as u64;
-                            }
-                            if let Some(st) = &status {
-                                if st.finished && !j.done {
-                                    j.done = true;
-                                    if st.duration > 0.0 {
-                                        j.elapsed_ms = (st.duration * 1000.0) as u64;
-                                    }
-                                    if st.success {
-                                        if j.reload_on_done {
-                                            invalidate = j.affected_dirs();
-                                        }
-                                        tracing::debug!(job = %j.label(), elapsed_ms = j.elapsed_ms, "job done");
-                                    } else {
-                                        let msg = if st.error.is_empty() {
-                                            "failed".to_string()
-                                        } else {
-                                            st.error.clone()
-                                        };
-                                        tracing::warn!(job = %j.label(), command = %j.command, elapsed_ms = j.elapsed_ms, error = %msg, "job failed");
-                                        j.error = Some(msg);
-                                    }
-                                    let err = if st.success { None } else { j.error.clone() };
-                                    finished = Some((j.verb.clone(), j.label().into(), st.success, err.map(Into::into)));
-                                }
-                            }
-                        }
-                        if let Some((verb, label, ok, error)) = finished {
-                            cx.emit(JobsEvent::Finished { verb, label, ok, error });
-                        }
-                        if !invalidate.is_empty() {
-                            cx.emit(JobsEvent::Invalidate(invalidate));
-                        }
-                        cx.notify();
-                    });
-                    if alive.is_err() {
+                    if this.update(cx, |this, cx| this.apply_poll(id, status, stats, cx)).is_err() {
                         return;
                     }
                 }
             }
         })
         .detach();
+    }
+
+    /// `(id, rclone job id, stats group)` of each submitted, unfinished job.
+    fn active_jobs(&self) -> Vec<(usize, u64, String)> {
+        self.items
+            .iter()
+            .filter(|j| !j.done)
+            .filter_map(|j| Some((j.id, j.jobid?, j.group.clone())))
+            .collect()
+    }
+
+    fn apply_poll(
+        &mut self,
+        id: usize,
+        status: Result<JobStatus, ServiceError>,
+        stats: Option<Stats>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(j) = self.items.iter_mut().find(|j| j.id == id) else {
+            return;
+        };
+        if j.done {
+            return; // cancelled while this poll was in flight
+        }
+        // The job died with its daemon (restart or crash): gone from the new one,
+        // or its id now names an unrelated job of a different daemon instance.
+        let lost = match &status {
+            Err(e) => e.is_job_not_found(),
+            Ok(st) => j.execute_id.as_ref().is_some_and(|e| *e != st.execute_id),
+        };
+        if lost {
+            let msg = "Stopped: the rclone daemon restarted".to_string();
+            tracing::warn!(job = %j.label(), "job lost with its daemon");
+            j.done = true;
+            j.error = Some(msg.clone());
+            let (verb, label) = (j.verb.clone(), j.label().into());
+            cx.emit(JobsEvent::Finished { verb, label, ok: false, error: Some(msg.into()) });
+            cx.notify();
+            return;
+        }
+        if let Some(s) = &stats {
+            j.bytes = s.bytes;
+            j.total = s.total_bytes;
+            j.speed = s.speed;
+            j.transfers = s.transfers;
+            j.total_transfers = s.total_transfers;
+            j.removed = s.deletes + s.deleted_dirs;
+            j.elapsed_ms = (s.elapsed_time * 1000.0) as u64;
+        }
+        // Any other error is transient: keep the job and try again next tick.
+        let Ok(st) = status else {
+            cx.notify();
+            return;
+        };
+        j.execute_id.get_or_insert(st.execute_id);
+        if !st.finished {
+            cx.notify();
+            return;
+        }
+        j.done = true;
+        if st.duration > 0.0 {
+            j.elapsed_ms = (st.duration * 1000.0) as u64;
+        }
+        let invalidate = if st.success && j.reload_on_done { j.affected_dirs() } else { Vec::new() };
+        if st.success {
+            tracing::debug!(job = %j.label(), elapsed_ms = j.elapsed_ms, "job done");
+        } else {
+            let msg = if st.error.is_empty() { "failed".to_string() } else { st.error };
+            tracing::warn!(job = %j.label(), command = %j.command, elapsed_ms = j.elapsed_ms, error = %msg, "job failed");
+            j.error = Some(msg);
+        }
+        let (verb, label, error) = (j.verb.clone(), j.label().into(), j.error.clone().map(Into::into));
+        let group = j.group.clone();
+        cx.emit(JobsEvent::Finished { verb, label, ok: st.success, error });
+        if !invalidate.is_empty() {
+            cx.emit(JobsEvent::Invalidate(invalidate));
+        }
+        // Its numbers are now on the row; read which files failed (if any), then
+        // free the group in rcd.
+        let (service, failed) = (self.service.clone(), !st.success);
+        cx.spawn(async move |this, cx| {
+            if failed && let Ok(files) = service.failed_transfers(group.clone()).await {
+                this.update(cx, |this, cx| {
+                    if let Some(j) = this.items.iter_mut().find(|j| j.id == id) {
+                        j.failed_files = files.into();
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+            service.stats_delete(group).await.ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Push a tracked job. `run` is `Fn` (not `FnOnce`) so a failed job can be
@@ -275,6 +311,8 @@ impl Jobs {
             done: false,
             cancelled: false,
             error: None,
+            failed_files: Rc::default(),
+            execute_id: None,
             bytes: 0,
             total: 0,
             speed: 0.0,
@@ -344,12 +382,15 @@ impl Jobs {
     }
 
     pub(crate) fn cancel(&mut self, id: usize, cx: &mut Context<Self>) {
-        let Some(jobid) = self.items.iter().find(|j| j.id == id).and_then(|j| j.jobid) else {
+        let Some((jobid, group)) =
+            self.items.iter().find(|j| j.id == id).and_then(|j| Some((j.jobid?, j.group.clone())))
+        else {
             return;
         };
         let service = self.service.clone();
         cx.spawn(async move |this, cx| {
             let _ = service.job_stop(jobid).await;
+            let _ = service.stats_delete(group).await;
             this.update(cx, |this, cx| {
                 if let Some(j) = this.items.iter_mut().find(|j| j.id == id) {
                     j.done = true;

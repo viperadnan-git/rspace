@@ -11,6 +11,7 @@ mod keybindings;
 mod keymap;
 mod menus;
 mod mount_options;
+mod unlock;
 mod panels;
 mod action_bar;
 mod preview;
@@ -49,7 +50,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use rspace_core::{
-    dir_size, mount_root, Db, Paths, SettingsStore, SortField, SortOrder, UiState,
+    dir_size, mount_root, mounted_path, Db, Paths, SettingsStore, SortField, SortOrder, UiState,
 };
 use rspace_rclone_rc::{
     ArgKind, ArgSpec, ArgValue, ConfigPaths, DiffEntry, DiffState, Entry, InfoOp, InfoResult,
@@ -120,6 +121,8 @@ actions!(
         NewFile,
         Rename,
         TogglePreview,
+        QuickLook,
+        EditPath,
         ToggleSplit,
         TogglePalette,
         AddRemote,
@@ -428,6 +431,38 @@ impl Workspace {
         let daemon = cx.new(|cx| DaemonStatus::new(weak.clone(), service.clone(), window, cx));
         // Re-render the status bar when the daemon's health changes.
         cx.observe(&daemon, |_, _, cx| cx.notify()).detach();
+        // Closing the (only) window quits, so it gets the same running-jobs guard.
+        let ws = weak.clone();
+        window.on_window_should_close(cx, move |_, cx| {
+            ws.update(cx, |ws, cx| {
+                let close = ws.allow_quit(cx);
+                if close {
+                    ws.save_ui();
+                }
+                close
+            })
+            .unwrap_or(true)
+        });
+        // Track geometry in memory; persisted on close/quit, not per drag frame.
+        cx.observe_window_bounds(window, |this, window, _| {
+            let (b, maximized) = match window.window_bounds() {
+                WindowBounds::Windowed(b) => (b, false),
+                WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
+            };
+            this.ui.window = Some(rspace_core::WindowGeometry {
+                x: b.origin.x.into(),
+                y: b.origin.y.into(),
+                width: b.size.width.into(),
+                height: b.size.height.into(),
+                maximized,
+            });
+        })
+        .detach();
+        cx.on_app_quit(|this, _| {
+            this.save_ui();
+            async {}
+        })
+        .detach();
         // Track frontmost state to gate OS notifications (see `window_active`).
         cx.observe_window_activation(window, |this, window, _| {
             this.window_active = window.is_window_active();

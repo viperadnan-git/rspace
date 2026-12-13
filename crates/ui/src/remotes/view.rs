@@ -15,7 +15,10 @@ impl Render for RemoteConfigModal {
             (ConfigMode::Edit, _) => format!("Edit {}", self.name.read(cx).text()),
         };
         let body = match self.phase {
-            Phase::Busy => div().flex_1().child(loading_view()).into_any_element(),
+            Phase::Busy => match self.auth_url.clone() {
+                Some(url) => self.oauth_wait(url, cx).into_any_element(),
+                None => div().flex_1().child(loading_view()).into_any_element(),
+            },
             Phase::PickType => self.config_picker(cx).into_any_element(),
             Phase::Form => self.config_form(cx).into_any_element(),
             Phase::Question => self.config_question(cx).into_any_element(),
@@ -41,7 +44,7 @@ impl Render for RemoteConfigModal {
                     .items_center()
                     .child(div().text_lg().text_color(rgb(FG)).child(title))
                     .child(
-                        focus_ring(icon_button("cfg-close", "icons/x.svg"))
+                        focus_ring(icon_button("cfg-close", "icons/x.svg", "Close"))
                             .track_focus(&self.close_focus)
                             .tab_index(0)
                             .tooltip(tooltip_text("Close"))
@@ -56,6 +59,42 @@ impl Render for RemoteConfigModal {
 }
 
 impl RemoteConfigModal {
+    /// An OAuth backend waiting on the browser: the sign-in link, reopenable
+    /// and copyable for when the browser didn't open or is on another machine.
+    fn oauth_wait(&self, url: String, cx: &mut Context<Self>) -> impl IntoElement {
+        let (open, copy) = (url.clone(), url.clone());
+        v_flex()
+            .flex_1()
+            .justify_center()
+            .items_center()
+            .gap_3()
+            .child(spinner("oauth-spinner", px(28.0), ACCENT))
+            .child(div().text_sm().text_color(rgb(FG)).child("Waiting for sign-in in your browser\u{2026}"))
+            .child(
+                div()
+                    .max_w_full()
+                    .px_2()
+                    .text_xs()
+                    .text_color(rgb(FG_SUBTLE))
+                    .truncate()
+                    .child(url),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("oauth-open", "Open sign-in page", ButtonStyle::Primary)
+                            .icon("icons/external_link.svg")
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&open))),
+                    )
+                    .child(
+                        Button::new("oauth-copy", "Copy link", ButtonStyle::Secondary).on_click(cx.listener(
+                            move |_, _: &ClickEvent, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
+                        )),
+                    ),
+            )
+    }
+
     fn config_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let backends = self.filtered_backends(cx);
         let sel = self.picker_sel;
@@ -67,7 +106,7 @@ impl RemoteConfigModal {
                     .filter_map(|i| backends.get(i).map(|b| (i, b.clone())))
                     .map(|(i, (name, desc))| {
                         let kind = name.clone();
-                        nav_item(i, i == sel, true)
+                        nav_item(i, name.clone(), i == sel, true)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.pick_backend(kind.clone(), cx)
                             }))

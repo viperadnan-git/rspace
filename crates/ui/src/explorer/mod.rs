@@ -233,9 +233,19 @@ impl Explorer {
         self.refresh_secs.max(1)
     }
 
-    /// Periodic tick: only the active tab's explorer polls its folder.
+    /// Periodic tick: only the active tab's explorer polls its folder. Backends
+    /// with slow modtimes (S3, Swift: a request per object for its date) are
+    /// never polled; they refresh on navigation, after own operations, and on Reload.
     fn poll_tick(&mut self, cx: &mut Context<Self>) {
-        if self.is_active {
+        if !self.is_active {
+            return;
+        }
+        let slow = self
+            .remote
+            .as_deref()
+            .and_then(|r| self.service.fs_info(r))
+            .is_some_and(|info| info.has("SlowModTime"));
+        if !slow {
             self.load_entries(cx);
         }
     }

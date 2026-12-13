@@ -19,6 +19,19 @@ pub struct UiState {
     pub preview_width: Option<f32>,
     pub col_date_width: Option<f32>,
     pub col_size_width: Option<f32>,
+    /// Main-window geometry when last moved or resized; `None` = default.
+    pub window: Option<WindowGeometry>,
+}
+
+/// Window position and size in logical px; `maximized` keeps these as the
+/// restore size.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowGeometry {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
 }
 
 /// Handle to the app-state databases. Cloneable; clones share the connections.

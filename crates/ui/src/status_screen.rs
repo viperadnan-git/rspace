@@ -74,22 +74,34 @@ impl StatusScreen {
             cx.notify();
             return;
         }
-        if rspace_rclone_rc::from_path(&path).is_none() {
-            self.error = Some(format!("No working rclone at \u{201c}{path}\u{201d}").into());
-            cx.notify();
-            return;
+        match rspace_rclone_rc::from_path(&path) {
+            None => {
+                self.error = Some(format!("No working rclone at \u{201c}{path}\u{201d}").into());
+                cx.notify();
+                return;
+            }
+            Some(found) if !found.is_supported() => {
+                self.error = Some(rspace_rclone_rc::too_old(&found.version).into());
+                cx.notify();
+                return;
+            }
+            Some(_) => {}
         }
         self.store.update(|s| s.rclone_path = Some(path));
         relaunch();
     }
 
     fn check_again(&mut self, cx: &mut Context<Self>) {
-        if rspace_rclone_rc::detect().is_ok() {
-            relaunch();
-        } else {
-            self.error = Some("rclone still isn't detected — install it, or enter its path below.".into());
-            cx.notify();
-        }
+        let outdated = matches!(self.rclone, RcloneStatus::Outdated { .. });
+        self.error = Some(match rspace_rclone_rc::detect() {
+            // From "missing", an outdated find still moves on to its own screen.
+            Ok(found) if found.is_supported() || !outdated => return relaunch(),
+            Ok(found) => format!("{} — update it, or enter a newer rclone's path below.", rspace_rclone_rc::too_old(&found.version)).into(),
+            Err(_) => "rclone still isn't detected — install it, or enter its path below.".into(),
+        });
+        // The message lives in the path disclosure; open it so it's seen.
+        self.show_path = true;
+        cx.notify();
     }
 
     fn browse(&mut self, cx: &mut Context<Self>) {
@@ -148,17 +160,22 @@ impl StatusScreen {
         cx.notify();
     }
 
-    /// The install → detect track, shown when no rclone binary was found.
-    fn install_track(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The install (or update) → detect track, shown when no usable rclone was found.
+    fn install_track(&self, update: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let install_url = rspace_rclone_rc::INSTALL_URL.to_string();
+        let (title, caption, label) = if update {
+            ("Update rclone", "Install the latest release over the current one.", "Update")
+        } else {
+            ("Install rclone", "Free and open source. Takes about a minute.", "Install")
+        };
         v_flex()
             .w_full()
             .gap_2()
             .child(step_row(
                 "1",
-                "Install rclone",
-                "Free and open source. Takes about a minute.",
-                Button::new("setup-install", "Install", ButtonStyle::Primary)
+                title,
+                caption,
+                Button::new("setup-install", label, ButtonStyle::Primary)
                     .icon("icons/external_link.svg")
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&install_url))),
             ))
@@ -245,6 +262,11 @@ impl Render for StatusScreen {
                 "rclone won't start".into(),
                 "It's installed, but the background service failed to launch.".into(),
             ),
+            RcloneStatus::Outdated { path, version } => (
+                state_badge("icons/alert.svg", DANGER, DANGER_SOFT),
+                "rclone is out of date".into(),
+                format!("{} ({path}).", rspace_rclone_rc::too_old(version)).into(),
+            ),
             _ => (
                 state_badge("icons/rclone.svg", ACCENT, ACCENT_SOFT),
                 "Connect rclone".into(),
@@ -268,7 +290,8 @@ impl Render for StatusScreen {
 
         let body = match &self.rclone {
             RcloneStatus::Error { message } => self.error_block(message, cx).into_any_element(),
-            _ => self.install_track(cx).into_any_element(),
+            RcloneStatus::Outdated { .. } => self.install_track(true, cx).into_any_element(),
+            _ => self.install_track(false, cx).into_any_element(),
         };
 
         let card = v_flex()

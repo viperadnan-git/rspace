@@ -129,7 +129,12 @@ impl Workspace {
                     .cursor_pointer()
                     .when(open, |el| el.bg(rgba(OVERLAY)))
                     .hover(|s| s.bg(rgba(OVERLAY)))
+                    .gap_1()
                     .child(icon)
+                    // A limit slows every transfer; keep it visible while on.
+                    .when_some(self.store.get().bwlimit.clone(), |el, rate| {
+                        el.child(div().text_xs().text_color(rgb(ACCENT)).child(format!("{rate}/s")))
+                    })
                     .when(!open, |el| el.tooltip(tooltip_text(tip)))
                     // Only reachable while closed — the open backdrop intercepts clicks.
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -185,7 +190,8 @@ impl Workspace {
             _ => status.to_string(),
         };
         let logs = self.app.paths.logs_dir().to_string_lossy().into_owned();
-        MenuSpec::new()
+        let current = self.store.get().bwlimit.as_deref();
+        let menu = MenuSpec::new()
             .header(MenuHeader {
                 icon: health.icon(),
                 tint,
@@ -208,6 +214,19 @@ impl Workspace {
             .item("rc-copy-logs", "Copy logs path", "icons/copy.svg", move |this, _, cx| {
                 this.copy_to_clipboard(logs.clone(), cx)
             })
+            .separator();
+        let rates = [
+            (None, "Unlimited bandwidth"),
+            (Some("1M"), "Limit to 1 MiB/s"),
+            (Some("10M"), "Limit to 10 MiB/s"),
+            (Some("50M"), "Limit to 50 MiB/s"),
+        ];
+        rates.into_iter().fold(menu, |menu, (rate, label)| {
+            let icon = if current == rate { "icons/check.svg" } else { "icons/activity.svg" };
+            menu.item(label, label, icon, move |this, _, cx| {
+                this.set_bwlimit(rate.map(Into::into), cx)
+            })
+        })
     }
 
     /// A status-bar dock-panel toggle: an icon, highlighted when its panel shows,
@@ -248,7 +267,7 @@ impl Workspace {
         // Only the actionable counts in the status bar — running and failed; the
         // full breakdown lives in the Tasks panel.
         let jobs = self.jobs.read(cx);
-        let active = jobs.items().iter().filter(|j| !j.done).count();
+        let active = jobs.running_count();
         let failed = jobs.items().iter().filter(|j| j.done && j.error.is_some()).count();
         let badges = (active > 0 || failed > 0).then(|| {
             h_flex()

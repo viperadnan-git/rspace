@@ -214,7 +214,7 @@ impl Render for Explorer {
                             };
                             let drag = DraggedEntry { remote: this.remote.clone().unwrap_or_default(), items };
                             let drop_path = entry.path.clone();
-                            list_item(ix, selected, focused)
+                            list_item(ix, label.clone(), selected, focused)
                                 .h(rem(ROW_H))
                                 .py(px(0.0))
                                 .gap_0()
@@ -231,6 +231,18 @@ impl Render for Explorer {
                                         many => format!("{} items", many.len()).into(),
                                     };
                                     app.new(move |_| DragLabel::new(text, offset))
+                                })
+                                // Leaving the window: hand Finder the mounted copies.
+                                // Unmounted remotes have no local file, so no payload.
+                                .external_drag_payload(|d: &DraggedEntry, _, _| {
+                                    let files = d
+                                        .items
+                                        .iter()
+                                        .map(|i| Some((mounted_path(&d.remote, &i.path)?, i.is_dir)))
+                                        .collect::<Option<Vec<_>>>()?;
+                                    files.iter().all(|(p, _)| p.exists()).then(|| {
+                                        gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(files))
+                                    })
                                 })
                                 .when(is_dir, |r| {
                                     let dst = this.remote.clone().unwrap_or_default();

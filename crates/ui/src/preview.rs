@@ -21,6 +21,8 @@ const TEXT_MAX: u64 = 256 * 1024;
 const IMAGE_MAX: u64 = 16 * 1024 * 1024;
 /// Decoded previews kept for instant re-selection.
 const CACHE_CAP: usize = 24;
+/// Largest unmounted file Quick Look downloads first; mounted remotes have no cap.
+const QUICK_LOOK_MAX: u64 = 512 * 1024 * 1024;
 
 const TEXT_EXTS: &[&str] = &[
     "txt", "text", "md", "markdown", "rst", "log", "csv", "tsv", "json", "json5", "jsonc", "yaml",
@@ -68,12 +70,15 @@ pub(crate) enum PreviewState {
     Error(SharedString),
 }
 
-/// On-demand directory size (rclone walks the tree, so it's opt-in per dir).
+/// An on-demand fact about the subject: a directory's total size (rclone walks
+/// the tree) or a file's checksum (may read the whole file). Opt-in, so idle
+/// until asked.
 #[derive(Clone)]
-enum DirSize {
+enum Detail {
     Idle,
     Loading,
-    Done(String),
+    /// The text shown, and the value a click copies, if any.
+    Done(String, Option<String>),
 }
 
 /// The preview subject: a selected entry, or the current directory/remote when
@@ -83,7 +88,7 @@ struct Preview {
     remote: String,
     entry: Entry,
     state: PreviewState,
-    dir_size: DirSize,
+    detail: Detail,
 }
 
 impl Preview {
@@ -152,7 +157,7 @@ impl PreviewPane {
         let key = format!("{remote}:{}", entry.path);
         if let Some(state) = self.cache_get(&key) {
             self.show_state(&state, cx);
-            self.current = Some(Preview { remote, entry, state, dir_size: DirSize::Idle });
+            self.current = Some(Preview { remote, entry, state, detail: Detail::Idle });
             cx.notify();
             return;
         }
@@ -165,34 +170,49 @@ impl PreviewPane {
                 PreviewState::Loading
             }
         };
-        self.current = Some(Preview { remote, entry, state, dir_size: DirSize::Idle });
+        self.current = Some(Preview { remote, entry, state, detail: Detail::Idle });
         cx.notify();
     }
 
-    /// Walk the selected directory to total its size (rclone `operations/size`),
-    /// shown inline in the info card. Opt-in since it can be expensive.
+    /// Walk the selected directory to total its size (rclone `operations/size`).
     fn calculate_dir_size(&mut self, cx: &mut Context<Self>) {
+        self.load_detail(cx, async |service, remote, path| {
+            let args = vec![ArgValue::Path { remote, path, is_dir: true }];
+            let (method, params) = InfoOp::Size.build(&args)?;
+            match InfoOp::Size.parse(&service.query(method, params).await.ok()?)? {
+                InfoResult::Size { count, bytes } => Some((format!("{count} items \u{b7} {}", human_size(bytes)), None)),
+                _ => None,
+            }
+        });
+    }
+
+    /// Hash the selected file with the backend's first native hash type.
+    fn calculate_checksum(&mut self, hash: String, cx: &mut Context<Self>) {
+        self.load_detail(cx, async move |service, remote, path| {
+            let sum = service.checksum(&remote, &path, &hash).await.ok().filter(|s| !s.is_empty())?;
+            Some((format!("{} {sum}", hash.to_uppercase()), Some(sum)))
+        });
+    }
+
+    /// Fill the subject's [`Detail`] from `load`, unless the subject changed meanwhile.
+    fn load_detail(
+        &mut self,
+        cx: &mut Context<Self>,
+        load: impl AsyncFnOnce(Service, String, String) -> Option<(String, Option<String>)> + 'static,
+    ) {
         let Some(preview) = self.current.as_mut() else {
             return;
         };
         let (remote, path) = (preview.remote.clone(), preview.entry.path.clone());
-        preview.dir_size = DirSize::Loading;
+        preview.detail = Detail::Loading;
         cx.notify();
-        let args = vec![ArgValue::Path { remote: remote.clone(), path: path.clone(), is_dir: true }];
-        let Some((method, params)) = InfoOp::Size.build(&args) else {
-            return;
-        };
         let service = self.service.clone();
         cx.spawn(async move |this, cx| {
-            let res = service.query(method, params).await;
+            let done = load(service, remote.clone(), path.clone()).await;
             this.update(cx, |this, cx| {
                 if let Some(preview) = this.current.as_mut().filter(|p| p.is(&remote, &path)) {
-                    preview.dir_size = match res.ok().and_then(|v| InfoOp::Size.parse(&v)) {
-                        Some(InfoResult::Size { count, bytes }) => {
-                            DirSize::Done(format!("{count} items \u{b7} {}", human_size(bytes)))
-                        }
-                        _ => DirSize::Done("\u{2014}".into()),
-                    };
+                    let (text, copy) = done.unwrap_or_else(|| ("\u{2014}".into(), None));
+                    preview.detail = Detail::Done(text, copy);
                     cx.notify();
                 }
             })
@@ -320,25 +340,43 @@ impl PreviewPane {
             .when(!meta.is_empty(), |el| {
                 el.child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(meta))
             })
-            .when(entry.is_dir, |el| el.child(self.dir_size_row(cx)))
+            .children(self.detail_row(entry, cx))
     }
 
-    /// The dir-size affordance: a "Calculate size" link, a spinner, or the result.
-    fn dir_size_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        match self.current.as_ref().map(|p| &p.dir_size) {
-            Some(DirSize::Done(text)) => {
-                div().text_xs().text_color(rgb(FG_SUBTLE)).child(text.clone()).into_any_element()
-            }
-            Some(DirSize::Loading) => h_flex()
-                .gap_2()
-                .child(spinner("dir-size", px(12.0), FG_MUTED))
-                .child(div().text_xs().text_color(rgb(FG_SUBTLE)).child("Calculating…"))
+    /// The on-demand affordance: "Calculate size" (dirs) or "Show checksum"
+    /// (files on a backend with a native hash), a spinner, or the result.
+    fn detail_row(&self, entry: &Entry, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let preview = self.current.as_ref()?;
+        Some(match &preview.detail {
+            // A checksum is copyable: it's usually wanted for comparing elsewhere.
+            Detail::Done(text, copy) => div()
+                .id("detail")
+                .text_xs()
+                .text_color(rgb(FG_SUBTLE))
+                .when_some(copy.clone(), |el, copy| {
+                    el.cursor_pointer().tooltip(tooltip_text("Copy checksum")).on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                    })
+                })
+                .child(text.clone())
                 .into_any_element(),
-            _ => text_link("calc-size", "Calculate size", None, |this, _, cx| {
-                this.calculate_dir_size(cx)
-            }, cx)
-            .into_any_element(),
-        }
+            Detail::Loading => h_flex()
+                .gap_2()
+                .child(spinner("detail-spin", px(12.0), FG_MUTED))
+                .child(div().text_xs().text_color(rgb(FG_SUBTLE)).child("Calculating\u{2026}"))
+                .into_any_element(),
+            Detail::Idle if entry.is_dir => {
+                text_link("calc-size", "Calculate size", None, |this, _, cx| this.calculate_dir_size(cx), cx)
+                    .into_any_element()
+            }
+            Detail::Idle => {
+                let hash = self.service.fs_info(&preview.remote)?.hashes.first()?.clone();
+                text_link("calc-hash", "Show checksum", None, move |this, _, cx| {
+                    this.calculate_checksum(hash.clone(), cx)
+                }, cx)
+                .into_any_element()
+            }
+        })
     }
 }
 
@@ -403,6 +441,40 @@ impl Render for PreviewPane {
 impl Workspace {
     pub(crate) fn toggle_preview(&mut self, _: &TogglePreview, _: &mut Window, cx: &mut Context<Self>) {
         self.toggle_panel(Panel::Preview, cx);
+    }
+
+    /// The OS preview (macOS Quick Look) of the file under the cursor. A
+    /// mounted remote is read in place; otherwise the file is fetched to a temp
+    /// dir first, since the OS previewer needs a local path.
+    pub(crate) fn quick_look(&mut self, _: &QuickLook, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.can_preview_files() {
+            return;
+        }
+        let Some(remote) = self.open_remote(cx) else { return };
+        let Some(entry) = self.explorer().read(cx).cursor_entry().filter(|e| !e.is_dir) else { return };
+        if self.mounted.contains(&remote)
+            && let Some(local) = mounted_path(&remote, &entry.path)
+        {
+            window.preview_file(&local, &QuickLook);
+            return;
+        }
+        if entry.size as u64 > QUICK_LOOK_MAX {
+            self.toast(format!("{} is too large to fetch for Quick Look; mount the remote instead", entry.name), false, cx);
+            return;
+        }
+        // ponytail: fetched copies are left for the OS to clear from $TMPDIR.
+        let dir = std::env::temp_dir().join("rspace-quicklook");
+        self.toast(format!("Fetching {} for Quick Look\u{2026}", entry.name), false, cx);
+        let service = self.app.service.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = service.fetch_to(&remote, &entry.path, &dir).await;
+            this.update_in(cx, |this, window, cx| match res {
+                Ok(local) => window.preview_file(&local, &QuickLook),
+                Err(e) => this.toast(format!("Quick Look failed: {e}"), true, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Open the preview panel and show the current entry.

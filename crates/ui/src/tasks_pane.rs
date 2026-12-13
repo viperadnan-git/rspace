@@ -109,7 +109,7 @@ impl TasksPane {
         };
         let (can_retry, can_remove) = (job.done && job.error.is_some(), job.done);
         let action_button = move |suffix: &str, svg_icon: &'static str, tip: &'static str| {
-            icon_button(SharedString::from(format!("{suffix}-{id}")), svg_icon).tooltip(tooltip_text(tip))
+            icon_button(SharedString::from(format!("{suffix}-{id}")), svg_icon, tip).tooltip(tooltip_text(tip))
         };
         // Cancel lives in the row's right-click menu, not as an inline button.
         // Inner controls swallow the left press so they don't also change selection.
@@ -145,6 +145,7 @@ impl TasksPane {
             total_transfers: job.total_transfers,
             removed: job.removed,
             elapsed_ms: job.elapsed_ms,
+            failed_files: job.failed_files.clone(),
             id,
             selected,
         };
@@ -164,6 +165,7 @@ impl TasksPane {
             total_transfers,
             removed,
             elapsed_ms,
+            failed_files,
             id,
             selected,
         } = d;
@@ -231,7 +233,27 @@ impl TasksPane {
 
         let secondary_line: AnyElement = match &status {
             TaskStatus::Failed(msg) => {
-                div().w_full().text_xs().text_color(rgb(DANGER)).child(msg.clone()).into_any_element()
+                // rclone's summary, then the first few failing files.
+                const SHOWN: usize = 3;
+                let more = failed_files.len().saturating_sub(SHOWN);
+                v_flex()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .text_xs()
+                    .text_color(rgb(DANGER))
+                    .child(msg.clone())
+                    .children(failed_files.iter().take(SHOWN).map(|f| {
+                        div()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_color(rgb(FG_MUTED))
+                            .child(format!("{}: {}", f.name, f.error))
+                    }))
+                    .when(more > 0, |el| {
+                        el.child(div().text_color(rgb(FG_SUBTLE)).child(format!("and {more} more")))
+                    })
+                    .into_any_element()
             }
             _ => div()
                 .w_full()
@@ -371,6 +393,7 @@ struct RowData {
     total_transfers: u64,
     removed: u64,
     elapsed_ms: u64,
+    failed_files: std::rc::Rc<[rspace_rclone_rc::Transfer]>,
     id: usize,
     selected: bool,
 }

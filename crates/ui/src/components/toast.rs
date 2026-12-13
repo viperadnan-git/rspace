@@ -146,7 +146,7 @@ impl Toasts {
             .shadow_lg()
             .text_sm()
             .text_color(rgb(FG));
-        let dismiss = icon_button(("toast-x", id), "icons/x.svg")
+        let dismiss = icon_button(("toast-x", id), "icons/x.svg", "Dismiss")
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.dismiss(id, cx)));
         match &toast.body {
             ToastBody::Pending { label } => card

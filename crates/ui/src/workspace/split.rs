@@ -159,8 +159,9 @@ impl Workspace {
         })
     }
 
-    /// Compare the two split panes (left = source, right = destination) via rclone's
-    /// own check, then overlay the result onto both file lists.
+    /// Compare the two split panes (left = source, right = destination) with
+    /// rclone's own logic for the chosen mode, then overlay the result onto both
+    /// file lists.
     pub(crate) fn run_compare(&mut self, cx: &mut Context<Self>) {
         let Some((lr, lp, rr, rp)) = self.pane_endpoints("compare", cx) else {
             return;
@@ -168,11 +169,11 @@ impl Workspace {
         let left_ex = self.groups[0].active_tab().pane.read(cx).explorer.clone();
         let right_ex = self.groups[1].active_tab().pane.read(cx).explorer.clone();
         let (src_fs, dst_fs) = (format!("{lr}:{lp}"), format!("{rr}:{rp}"));
-        let service = self.app.service.clone();
+        let (service, mode) = (self.app.service.clone(), self.sync.mode);
         self.sync.comparing = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let res = service.compare(src_fs, dst_fs).await;
+            let res = service.compare(mode, src_fs, dst_fs).await;
             this.update(cx, |this, cx| {
                 this.sync.comparing = false;
                 match res {
@@ -199,6 +200,11 @@ impl Workspace {
     }
 
     pub(crate) fn set_sync_mode(&mut self, mode: SyncMode, cx: &mut Context<Self>) {
+        // Bisync compares by check, one-way modes by dry-run sync: a result from
+        // the other engine no longer describes this mode.
+        if (mode == SyncMode::Bisync) != (self.sync.mode == SyncMode::Bisync) {
+            self.clear_compare(cx);
+        }
         self.sync.mode = mode;
         cx.notify();
     }

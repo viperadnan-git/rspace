@@ -23,12 +23,14 @@ pub struct Settings {
     pub ui_font_size: f32,
     /// Version the user skipped; suppresses the update prompt for just that version.
     pub skipped_update_version: Option<String>,
+    /// Transfer rate limit (rclone bandwidth spec, e.g. `"10M"`); `None` = unlimited.
+    pub bwlimit: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            refresh_secs: 5,
+            refresh_secs: 30,
             download_dir: None,
             rclone_path: None,
             rclone_config_path: None,
@@ -36,6 +38,7 @@ impl Default for Settings {
             sort_order: SortOrder::Desc,
             ui_font_size: 16.0,
             skipped_update_version: None,
+            bwlimit: None,
         }
     }
 }

@@ -62,8 +62,19 @@ pub fn v_flex() -> Div {
     div().flex().flex_col()
 }
 
-pub fn list_item(id: usize, selected: bool, focused: bool) -> Stateful<Div> {
-    let base = h_flex().id(id).w_full().justify_between().gap_2().px_3().py_1().cursor_pointer();
+/// A selectable row; `label` is its accessible name.
+pub fn list_item(id: usize, label: impl Into<SharedString>, selected: bool, focused: bool) -> Stateful<Div> {
+    let base = h_flex()
+        .id(id)
+        .role(gpui::Role::ListItem)
+        .aria_label(label)
+        .aria_selected(selected)
+        .w_full()
+        .justify_between()
+        .gap_2()
+        .px_3()
+        .py_1()
+        .cursor_pointer();
     if selected && focused {
         base.bg(rgba(SELECT))
     } else if selected {
@@ -73,8 +84,20 @@ pub fn list_item(id: usize, selected: bool, focused: bool) -> Stateful<Div> {
     }
 }
 
-pub fn nav_item(id: usize, selected: bool, focused: bool) -> Stateful<Div> {
-    let base = h_flex().id(id).w_full().gap_2().items_center().px_2().py_1().rounded_md().cursor_pointer();
+/// A selectable navigation row; `label` is its accessible name.
+pub fn nav_item(id: usize, label: impl Into<SharedString>, selected: bool, focused: bool) -> Stateful<Div> {
+    let base = h_flex()
+        .id(id)
+        .role(gpui::Role::ListItem)
+        .aria_label(label)
+        .aria_selected(selected)
+        .w_full()
+        .gap_2()
+        .items_center()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .cursor_pointer();
     if selected && focused {
         base.bg(rgba(SELECT))
     } else if selected {
@@ -145,13 +168,21 @@ pub fn key_binding(keys: impl Into<SharedString>) -> impl IntoElement {
         .child(keys.into())
 }
 
-pub fn icon_button(id: impl Into<gpui::ElementId>, icon: &'static str) -> Stateful<Div> {
-    tinted_icon_button(id, icon, FG_MUTED)
+/// An icon-only button; `label` is its accessible name (icons have no text).
+pub fn icon_button(id: impl Into<gpui::ElementId>, icon: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
+    tinted_icon_button(id, icon, FG_MUTED, label)
 }
 
-fn tinted_icon_button(id: impl Into<gpui::ElementId>, icon: &'static str, tint: u32) -> Stateful<Div> {
+fn tinted_icon_button(
+    id: impl Into<gpui::ElementId>,
+    icon: &'static str,
+    tint: u32,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label)
         .size(rem(22.0))
         .flex_shrink_0()
         .justify_center()
@@ -166,9 +197,9 @@ fn tinted_icon_button(id: impl Into<gpui::ElementId>, icon: &'static str, tint: 
 /// Drive it with `Workspace::copy_with_feedback`.
 pub fn copy_button(id: impl Into<gpui::ElementId>, copied: bool) -> Stateful<Div> {
     if copied {
-        tinted_icon_button(id, "icons/check.svg", SUCCESS)
+        tinted_icon_button(id, "icons/check.svg", SUCCESS, "Copied")
     } else {
-        tinted_icon_button(id, "icons/copy.svg", FG_MUTED)
+        tinted_icon_button(id, "icons/copy.svg", FG_MUTED, "Copy")
     }
 }
 

@@ -44,6 +44,8 @@ impl AssetSource for Assets {
 pub enum RcloneStatus {
     Found { path: String, version: String },
     Missing { install_url: String },
+    /// Runs, but older than [`rspace_rclone_rc::MIN_VERSION`].
+    Outdated { path: String, version: String },
     Error { message: String },
 }
 
@@ -126,6 +128,9 @@ fn app_menus() -> Vec<Menu> {
 
 pub fn run(startup: Startup) {
     application().with_assets(Assets).run(move |cx: &mut App| {
+        // gpui's animations honor this but nothing sets it from the OS.
+        // ponytail: read once at launch; toggling the setting needs a relaunch.
+        cx.set_reduce_motion(os_reduce_motion());
         keymap::bind(cx);
         text_input::bind_keys(cx);
         picker::bind_keys(cx);
@@ -138,14 +143,17 @@ pub fn run(startup: Startup) {
         })
         .detach();
 
-        let bounds = Bounds::centered(None, size(px(1000.0), px(640.0)), cx);
+        let window_bounds = saved_bounds(&startup.db, cx)
+            .unwrap_or_else(|| WindowBounds::Windowed(Bounds::centered(None, size(px(1000.0), px(640.0)), cx)));
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: None,
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(9.0), px(9.0))),
             }),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
+            // Matches the packager `identifier`: Wayland/X11 icon and grouping.
+            app_id: Some("com.viperadnan.rspace".into()),
             ..Default::default()
         };
 
@@ -168,6 +176,25 @@ pub fn run(startup: Startup) {
         }
         cx.activate(true);
     });
+}
+
+/// The last window geometry, if it still lands on a connected display (a
+/// since-unplugged monitor would open the window off-screen).
+fn saved_bounds(db: &Db, cx: &App) -> Option<WindowBounds> {
+    let g = db.load_ui().window?;
+    let bounds = Bounds::new(point(px(g.x), px(g.y)), size(px(g.width), px(g.height)));
+    let visible = cx.displays().iter().any(|d| d.bounds().intersects(&bounds));
+    visible.then_some(if g.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) })
+}
+
+#[cfg(target_os = "macos")]
+fn os_reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn os_reduce_motion() -> bool {
+    false
 }
 
 /// The main window is the whole app: if it fails to open, quit rather than

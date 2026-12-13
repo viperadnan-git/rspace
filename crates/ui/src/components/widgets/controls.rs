@@ -133,6 +133,8 @@ impl RenderOnce for Button {
         let (px_h, py_v, gap, text, icon_sz) = self.size.metrics();
         let base = h_flex()
             .id(self.id)
+            .role(gpui::Role::Button)
+            .aria_label(self.label.clone())
             .flex_shrink_0()
             .gap(gap)
             .items_center()

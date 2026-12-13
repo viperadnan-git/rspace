@@ -5,12 +5,39 @@ use thiserror::Error;
 
 pub const INSTALL_URL: &str = "https://rclone.org/install/";
 
+/// Oldest supported rclone: `config/oauthstop` (1.75.0) and the long-running
+/// `rcd` memory-leak fixes (1.75.1).
+pub const MIN_VERSION: (u32, u32, u32) = (1, 75, 1);
+
+/// Why rclone `version` (as it prints it) is rejected for being below [`MIN_VERSION`].
+pub fn too_old(version: &str) -> String {
+    let (major, minor, patch) = MIN_VERSION;
+    format!("{version} is too old; rspace needs v{major}.{minor}.{patch} or newer")
+}
+
 const BIN: &str = if cfg!(windows) { "rclone.exe" } else { "rclone" };
 
 #[derive(Debug, Clone)]
 pub struct Rclone {
     pub path: PathBuf,
     pub version: String,
+}
+
+impl Rclone {
+    /// At least [`MIN_VERSION`]. An unparseable version (custom build) passes:
+    /// refusing a working binary on a guess would be worse.
+    pub fn is_supported(&self) -> bool {
+        parse_version(&self.version).is_none_or(|v| v >= MIN_VERSION)
+    }
+}
+
+/// `(major, minor, patch)` from `rclone version`'s first line, e.g.
+/// `rclone v1.76.1`, `rclone v1.77.0-beta.9001.abc`, `rclone v1.60.1-DEV`.
+fn parse_version(line: &str) -> Option<(u32, u32, u32)> {
+    let v = line.split_whitespace().find_map(|w| w.strip_prefix('v'))?;
+    let core = v.split(|c: char| !(c.is_ascii_digit() || c == '.')).next()?;
+    let mut parts = core.split('.').map(str::parse::<u32>);
+    Some((parts.next()?.ok()?, parts.next()?.ok()?, parts.next()?.ok()?))
 }
 
 #[derive(Debug, Error)]
@@ -23,8 +50,16 @@ pub struct NotFound;
 /// fallback locations matter even when rclone is on the user's shell `PATH`.
 pub fn detect() -> Result<Rclone, NotFound> {
     // A candidate counts only if it runs: an unexecutable file on PATH must
-    // not mask a working binary further down.
-    candidates().find_map(|path| version(&path).map(|version| Rclone { path, version })).ok_or(NotFound)
+    // not mask a working binary further down. Likewise an outdated one is used
+    // only when nothing supported exists (so the UI can say it's too old).
+    let mut outdated = None;
+    for found in candidates().filter_map(|path| version(&path).map(|version| Rclone { path, version })) {
+        if found.is_supported() {
+            return Ok(found);
+        }
+        outdated.get_or_insert(found);
+    }
+    outdated.ok_or(NotFound)
 }
 
 /// Validate a user-supplied rclone path (e.g. from settings): returns its
@@ -79,6 +114,24 @@ fn version(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_release_beta_and_dev_versions() {
+        assert_eq!(parse_version("rclone v1.76.1"), Some((1, 76, 1)));
+        assert_eq!(parse_version("rclone v1.77.0-beta.9001.abc1234"), Some((1, 77, 0)));
+        assert_eq!(parse_version("rclone v1.60.1-DEV"), Some((1, 60, 1)));
+        assert_eq!(parse_version("rclone custom"), None);
+    }
+
+    #[test]
+    fn minimum_version_gate() {
+        let at = |v: &str| Rclone { path: PathBuf::new(), version: v.into() }.is_supported();
+        assert!(at("rclone v1.75.1"));
+        assert!(at("rclone v1.76.0"));
+        assert!(!at("rclone v1.75.0"));
+        assert!(!at("rclone v1.60.1-DEV"));
+        assert!(at("rclone custom"));
+    }
 
     #[test]
     fn binary_name_matches_platform() {

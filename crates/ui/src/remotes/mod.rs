@@ -64,6 +64,11 @@ pub(crate) struct RemoteConfigModal {
     /// In-flight config step; dropped on close to abort the rclone request
     /// (and any pending OAuth callback server).
     pending: Option<gpui::Task<()>>,
+    /// Sign-in URL while an OAuth backend waits for the browser (from
+    /// `config/oauthstatus`), so it can be reopened or copied.
+    auth_url: Option<String>,
+    /// Polls the OAuth status while a step is in flight.
+    auth_poll: Option<gpui::Task<()>>,
     /// Focus handles for the non-input controls, so Tab reaches them too.
     primary_focus: gpui::FocusHandle,
     cancel_focus: gpui::FocusHandle,
@@ -114,6 +119,8 @@ impl RemoteConfigModal {
             picker_sel: 0,
             picker_scroll: UniformListScrollHandle::new(),
             pending: None,
+            auth_url: None,
+            auth_poll: None,
             primary_focus: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
             advanced_focus: cx.focus_handle(),
@@ -328,6 +335,7 @@ impl RemoteConfigModal {
         cx: &mut Context<Self>,
     ) {
         let service = self.service.clone();
+        self.watch_oauth(cx);
         self.pending = Some(cx.spawn(async move |this, cx| {
             let step = match mode {
                 ConfigMode::Add => service.config_create(name, kind, params, opt).await,
@@ -342,6 +350,32 @@ impl RemoteConfigModal {
                 }
             })
             .ok();
+        }));
+    }
+
+    /// While the step is in flight, poll whether rclone is waiting on a browser
+    /// sign-in and surface its URL. Ends once found, or with the step (or the modal).
+    fn watch_oauth(&mut self, cx: &mut Context<Self>) {
+        let service = self.service.clone();
+        self.auth_url = None;
+        self.auth_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let url = service.config_oauth_url().await.ok().flatten();
+                let found = url.is_some();
+                let busy = this
+                    .update(cx, |this, cx| {
+                        if found {
+                            this.auth_url = url;
+                            cx.notify();
+                        }
+                        this.is_busy()
+                    })
+                    .unwrap_or(false);
+                if found || !busy {
+                    break;
+                }
+            }
         }));
     }
 

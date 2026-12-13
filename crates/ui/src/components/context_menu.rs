@@ -236,6 +236,8 @@ impl Render for ContextMenu {
                     items.push(
                         h_flex()
                             .id(id.clone())
+                            .role(gpui::Role::MenuItem)
+                            .aria_label(label.clone())
                             .w_full()
                             .gap_2()
                             .px_2()

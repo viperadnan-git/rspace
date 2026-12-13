@@ -19,7 +19,7 @@ impl Workspace {
                     .border_color(rgb(BORDER_MUTED))
                     .child(div().text_lg().text_color(rgb(FG)).child("Settings"))
                     .child(
-                        icon_button("settings-close", "icons/x.svg").on_click(cx.listener(
+                        icon_button("settings-close", "icons/x.svg", "Close settings").on_click(cx.listener(
                             |this, _: &ClickEvent, _, cx| {
                                 this.settings.open = false;
                                 cx.notify();
@@ -220,9 +220,18 @@ impl Workspace {
             self.cancel_rclone_edit(cx);
             return;
         }
-        if field == RcloneField::Binary && rspace_rclone_rc::from_path(&path).is_none() {
-            self.toast("That isn't a working rclone binary", true, cx);
-            return;
+        if field == RcloneField::Binary {
+            match rspace_rclone_rc::from_path(&path) {
+                None => {
+                    self.toast("That isn't a working rclone binary", true, cx);
+                    return;
+                }
+                Some(found) if !found.is_supported() => {
+                    self.toast(rspace_rclone_rc::too_old(&found.version), true, cx);
+                    return;
+                }
+                Some(_) => {}
+            }
         }
         self.set_rclone_override(field, Some(path));
         relaunch();
@@ -437,7 +446,12 @@ fn delete_rotated_logs(logs_dir: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(logs_dir) else {
         return;
     };
-    let files: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    // Only rspace's own logs: rclone rotates `rclone.log` itself.
+    let files: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rspace")))
+        .collect();
     let active = files
         .iter()
         .filter_map(|p| p.metadata().ok()?.modified().ok().map(|t| (p, t)))

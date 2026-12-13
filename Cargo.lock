@@ -4665,6 +4665,7 @@ dependencies = [
  "cargo-packager-updater",
  "gpui",
  "gpui_platform",
+ "objc2-app-kit 0.3.2",
  "rspace-core",
  "rspace-rclone-rc",
  "serde_json",

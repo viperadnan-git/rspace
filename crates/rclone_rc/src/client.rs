@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use reqwest::Client;
@@ -18,6 +18,10 @@ pub struct JobStatus {
     /// seconds; set by rclone when finished
     #[serde(default)]
     pub duration: f64,
+    /// The daemon instance that ran it. rclone numbers jobs from 1 on every
+    /// start, so after a restart an old id can name an unrelated job.
+    #[serde(default, rename = "executeId")]
+    pub execute_id: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -43,6 +47,16 @@ pub struct Stats {
     pub deletes: u64,
     #[serde(default, rename = "deletedDirs")]
     pub deleted_dirs: u64,
+}
+
+/// One finished file from `core/transferred`; rclone keeps the last 100 per
+/// stats group, failures included.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Transfer {
+    pub name: String,
+    /// Why it failed; empty on success.
+    #[serde(default)]
+    pub error: String,
 }
 
 #[derive(Debug, Clone)]
@@ -110,6 +124,23 @@ pub struct ConfigPaths {
     pub config: String,
     pub cache: String,
     pub temp: String,
+}
+
+/// What a backend supports (`operations/fsinfo`). `Features` is rclone's flat
+/// capability map (`PublicLink`, `SetTier`, `SlowModTime`, …).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FsInfo {
+    #[serde(rename = "Features", default)]
+    features: HashMap<String, bool>,
+    /// Hash types the backend computes natively (e.g. `md5`, `sha1`).
+    #[serde(rename = "Hashes", default)]
+    pub hashes: Vec<String>,
+}
+
+impl FsInfo {
+    pub fn has(&self, feature: &str) -> bool {
+        self.features.get(feature).copied().unwrap_or(false)
+    }
 }
 
 /// One entry from `operations/list`. Field names match rclone's JSON.
@@ -194,6 +225,44 @@ pub enum RcError {
     Http(#[from] reqwest::Error),
     #[error("{message}")]
     Status { status: u16, message: String },
+    /// The rclone config is encrypted and the daemon holds no (or a wrong)
+    /// password; every config-reading call fails until `config/unlock`.
+    #[error("the rclone config is encrypted and locked")]
+    ConfigLocked,
+    /// No such job: the daemon restarted, or the job expired unseen.
+    #[error("job not found")]
+    JobNotFound,
+}
+
+/// rclone's text for a config it cannot decrypt — no password (`--ask-password=false`)
+/// or a wrong one. It has no error code, so this marker is the only signal.
+const CONFIG_LOCKED_MARKER: &str = "unable to decrypt configuration";
+
+fn status_error(status: u16, body: &str) -> RcError {
+    let message = rc_error_message(body);
+    if message.contains(CONFIG_LOCKED_MARKER) {
+        RcError::ConfigLocked
+    } else if message == "job not found" {
+        RcError::JobNotFound
+    } else {
+        RcError::Status { status, message }
+    }
+}
+
+/// Upper bound for control-plane calls (jobs, stats, config bookkeeping): they
+/// answer at once, so running past this means a wedged daemon.
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Whether a call is control-plane and may be time-bounded. Synchronous backend
+/// work (listing, check, size, OAuth sign-in in `config/create`) takes as long
+/// as the remote needs, so it is never cut off; dropping the request cancels it
+/// in rclone instead. An `_async` submission returns a job id at once.
+fn bounded(method: &str, body: &Value) -> bool {
+    let is_async = body.get("_async").and_then(Value::as_bool).unwrap_or(false);
+    let backend = method.starts_with("operations/")
+        || method.starts_with("sync/")
+        || matches!(method, "config/create" | "config/update");
+    is_async || !backend
 }
 
 fn rc_error_message(body: &str) -> String {
@@ -215,11 +284,11 @@ pub struct RcClient {
 
 impl RcClient {
     pub fn new(base_url: String, user: String, pass: String) -> Self {
-        // Bound stalls, not total duration: `read_timeout` fires on a gap
-        // between bytes, so a slow but progressing transfer still completes.
+        // No client-wide read timeout: reqwest applies it to the wait for the
+        // response too, which would fail any backend call running past it.
+        // Control-plane calls get a per-request bound instead (see `bounded`).
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(5))
-            .read_timeout(Duration::from_secs(30))
             .build()
             .unwrap_or_else(|_| Client::new());
         Self { base_url, user, pass, http }
@@ -237,7 +306,7 @@ impl RcClient {
         let ms = start.elapsed().as_millis() as u64;
         match &result {
             Err(e) => tracing::warn!(method, elapsed_ms = ms, error = %e, "rc call failed"),
-            Ok(_) if matches!(method, "job/status" | "core/stats") => {
+            Ok(_) if matches!(method, "job/status" | "core/stats" | "config/oauthstatus" | "rc/noop") => {
                 tracing::trace!(method, elapsed_ms = ms, "rc call")
             }
             Ok(_) => tracing::debug!(method, elapsed_ms = ms, "rc call"),
@@ -250,20 +319,19 @@ impl RcClient {
         method: &str,
         body: &Value,
     ) -> Result<T, RcError> {
-        let resp = self
+        let mut req = self
             .http
             .post(format!("{}/{method}", self.base_url))
             .basic_auth(&self.user, Some(&self.pass))
-            .json(body)
-            .send()
-            .await?;
+            .json(body);
+        if bounded(method, body) {
+            req = req.timeout(CONTROL_TIMEOUT);
+        }
+        let resp = req.send().await?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(RcError::Status {
-                status: status.as_u16(),
-                message: rc_error_message(&body),
-            });
+            return Err(status_error(status.as_u16(), &body));
         }
         Ok(resp.json::<T>().await?)
     }
@@ -276,18 +344,8 @@ impl RcClient {
         path: &str,
         max_bytes: u64,
     ) -> Result<Vec<u8>, RcError> {
-        // `--rc-serve` serves objects at `/[remote:]/path` (literal brackets).
-        let mut url = reqwest::Url::parse(&self.base_url)
-            .map_err(|e| RcError::Status { status: 0, message: e.to_string() })?;
-        // Per-segment encoding: `set_path` leaves '%' verbatim, assuming it
-        // already introduces an escape.
-        {
-            let mut segments = url
-                .path_segments_mut()
-                .map_err(|_| RcError::Status { status: 0, message: "bad base url".into() })?;
-            segments.clear().push(&format!("[{remote}:]"));
-            segments.extend(path.split('/').filter(|s| !s.is_empty()));
-        }
+        let url = object_url(&self.base_url, remote, path)
+            .map_err(|message| RcError::Status { status: 0, message })?;
         let resp = self
             .http
             .get(url)
@@ -298,7 +356,7 @@ impl RcClient {
         let status = resp.status();
         if !status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT {
             let body = resp.text().await.unwrap_or_default();
-            return Err(RcError::Status { status: status.as_u16(), message: rc_error_message(&body) });
+            return Err(status_error(status.as_u16(), &body));
         }
         // Backends may ignore Range and answer 200 with the whole body.
         let body = resp.bytes().await?;
@@ -356,6 +414,35 @@ impl RcClient {
         result.map(|_| ())
     }
 
+    /// The sign-in URL of rclone's running OAuth server (`config/oauthstatus`),
+    /// or `None` when no sign-in is pending.
+    pub async fn config_oauth_url(&self) -> Result<Option<String>, RcError> {
+        #[derive(Deserialize)]
+        struct Status {
+            #[serde(default)]
+            status: String,
+            #[serde(default, rename = "authUrl")]
+            auth_url: String,
+        }
+        let s: Status = self.call("config/oauthstatus", &json!({})).await?;
+        Ok((s.status == "running" && !s.auth_url.is_empty()).then_some(s.auth_url))
+    }
+
+    /// Give the daemon the encrypted config's password (`config/unlock`).
+    /// rclone accepts any password here; a wrong one surfaces as
+    /// [`RcError::ConfigLocked`] on the next config read.
+    pub async fn config_unlock(&self, password: &str) -> Result<(), RcError> {
+        let _: Value = self.call("config/unlock", &json!({ "configPassword": password })).await?;
+        Ok(())
+    }
+
+    /// Set the daemon-wide transfer rate (`core/bwlimit`): `"off"` or an rclone
+    /// bandwidth spec such as `"10M"`.
+    pub async fn bwlimit(&self, rate: &str) -> Result<(), RcError> {
+        let _: Value = self.call("core/bwlimit", &json!({ "rate": rate })).await?;
+        Ok(())
+    }
+
     pub async fn config_providers(&self) -> Result<Vec<Provider>, RcError> {
         #[derive(Deserialize)]
         struct Providers {
@@ -403,8 +490,16 @@ impl RcClient {
     /// List one directory level. `fs` is the remote (e.g. `"drive:"`), `remote`
     /// is the path within it (empty for the root).
     pub async fn list(&self, fs: &str, remote: &str) -> Result<Vec<Entry>, RcError> {
-        let r: Listing = self.call("operations/list", &json!({ "fs": fs, "remote": remote })).await?;
+        // `noMimeType`: never shown, and on some backends (S3) reading it costs
+        // a request per object.
+        let r: Listing = self
+            .call("operations/list", &json!({ "fs": fs, "remote": remote, "opt": { "noMimeType": true } }))
+            .await?;
         Ok(r.list)
+    }
+
+    pub async fn fsinfo(&self, fs: &str) -> Result<FsInfo, RcError> {
+        self.call("operations/fsinfo", &json!({ "fs": fs })).await
     }
 
     /// Server-side file bound on longest query word; caller narrows with [`Matcher`].
@@ -417,7 +512,7 @@ impl RcClient {
                 &json!({
                     "fs": fs,
                     "remote": remote,
-                    "opt": { "recurse": true },
+                    "opt": { "recurse": true, "noMimeType": true },
                     "_filter": { "IncludeRule": [pattern], "IgnoreCase": true },
                 }),
             )
@@ -453,19 +548,25 @@ impl RcClient {
         Ok(())
     }
 
-    /// Job ids the daemon currently tracks (running + finished-not-yet-expired).
-    pub async fn job_list(&self) -> Result<Vec<u64>, RcError> {
-        #[derive(Deserialize)]
-        struct JobList {
-            #[serde(default)]
-            jobids: Vec<u64>,
-        }
-        let res: JobList = self.call("job/list", &json!({})).await?;
-        Ok(res.jobids)
+    /// `short`: skip the per-file transferring/checking arrays (unused).
+    pub async fn stats(&self, group: &str) -> Result<Stats, RcError> {
+        self.call("core/stats", &json!({ "group": group, "short": true })).await
     }
 
-    pub async fn stats(&self, group: &str) -> Result<Stats, RcError> {
-        self.call("core/stats", &json!({ "group": group })).await
+    pub async fn transferred(&self, group: &str) -> Result<Vec<Transfer>, RcError> {
+        #[derive(Deserialize)]
+        struct Transferred {
+            #[serde(default)]
+            transferred: Vec<Transfer>,
+        }
+        let r: Transferred = self.call("core/transferred", &json!({ "group": group })).await?;
+        Ok(r.transferred)
+    }
+
+    /// Free a finished job's stats group; rcd otherwise keeps every group.
+    pub async fn stats_delete(&self, group: &str) -> Result<(), RcError> {
+        let _: Value = self.call("core/stats-delete", &json!({ "group": group })).await?;
+        Ok(())
     }
 
     pub async fn quit(&self) -> Result<(), RcError> {
@@ -495,17 +596,58 @@ mod matcher_tests {
 }
 
 #[cfg(test)]
+mod error_tests {
+    use super::{status_error, RcError};
+
+    #[test]
+    fn decrypt_failures_map_to_config_locked() {
+        let locked = r#"{"error":"panic received: fatal error: Failed to load config file \"/x/rclone.conf\": unable to decrypt configuration and not allowed to ask for password - set RCLONE_CONFIG_PASS to your configuration password","status":500}"#;
+        assert!(matches!(status_error(500, locked), RcError::ConfigLocked));
+        let wrong = r#"{"error":"Failed to load config file \"/x\": using RCLONE_CONFIG_PASS env password, unable to decrypt configuration","status":500}"#;
+        assert!(matches!(status_error(500, wrong), RcError::ConfigLocked));
+        assert!(matches!(status_error(500, r#"{"error":"directory not found"}"#), RcError::Status { .. }));
+        assert!(matches!(status_error(500, r#"{"error":"job not found"}"#), RcError::JobNotFound));
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::bounded;
+    use serde_json::json;
+
+    #[test]
+    fn only_control_plane_and_async_calls_are_bounded() {
+        assert!(bounded("job/status", &json!({})));
+        assert!(bounded("core/stats", &json!({})));
+        assert!(bounded("config/dump", &json!({})));
+        assert!(!bounded("operations/check", &json!({})));
+        assert!(!bounded("operations/list", &json!({})));
+        assert!(!bounded("config/create", &json!({})));
+        assert!(bounded("sync/copy", &json!({ "_async": true })));
+    }
+}
+
+/// `--rc-serve` serves objects at `/[fs]/path` (literal brackets). The fs is
+/// rooted like [`fs_split`]'s, so an absolute local path serves from `/`.
+fn object_url(base: &str, remote: &str, path: &str) -> Result<reqwest::Url, String> {
+    let mut url = reqwest::Url::parse(base).map_err(|e| e.to_string())?;
+    let (fs, rel) = crate::ops::fs_split(remote, path);
+    // Per-segment encoding: `set_path` leaves '%' verbatim, assuming it
+    // already introduces an escape.
+    url.path_segments_mut()
+        .map_err(|_| "bad base url".to_string())?
+        .clear()
+        .push(&format!("[{fs}]"))
+        .extend(rel.split('/').filter(|s| !s.is_empty()));
+    Ok(url)
+}
+
+#[cfg(test)]
 mod url_tests {
     /// The preview URL percent-encodes the path, '%' included: unescaped, it
     /// either forms an invalid escape or decodes into a different object.
     fn preview_url(base: &str, remote: &str, path: &str) -> String {
-        let mut url = reqwest::Url::parse(base).unwrap();
-        {
-            let mut segments = url.path_segments_mut().unwrap();
-            segments.clear().push(&format!("[{remote}:]"));
-            segments.extend(path.split('/').filter(|s| !s.is_empty()));
-        }
-        url.to_string()
+        super::object_url(base, remote, path).unwrap().to_string()
     }
 
     #[test]
@@ -518,5 +660,7 @@ mod url_tests {
         assert!(preview_url(base, "gd", "dir/sub/a.txt").ends_with("/dir/sub/a.txt"));
         // `--rc-serve` matches on literal brackets, so those must NOT be escaped.
         assert!(preview_url(base, "gd", "a.txt").contains("/[gd:]/"));
+        // An absolute path roots the fs at `/` (verified against rclone 1.76).
+        assert!(preview_url(base, "loc", "/etc/hosts").ends_with("/[loc:%2F]/etc/hosts"));
     }
 }

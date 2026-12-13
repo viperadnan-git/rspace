@@ -9,6 +9,15 @@ pub fn mount_root() -> Option<PathBuf> {
     UserDirs::new().map(|u| u.home_dir().join(APP_NAME))
 }
 
+/// Where `path` on a mounted `remote` appears locally. An absolute path lies
+/// outside the mount, which is rooted at the remote's root.
+pub fn mounted_path(remote: &str, path: &str) -> Option<PathBuf> {
+    if path.starts_with('/') {
+        return None;
+    }
+    Some(mount_root()?.join(remote).join(path))
+}
+
 pub const APP_NAME: &str = "rspace";
 
 #[derive(Debug, Error)]
@@ -91,6 +100,11 @@ impl Paths {
     /// Disposable history: recent remotes, command usage, job log.
     pub fn history_db_path(&self) -> PathBuf {
         self.cache.join("history.db")
+    }
+
+    /// rclone's own log (`rcd` and mounts), rotated by rclone itself.
+    pub fn rclone_log_path(&self) -> PathBuf {
+        self.logs.join("rclone.log")
     }
 
     /// This instance's daemon pidfile, tagged with the owning process id so a

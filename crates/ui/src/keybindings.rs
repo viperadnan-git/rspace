@@ -88,7 +88,7 @@ impl Render for KeybindingsView {
                     .items_center()
                     .child(div().text_lg().text_color(rgb(FG)).child("Keyboard Shortcuts"))
                     .child(
-                        icon_button("keybindings-close", "icons/x.svg")
+                        icon_button("keybindings-close", "icons/x.svg", "Close")
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(DismissEvent))),
                     ),
             )

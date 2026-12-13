@@ -48,6 +48,20 @@ fn main() -> Result<()> {
         return Ok(());
     };
     tracing::info!(path = %found.path.display(), version = %found.version, "rclone detected");
+    if !found.is_supported() {
+        tracing::warn!(version = %found.version, "rclone is older than the supported minimum");
+        run(Startup {
+            rclone: RcloneStatus::Outdated {
+                path: found.path.display().to_string(),
+                version: found.version,
+            },
+            service: None,
+            paths: paths.clone(),
+            store,
+            db: db.clone(),
+        });
+        return Ok(());
+    }
 
     // Clear any mount left by a crashed previous run before starting fresh.
     if let Some(root) = mount_root() {
@@ -58,9 +72,10 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let pidfile = paths.pid_path();
 
-    match runtime.block_on(Daemon::start(found.path.clone(), pidfile)) {
+    let bwlimit = store.get().bwlimit.clone();
+    match runtime.block_on(Daemon::start(found.path.clone(), pidfile, paths.rclone_log_path(), bwlimit)) {
         Ok(daemon) => {
-            let service = Service::from_daemon(runtime.handle().clone(), daemon, found.path.clone());
+            let service = Service::from_daemon(runtime.handle().clone(), daemon);
             service.install_signal_cleanup();
             run(Startup {
                 rclone: RcloneStatus::Found {

@@ -14,7 +14,7 @@ impl Sidebar {
     ) -> impl IntoElement + use<> {
         let (pinned, mounted, selected, focused) = flags;
         let menu_name = remote.name.clone();
-        let mut row = nav_item(ix, selected, focused)
+        let mut row = nav_item(ix, remote.name.clone(), selected, focused)
             .tooltip(tooltip_text(format!("{} · {}", remote.name, remote.kind)))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 // Secondary-click (Cmd/Ctrl) opens the remote in a new tab. Deferred
@@ -119,7 +119,7 @@ impl Render for Sidebar {
                     .items_center()
                     .child(div().text_xs().text_color(rgb(FG_SUBTLE)).child("REMOTES"))
                     .child(
-                        icon_button("add-remote", "icons/plus.svg")
+                        icon_button("add-remote", "icons/plus.svg", "Add remote")
                             .tooltip(tooltip_text("Add remote"))
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::Add))),
                     ),

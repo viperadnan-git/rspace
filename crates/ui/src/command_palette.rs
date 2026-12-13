@@ -60,6 +60,13 @@ impl Task {
             Task::Info(op) => op.args(),
         }
     }
+
+    fn required_feature(self) -> Option<&'static str> {
+        match self {
+            Task::Job(op) => op.required_feature(),
+            Task::Info(op) => op.required_feature(),
+        }
+    }
 }
 
 /// A selectable command: an action to dispatch, or a task to configure.
@@ -206,12 +213,24 @@ impl CommandPaletteDelegate {
         let mut scored: Vec<(i32, Row)> = self
             .remotes
             .iter()
+            .filter(|r| self.supports(&r.name))
             .filter_map(|r| {
                 fuzzy_match(query, &r.name).map(|m| (m.score, Row { candidate: make(r), positions: m.positions }))
             })
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0));
         scored.into_iter().map(|(_, r)| r).collect()
+    }
+
+    /// Whether `remote` can run the task being set up: hides remotes whose
+    /// backend lacks its feature. A remote not browsed yet (capabilities
+    /// unknown) is offered; rclone reports the error if it can't.
+    fn supports(&self, remote: &str) -> bool {
+        let Mode::Args { task, .. } = &self.mode else {
+            return true;
+        };
+        task.required_feature()
+            .is_none_or(|f| self.service.fs_info(remote).is_none_or(|info| info.has(f)))
     }
 
     /// Ensure `remote:dir` is the directory `path_query` is serving (load once

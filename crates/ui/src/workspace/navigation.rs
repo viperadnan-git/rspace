@@ -43,6 +43,10 @@ impl Workspace {
         self.action_bar().update(cx, |ab, cx| ab.toggle_search(window, cx));
     }
 
+    pub(crate) fn edit_path_action(&mut self, _: &EditPath, window: &mut Window, cx: &mut Context<Self>) {
+        self.action_bar().update(cx, |ab, cx| ab.edit_path(window, cx));
+    }
+
     /// Open the directory-actions menu (New folder / Upload / Paste / Copy path)
     /// at `pos` — the action bar's `+` button and the empty-space right-click share
     /// this background menu.
@@ -69,12 +73,13 @@ impl Workspace {
     pub(crate) fn any_pane_focused(&self, window: &Window, cx: &App) -> bool {
         let mut handles =
             vec![self.sidebar.focus_handle(cx), self.tasks.focus_handle(cx), self.focus.clone()];
-        // Either group's visible pane can own the keyboard, plus its search field
-        // (which lives on the action bar, outside the explorer subtree).
+        // Either group's visible pane can own the keyboard, plus its search and
+        // path fields (which live on the action bar, outside the explorer subtree).
         for group in &self.groups {
             let pane = group.active_tab().pane.read(cx);
             handles.push(pane.explorer.focus_handle(cx));
             handles.push(pane.explorer.read(cx).search_input().focus_handle(cx));
+            handles.extend(pane.action_bar.read(cx).path_focus(cx));
         }
         handles.iter().any(|h| h.contains_focused(window, cx))
     }
@@ -212,7 +217,7 @@ impl Workspace {
             return;
         }
         let path = self.open_path(cx);
-        if path.is_empty() {
+        if is_root(&path) {
             self.focus_sidebar_pane(window, cx);
             cx.notify();
         } else {

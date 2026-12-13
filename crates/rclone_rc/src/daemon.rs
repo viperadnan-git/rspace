@@ -36,18 +36,28 @@ pub struct Daemon {
     child: Child,
     client: RcClient,
     pidfile: PathBuf,
-    rclone: PathBuf,
+    /// How rclone is launched, kept current so a restart carries it over.
+    pub(crate) launch: Launch,
+    /// The transfer bandwidth limit (rclone spec); `None` is unlimited.
+    pub(crate) bwlimit: Option<String>,
 }
 
 impl Daemon {
-    /// Spawn `rclone rcd` on a free loopback port with random credentials.
+    /// Spawn `rclone rcd` on a free loopback port with random credentials,
+    /// limiting transfers to `bwlimit` (rclone spec) if set.
     ///
     /// Reaps any orphan recorded in `pidfile` first, then writes this daemon's
     /// pid there and waits until it answers `rc/noop`.
-    pub async fn start(rclone: PathBuf, pidfile: PathBuf) -> Result<Self, DaemonError> {
+    pub async fn start(
+        rclone: PathBuf,
+        pidfile: PathBuf,
+        log_file: PathBuf,
+        bwlimit: Option<String>,
+    ) -> Result<Self, DaemonError> {
         reap_orphan(&pidfile);
-        let (child, client) = spawn_healthy(&rclone, &pidfile).await?;
-        Ok(Self { child, client, pidfile, rclone })
+        let launch = Launch { rclone, log_file, config_pass: None };
+        let (child, client) = spawn_healthy(&launch, bwlimit.as_deref(), &pidfile).await?;
+        Ok(Self { child, client, pidfile, launch, bwlimit })
     }
 
     pub fn client(&self) -> &RcClient {
@@ -62,7 +72,7 @@ impl Daemon {
     pub async fn restart(&mut self) -> Result<RcClient, DaemonError> {
         let _ = self.client.quit().await;
         let _ = self.child.kill().await;
-        let (child, client) = spawn_healthy(&self.rclone, &self.pidfile).await?;
+        let (child, client) = spawn_healthy(&self.launch, self.bwlimit.as_deref(), &self.pidfile).await?;
         self.child = child;
         self.client = client.clone();
         Ok(client)
@@ -86,15 +96,18 @@ impl Daemon {
 
 /// Spawn `rclone rcd` on a fresh free port with random credentials, record its
 /// pid, and wait until it answers `rc/noop`. Shared by `start` and `restart`.
-async fn spawn_healthy(rclone: &Path, pidfile: &Path) -> Result<(Child, RcClient), DaemonError> {
+async fn spawn_healthy(
+    launch: &Launch,
+    bwlimit: Option<&str>,
+    pidfile: &Path,
+) -> Result<(Child, RcClient), DaemonError> {
     let port = free_loopback_port().map_err(DaemonError::Port)?;
     let addr = format!("127.0.0.1:{port}");
     let user = token(16);
     let pass = token(32);
 
-    let child = Command::new(rclone)
-        .arg("rcd")
-        .arg("--rc-addr")
+    let mut cmd = launch.command(["rcd"]);
+    cmd.arg("--rc-addr")
         .arg(&addr)
         // Credentials go through the environment, never argv: a process command
         // line is world-readable (`ps -ax -o args=` — see proc.rs), and with
@@ -102,17 +115,15 @@ async fn spawn_healthy(rclone: &Path, pidfile: &Path) -> Result<(Child, RcClient
         .env("RCLONE_RC_USER", &user)
         .env("RCLONE_RC_PASS", &pass)
         // Serve remote objects over the same HTTP endpoint for file previews.
-        .arg("--rc-serve")
-        // The daemon is the source of truth for tasks; keep finished jobs for the
-        // session so the Tasks panel can show them (rclone expires them in 60s by
-        // default).
-        .arg("--rc-job-expire-duration")
-        .arg("24h")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(DaemonError::Spawn)?;
+        .arg("--rc-serve");
+    // Job expiry stays at rclone's 60s default: every rc call (polls and
+    // listings included) is registered as a job with its output, so a long
+    // expiry grows rcd's memory without bound. Finished-task history lives in
+    // the UI instead.
+    if let Some(rate) = bwlimit {
+        cmd.arg("--bwlimit").arg(rate);
+    }
+    let child = cmd.spawn().map_err(DaemonError::Spawn)?;
 
     if let Some(pid) = child.id() {
         write_pidfile(pidfile, pid).map_err(DaemonError::PidFile)?;
@@ -121,6 +132,43 @@ async fn spawn_healthy(rclone: &Path, pidfile: &Path) -> Result<(Child, RcClient
     let client = RcClient::new(format!("http://{addr}"), user, pass);
     await_healthy(&client, Duration::from_secs(10)).await?;
     Ok((child, client))
+}
+
+/// How every rclone process (`rcd` and mounts) is launched.
+#[derive(Clone)]
+pub(crate) struct Launch {
+    rclone: PathBuf,
+    log_file: PathBuf,
+    /// An encrypted config's password, once unlocked.
+    pub(crate) config_pass: Option<String>,
+}
+
+impl Launch {
+    /// `rclone <args>`, set up to run with no terminal; more args may follow.
+    pub(crate) fn command<S: AsRef<std::ffi::OsStr>>(&self, args: impl IntoIterator<Item = S>) -> Command {
+        let mut cmd = Command::new(&self.rclone);
+        cmd.args(args);
+        // The password goes through the environment, never argv (world-readable).
+        if let Some(pass) = &self.config_pass {
+            cmd.env("RCLONE_CONFIG_PASS", pass);
+        }
+        // Never prompt for an encrypted config's password: rclone then fails
+        // config reads with a clear error, answered by `config/unlock`.
+        cmd.arg("--ask-password=false")
+            // One log file beside the app's logs (all append; rclone rotates it), at
+            // INFO so per-file transfer errors and mount failures are recorded.
+            .args(["--log-file".as_ref(), self.log_file.as_os_str()])
+            .args(["--log-level", "INFO", "--log-file-max-size", "10M", "--log-file-max-backups=3"])
+            // rclone resolves a `local` remote's relative paths (and bare `loc:`)
+            // against its cwd; pin it to home so that doesn't depend on how rspace
+            // was launched (Finder → `/`, terminal → the shell's cwd).
+            .current_dir(std::env::home_dir().unwrap_or_else(|| "/".into()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        cmd
+    }
 }
 
 async fn await_healthy(client: &RcClient, timeout: Duration) -> Result<(), DaemonError> {

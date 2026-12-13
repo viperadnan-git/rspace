@@ -3,8 +3,8 @@
 use rspace_core::{SortField, SortOrder};
 use rspace_rclone_rc::Entry;
 
-// single source in rclone_rc::ops so path-joining can't diverge between crates
-pub use rspace_rclone_rc::join as join_path;
+// single source in rclone_rc::ops so path handling can't diverge between crates
+pub use rspace_rclone_rc::{is_root, join as join_path, parent_of};
 
 pub fn sort_arrow(order: SortOrder) -> &'static str {
     match order {
@@ -45,10 +45,6 @@ pub fn human_duration(ms: u64) -> String {
         let s = ms / 1000;
         format!("{}m{:02}s", s / 60, s % 60)
     }
-}
-
-pub fn parent_of(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
 /// Best-effort `Mon D, YYYY  HH:MM` from rclone's RFC3339 mod time (UTC).
@@ -116,13 +112,6 @@ mod tests {
         assert_eq!(human_duration(500), "500ms");
         assert_eq!(human_duration(1500), "1.5s");
         assert_eq!(human_duration(65_000), "1m05s");
-    }
-
-    #[test]
-    fn parent_of_strips_last_segment() {
-        assert_eq!(parent_of("a/b/c"), "a/b");
-        assert_eq!(parent_of("a"), "");
-        assert_eq!(parent_of(""), "");
     }
 
     #[test]

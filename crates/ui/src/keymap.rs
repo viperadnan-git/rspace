@@ -6,9 +6,11 @@ use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate};
 
 use crate::confirm::ConfirmAccept;
 use crate::context_menu::{MenuCancel, MenuConfirm, MenuNext, MenuPrev};
+use crate::action_bar::{PathCancel, PathSubmit};
 use crate::explorer::{CloseSearch, SearchSubmit};
 use crate::keybindings::DismissKeybindings;
 use crate::mount_options::{MountCancel, MountSave};
+use crate::unlock::{UnlockCancel, UnlockSubmit};
 use crate::number_field::NumberCommit;
 use crate::prompt::{PromptCancel, PromptSubmit};
 use crate::remotes::{ConfigConfirm, ConfigNext, ConfigPrev, FocusNext, FocusPrev};
@@ -122,6 +124,7 @@ pub(crate) fn commands(cx: &App) -> Vec<Command> {
         cmd(Category::Navigation, "Go to tab 7", &["secondary-7"], ActivateTab(7), ws_modal, false, cx),
         cmd(Category::Navigation, "Go to tab 8", &["secondary-8"], ActivateTab(8), ws_modal, false, cx),
         cmd(Category::Navigation, "Go to last tab", &["secondary-9"], ActivateTab(9), ws_modal, false, cx),
+        cmd(Category::Navigation, "Go to folder path", &["secondary-l"], EditPath, ws_modal, true, cx),
         cmd(Category::Navigation, "Go up", &["backspace"], GoUp, ws, true, cx),
         cmd(Category::Navigation, "Go back", &["secondary-["], GoBack, ws, true, cx),
         cmd(Category::Navigation, "Go forward", &["secondary-]"], GoForward, ws, true, cx),
@@ -142,6 +145,7 @@ pub(crate) fn commands(cx: &App) -> Vec<Command> {
         // View
         cmd(Category::View, "Reload", &["secondary-r"], Reload, ws, true, cx),
         cmd(Category::View, "Toggle preview", &["space"], TogglePreview, ws, true, cx),
+        cmd(Category::View, "Quick Look", &["shift-space"], QuickLook, ws, true, cx),
         cmd(Category::View, "Toggle split", &["secondary-\\"], ToggleSplit, ws_modal, true, cx),
         cmd(Category::View, "Toggle tasks panel", &["secondary-t"], ToggleTasks, ws_modal, true, cx),
         cmd(Category::View, "Toggle sync panel", &["secondary-y"], ToggleSync, ws_modal, true, cx),
@@ -162,10 +166,14 @@ pub(crate) fn commands(cx: &App) -> Vec<Command> {
         cmd(Category::Dialogs, "Cancel prompt", &["escape"], PromptCancel, Some("Prompt"), false, cx),
         cmd(Category::Dialogs, "Save mount options", &["enter"], MountSave, Some("MountOptions"), false, cx),
         cmd(Category::Dialogs, "Cancel mount options", &["escape"], MountCancel, Some("MountOptions"), false, cx),
+        cmd(Category::Dialogs, "Unlock config", &["enter"], UnlockSubmit, Some("Unlock"), false, cx),
+        cmd(Category::Dialogs, "Cancel unlock", &["escape"], UnlockCancel, Some("Unlock"), false, cx),
         cmd(Category::Dialogs, "Submit setup", &["enter"], SetupSubmit, Some("Setup"), false, cx),
         cmd(Category::Dialogs, "Commit value", &["enter"], NumberCommit, Some("NumberField"), false, cx),
         cmd(Category::Dialogs, "Run search", &["enter"], SearchSubmit, Some("ExplorerSearch"), false, cx),
         cmd(Category::Dialogs, "Close search", &["escape"], CloseSearch, Some("ExplorerSearch"), false, cx),
+        cmd(Category::Dialogs, "Go to typed path", &["enter"], PathSubmit, Some("PathInput"), false, cx),
+        cmd(Category::Dialogs, "Cancel path", &["escape"], PathCancel, Some("PathInput"), false, cx),
         cmd(Category::Dialogs, "Close shortcuts", &["escape"], DismissKeybindings, Some("Keybindings"), false, cx),
         // Every menu renders through `ContextMenu`, so these cover all of them.
         cmd(Category::Dialogs, "Next menu item", &["down", "ctrl-n"], MenuNext, Some("Menu"), false, cx),

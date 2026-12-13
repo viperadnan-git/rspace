@@ -114,6 +114,32 @@ impl Workspace {
         self.daemon.update(cx, |d, cx| d.restart(cx));
     }
 
+    /// Handled here (before the app-level fallback) so it can be confirmed.
+    pub(crate) fn action_quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
+        if self.allow_quit(cx) {
+            cx.quit();
+        }
+    }
+
+    /// Whether quitting may proceed now. Quitting stops the daemon and every job
+    /// with it, so while any runs this asks instead and quits on confirm.
+    pub(crate) fn allow_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        let running = self.jobs.read(cx).running_count();
+        if running == 0 {
+            return true;
+        }
+        let what = if running == 1 { "1 task is".to_string() } else { format!("{running} tasks are") };
+        self.ask_confirm(
+            "Quit rspace?",
+            format!("{what} still running. Quitting stops them, and they won't resume."),
+            "Quit",
+            true,
+            |_, cx| cx.quit(),
+            cx,
+        );
+        false
+    }
+
     pub(crate) fn action_uninstall(&mut self, _: &Uninstall, _: &mut Window, cx: &mut Context<Self>) {
         self.ask_confirm(
             "Uninstall rspace?",
@@ -247,6 +273,19 @@ impl Workspace {
                 explorer.update(cx, |e, _| e.set_refresh(secs));
             }
         }
+        cx.notify();
+    }
+
+    /// Limit transfers to `rate` (rclone spec) or lift it; persisted.
+    pub(crate) fn set_bwlimit(&mut self, rate: Option<String>, cx: &mut Context<Self>) {
+        self.store.update(|s| s.bwlimit = rate.clone());
+        let service = self.app.service.clone();
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = service.set_bwlimit(rate).await {
+                this.update(cx, |this, cx| this.toast(format!("Couldn't set bandwidth limit: {e}"), true, cx)).ok();
+            }
+        })
+        .detach();
         cx.notify();
     }
 

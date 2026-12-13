@@ -102,7 +102,7 @@ impl Workspace {
         if !self.jobs.read(cx).has_finished() {
             return Vec::new();
         }
-        vec![icon_button("clear-finished", "icons/trash.svg")
+        vec![icon_button("clear-finished", "icons/trash.svg", "Clear finished")
             .tooltip(tooltip_text("Clear finished"))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.request_clear_finished(cx)))
             .into_any_element()]
@@ -126,7 +126,7 @@ impl Workspace {
             .child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(title))
             .child(
                 h_flex().gap_1().children(actions).child(
-                    icon_button("dock-close", "icons/x.svg")
+                    icon_button("dock-close", "icons/x.svg", "Close")
                         .tooltip(tooltip_text("Close"))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_dock(cx))),
                 ),

@@ -23,7 +23,7 @@ impl Workspace {
             .children(tab_els)
             // New-tab button trails the last tab and scrolls with them (Chrome-style).
             .child(
-                icon_button(SharedString::from(format!("new-tab-{g}")), "icons/plus.svg")
+                icon_button(SharedString::from(format!("new-tab-{g}")), "icons/plus.svg", "New tab")
                     .flex_none()
                     .ml_1()
                     .tooltip(tooltip_text("New tab"))
@@ -77,7 +77,7 @@ impl Workspace {
                                 .gap_1()
                                 .items_center()
                                 .child(
-                                    icon_button("toggle-split", "icons/split.svg")
+                                    icon_button("toggle-split", "icons/split.svg", "Split editor")
                                         .when(self.is_split(), |b| b.bg(rgba(SELECT_MUTED)))
                                         .tooltip(tooltip_text("Split editor"))
                                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -85,7 +85,7 @@ impl Workspace {
                                         })),
                                 )
                                 .child(
-                                    icon_button("toggle-preview", "icons/sidebar_right.svg")
+                                    icon_button("toggle-preview", "icons/sidebar_right.svg", "Toggle preview")
                                         .when(self.dock_is(Panel::Preview), |b| b.bg(rgba(SELECT_MUTED)))
                                         .tooltip(tooltip_text("Preview (Space)"))
                                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -109,6 +109,9 @@ impl Workspace {
         let icon = icon.or(pinned.then_some("icons/pin.svg"));
         h_flex()
             .id(SharedString::from(format!("tab-{id}")))
+            .role(gpui::Role::Tab)
+            .aria_label(title.clone())
+            .aria_selected(active)
             .flex_none()
             .h_full()
             // Pinned tabs are compact (no close button).

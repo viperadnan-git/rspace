@@ -88,6 +88,15 @@ impl Operation {
         }
     }
 
+    /// The backend capability (`operations/fsinfo` feature) it needs, if any.
+    pub fn required_feature(self) -> Option<&'static str> {
+        match self {
+            Operation::Cleanup => Some("CleanUp"),
+            Operation::SetTier => Some("SetTier"),
+            _ => None,
+        }
+    }
+
     /// Removes or destroys data — the UI should confirm before running.
     /// `Sync` is `sync/sync`, which deletes everything at the destination that
     /// isn't in the source; the parallel [`crate::SyncMode::Mirror`] registry
@@ -156,7 +165,7 @@ impl Operation {
                 let [target] = args else { return None };
                 let (r, p, is_dir) = target.as_path()?;
                 Some(if is_dir {
-                    ("operations/purge", json!({ "fs": format!("{r}:"), "remote": p }))
+                    ("operations/purge", fs_remote(r, p))
                 } else {
                     // Listing-based delete restricted to exactly this file (same reason
                     // as copy: works where NewObject/deletefile can't resolve a path).
@@ -174,17 +183,17 @@ impl Operation {
             Operation::Rmdir => {
                 let [target] = args else { return None };
                 let (r, p, _) = target.as_path()?;
-                Some(("operations/rmdir", json!({ "fs": format!("{r}:"), "remote": p })))
+                Some(("operations/rmdir", fs_remote(r, p)))
             }
             Operation::Rmdirs => {
                 let [target] = args else { return None };
                 let (r, p, _) = target.as_path()?;
-                Some(("operations/rmdirs", json!({ "fs": format!("{r}:"), "remote": p })))
+                Some(("operations/rmdirs", fs_remote(r, p)))
             }
             Operation::MakeDir => {
                 let [dir, name] = args else { return None };
                 let (r, p, _) = dir.as_path()?;
-                Some(("operations/mkdir", json!({ "fs": format!("{r}:"), "remote": join(p, name.as_name()?) })))
+                Some(("operations/mkdir", fs_remote(r, &join(p, name.as_name()?))))
             }
             Operation::Rename => {
                 let [target, name] = args else { return None };
@@ -285,6 +294,15 @@ impl InfoOp {
         }
     }
 
+    /// The backend capability (`operations/fsinfo` feature) it needs, if any.
+    pub fn required_feature(self) -> Option<&'static str> {
+        match self {
+            InfoOp::About => Some("About"),
+            InfoOp::PublicLink => Some("PublicLink"),
+            _ => None,
+        }
+    }
+
     pub fn build(self, args: &[ArgValue]) -> Option<(&'static str, Value)> {
         let [target] = args else { return None };
         let (r, p, is_dir) = target.as_path()?;
@@ -297,8 +315,8 @@ impl InfoOp {
             }
             InfoOp::Size => ("operations/size", json!({ "fs": format!("{r}:{p}") })),
             InfoOp::About => ("operations/about", json!({ "fs": format!("{r}:") })),
-            InfoOp::Stat => ("operations/stat", json!({ "fs": format!("{r}:"), "remote": p })),
-            InfoOp::PublicLink => ("operations/publiclink", json!({ "fs": format!("{r}:"), "remote": p })),
+            InfoOp::Stat => ("operations/stat", fs_remote(r, p)),
+            InfoOp::PublicLink => ("operations/publiclink", fs_remote(r, p)),
         })
     }
 
@@ -330,21 +348,53 @@ pub(crate) fn basename(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
-/// `(parent, name)` for a `/`-separated path; parent is empty at the root.
-pub fn split_parent(path: &str) -> (String, String) {
+// Paths are `/`-separated and relative to the remote's root. A leading `/`
+// makes one absolute (rclone's `remote:/abs`), the way to reach anywhere on a
+// `local` remote, whose root is rcd's working directory.
+
+/// The parent directory: empty at the remote root, `/` at the absolute root.
+pub fn parent_of(path: &str) -> &str {
     match path.rsplit_once('/') {
-        Some((p, n)) => (p.to_string(), n.to_string()),
-        None => (String::new(), path.to_string()),
+        Some(("", _)) => "/",
+        Some((parent, _)) => parent,
+        None => "",
     }
 }
 
-/// Join a `/`-separated directory and name (no extra slash at the root).
+/// `(parent, name)`; see [`parent_of`] for the parent at either root.
+pub fn split_parent(path: &str) -> (String, String) {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    (parent_of(path).to_string(), name.to_string())
+}
+
+/// Join a directory and a name (no doubled slash at either root).
 pub fn join(dir: &str, name: &str) -> String {
-    if dir.is_empty() {
-        name.to_string()
-    } else {
-        format!("{dir}/{name}")
+    match dir {
+        "" => name.to_string(),
+        d if d.ends_with('/') => format!("{d}{name}"),
+        d => format!("{d}/{name}"),
     }
+}
+
+/// Whether `path` is a root (the remote's, or the absolute `/`): nothing above.
+pub fn is_root(path: &str) -> bool {
+    path.is_empty() || path == "/"
+}
+
+/// rclone's `(fs, remote)` pair for `remote:path`, for calls that take them
+/// separately. `remote` is always joined *under* `fs`, so an absolute path
+/// must root the fs at `/` instead.
+pub(crate) fn fs_split(remote: &str, path: &str) -> (String, String) {
+    match path.strip_prefix('/') {
+        Some(rest) => (format!("{remote}:/"), rest.to_string()),
+        None => (format!("{remote}:"), path.to_string()),
+    }
+}
+
+/// The `{fs, remote}` params addressing `remote:path` (see [`fs_split`]).
+pub(crate) fn fs_remote(remote: &str, path: &str) -> Value {
+    let (fs, rel) = fs_split(remote, path);
+    json!({ "fs": fs, "remote": rel })
 }
 
 /// Address a single file object the way rclone's own `NewFsFile` does: the fs is
@@ -390,12 +440,26 @@ mod tests {
 
 #[cfg(test)]
 mod path_tests {
-    use super::{join, split_parent};
+    use super::{fs_leaf, fs_split, join, parent_of, split_parent};
 
     #[test]
     fn join_handles_root() {
         assert_eq!(join("", "a"), "a");
         assert_eq!(join("a/b", "c"), "a/b/c");
+        assert_eq!(join("/", "a"), "/a");
+        assert_eq!(join("/a", "b"), "/a/b");
+    }
+
+    #[test]
+    fn absolute_paths_keep_their_root() {
+        assert_eq!(parent_of("/Volumes"), "/");
+        assert_eq!(parent_of("/Volumes/X"), "/Volumes");
+        assert_eq!(parent_of("a"), "");
+        assert_eq!(split_parent("/x"), ("/".to_string(), "x".to_string()));
+        assert_eq!(fs_leaf("loc", "/x"), ("loc:/".into(), "x".into()));
+        assert_eq!(fs_split("loc", "/Volumes/X"), ("loc:/".into(), "Volumes/X".into()));
+        assert_eq!(fs_split("loc", "/"), ("loc:/".into(), String::new()));
+        assert_eq!(fs_split("loc", "a/b"), ("loc:".into(), "a/b".into()));
     }
 
     #[test]

@@ -72,12 +72,12 @@ impl Workspace {
                 h_flex()
                     .gap_1()
                     .child(
-                        icon_button("keybindings-button", "icons/keyboard.svg")
+                        icon_button("keybindings-button", "icons/keyboard.svg", "Keyboard shortcuts")
                             .tooltip(tooltip_text("Keyboard shortcuts"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_keybindings(cx))),
                     )
                     .child(
-                        icon_button("settings-button", "icons/settings.svg")
+                        icon_button("settings-button", "icons/settings.svg", "Settings")
                             .tooltip(tooltip_text("Settings"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings(cx))),
                     ),

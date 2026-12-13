@@ -6,9 +6,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::Mutex;
 use tokio::time::{sleep, Instant};
+
+use crate::daemon::Launch;
 
 /// Shared handle to the live mounts (held by the [`Service`] and the signal
 /// handler so both tear them down).
@@ -94,9 +96,9 @@ impl Mounts {
     /// standard per-OS cache dir) makes it writable. macOS uses the built-in NFS
     /// server at `mountpoint` (no macFUSE); Linux mounts there via FUSE; Windows
     /// ignores the path and takes the next free drive letter (`*`). No-op if mounted.
-    pub async fn mount(
+    pub(crate) async fn mount(
         &mut self,
-        rclone: &Path,
+        launch: &Launch,
         remote: &str,
         mountpoint: &Path,
         config: &MountConfig,
@@ -114,8 +116,7 @@ impl Mounts {
         #[cfg(not(target_os = "windows"))]
         let _ = std::fs::create_dir_all(mountpoint);
 
-        let mut cmd = Command::new(rclone);
-        cmd.arg(MOUNT_CMD).arg(format!("{remote}:"));
+        let mut cmd = launch.command([MOUNT_CMD.to_string(), format!("{remote}:")]);
         #[cfg(target_os = "windows")]
         cmd.arg("*");
         #[cfg(not(target_os = "windows"))]
@@ -130,7 +131,6 @@ impl Mounts {
         if !config.cache_max_age.is_empty() {
             cmd.arg("--vfs-cache-max-age").arg(&config.cache_max_age);
         }
-        cmd.stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
         let child = cmd.spawn().map_err(MountError::Spawn)?;
 
         if let Err(e) = await_mounted(mountpoint, Duration::from_secs(15)).await {

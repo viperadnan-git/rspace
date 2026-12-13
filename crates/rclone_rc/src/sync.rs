@@ -1,5 +1,6 @@
-//! Compare two filesystems via rclone's own `operations/check` (authoritative —
-//! the same size/hash logic a real sync uses), parsed into a flat per-file diff.
+//! Compare two filesystems with rclone's own logic, parsed into a flat per-file
+//! diff: a dry-run sync's report (exactly what a sync would do), or
+//! `operations/check` (size/hash) where no report exists.
 
 use serde_json::Value;
 
@@ -82,6 +83,30 @@ pub fn parse_check(v: &Value) -> Vec<DiffEntry> {
     out
 }
 
+/// Parse a sync `combined` report (rclone ≥ 1.76): one `<symbol> <path>` line
+/// per file — `+` source only, `-` destination only, `*` differs, `=` matches,
+/// `!` error — sorted by path. Unknown symbols are skipped.
+pub fn parse_combined(lines: &[Value]) -> Vec<DiffEntry> {
+    let mut out: Vec<DiffEntry> = lines
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|line| {
+            let (symbol, path) = line.split_once(' ')?;
+            let state = match symbol {
+                "+" => DiffState::SrcOnly,
+                "-" => DiffState::DstOnly,
+                "*" => DiffState::Differ,
+                "=" => DiffState::Match,
+                "!" => DiffState::Error,
+                _ => return None,
+            };
+            Some(DiffEntry { path: path.to_string(), state })
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,6 +131,24 @@ mod tests {
                 DiffEntry { path: "onlydst.txt".into(), state: DiffState::DstOnly },
                 DiffEntry { path: "onlysrc.txt".into(), state: DiffState::SrcOnly },
                 DiffEntry { path: "same.txt".into(), state: DiffState::Match },
+            ]
+        );
+    }
+
+    #[test]
+    fn maps_combined_report_symbols() {
+        let lines = json!(["- extra.txt", "+ new.txt", "* diff.txt", "+ sub/a b.txt", "= same.txt", "! bad.txt", "? odd"]);
+        let got = parse_combined(lines.as_array().unwrap());
+        let states: Vec<_> = got.iter().map(|e| (e.path.as_str(), e.state)).collect();
+        assert_eq!(
+            states,
+            vec![
+                ("bad.txt", DiffState::Error),
+                ("diff.txt", DiffState::Differ),
+                ("extra.txt", DiffState::DstOnly),
+                ("new.txt", DiffState::SrcOnly),
+                ("same.txt", DiffState::Match),
+                ("sub/a b.txt", DiffState::SrcOnly),
             ]
         );
     }

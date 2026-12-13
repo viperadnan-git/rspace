@@ -90,7 +90,7 @@ impl Render for SyncPane {
                         v_flex().flex_1().min_w(px(0.0)).gap_1().child(endpoint("From", src)).child(endpoint("To", dst)),
                     )
                     .child(
-                        icon_button("sync-swap", "icons/swap.svg")
+                        icon_button("sync-swap", "icons/swap.svg", "Swap sides")
                             .tooltip(tooltip_text("Swap sides"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.workspace.update(cx, |ws, cx| ws.swap_panes(cx)).ok();
@@ -113,7 +113,7 @@ impl Render for SyncPane {
                     )
                     .when(has_compare && !comparing, |el| {
                         el.child(
-                            icon_button("sync-clear", "icons/x.svg")
+                            icon_button("sync-clear", "icons/x.svg", "Clear result")
                                 .tooltip(tooltip_text("Clear result"))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.workspace.update(cx, |ws, cx| ws.clear_compare(cx)).ok();

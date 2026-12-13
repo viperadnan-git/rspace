@@ -8,8 +8,11 @@
 use gpui::{svg, Entity, WeakEntity};
 
 use crate::explorer::{CloseSearch, SearchSubmit};
+use crate::text_input::TextInput;
 
 use super::*;
+
+actions!(action_bar, [PathSubmit, PathCancel]);
 
 pub(crate) struct ActionBar {
     workspace: WeakEntity<Workspace>,
@@ -27,6 +30,17 @@ pub(crate) struct ActionBar {
     /// The location the breadcrumb last rendered, so a navigation scrolls the new
     /// path's current folder into view once (manual scrolling untouched otherwise).
     crumb_at: Option<String>,
+    /// The typed-path field replacing the breadcrumb while editing (⌘L or a
+    /// click on the breadcrumb's empty space); `None` otherwise.
+    path_edit: Option<PathEdit>,
+}
+
+struct PathEdit {
+    input: Entity<TextInput>,
+    /// Focus taken on first render (as `focus_search`).
+    focused: bool,
+    /// Clicking away cancels the edit.
+    _blur: gpui::Subscription,
 }
 
 impl ActionBar {
@@ -44,6 +58,7 @@ impl ActionBar {
             focus_search: false,
             crumb_scroll: ScrollHandle::new(),
             crumb_at: None,
+            path_edit: None,
         }
     }
 
@@ -53,6 +68,56 @@ impl ActionBar {
         let opened = self.explorer.update(cx, |e, cx| e.toggle_search(window, cx));
         self.focus_search = opened;
         cx.notify();
+    }
+
+    /// Swap the breadcrumb for a field holding the open path. A typed path
+    /// starting with `/` is absolute (anywhere on a local remote); otherwise it's
+    /// relative to the remote's root, like the breadcrumb.
+    pub(crate) fn edit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, path)) = self.explorer.read(cx).location() else { return };
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(cx, "Folder path (/ for absolute)").bare();
+            input.set_text(path, cx);
+            input
+        });
+        let _blur = cx.on_blur(&input.focus_handle(cx), window, |this, _, cx| this.close_path_edit(cx));
+        self.path_edit = Some(PathEdit { input, focused: false, _blur });
+        cx.notify();
+    }
+
+    /// The path field's focus while editing, for the workspace's focus guard.
+    pub(crate) fn path_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
+        self.path_edit.as_ref().map(|e| e.input.focus_handle(cx))
+    }
+
+    fn close_path_edit(&mut self, cx: &mut Context<Self>) {
+        self.path_edit = None;
+        cx.notify();
+    }
+
+    fn path_submit(&mut self, _: &PathSubmit, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.path_edit.as_ref().map(|e| e.input.clone()) else { return };
+        let typed = input.read(cx).text().trim();
+        let path = if typed.len() > 1 { typed.trim_end_matches('/') } else { typed }.to_string();
+        self.close_path_edit(cx);
+        let Some((remote, _)) = self.explorer.read(cx).location() else { return };
+        self.workspace
+            .update(cx, |ws, cx| {
+                ws.navigate(remote, path, None, cx);
+                ws.enter_explorer(window, cx);
+            })
+            .ok();
+    }
+
+    fn path_cancel(&mut self, _: &PathCancel, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_path_edit(cx);
+        self.workspace.update(cx, |ws, cx| ws.enter_explorer(window, cx)).ok();
+    }
+
+    fn path_field(&self, input: Entity<TextInput>, cx: &mut Context<Self>) -> impl IntoElement {
+        locator_field("PathInput", "icons/folder_open.svg", input)
+            .on_action(cx.listener(Self::path_submit))
+            .on_action(cx.listener(Self::path_cancel))
     }
 
     /// Drag dwelling on a crumb: after a dwell, navigate there so the user can drop
@@ -89,21 +154,13 @@ impl ActionBar {
         let input = self.explorer.read(cx).search_input();
         let empty = self.explorer.read(cx).search_is_empty();
         let active = self.explorer.read(cx).recursive_intent();
-        h_flex()
-            .key_context("ExplorerSearch")
+        locator_field("ExplorerSearch", "icons/search.svg", input)
             .on_action(cx.listener(|this, a: &SearchSubmit, window, cx| {
                 this.explorer.update(cx, |e, cx| e.search_submit(a, window, cx));
             }))
             .on_action(cx.listener(|this, a: &CloseSearch, window, cx| {
                 this.explorer.update(cx, |e, cx| e.close_search(a, window, cx));
             }))
-            .w_full()
-            .h_full()
-            .pl_1()
-            .gap_2()
-            .items_center()
-            .child(svg().path("icons/search.svg").size(rem(14.0)).flex_shrink_0().text_color(rgb(FG_SUBTLE)))
-            .child(div().flex_grow(1.0).min_w(px(0.0)).child(input))
             .when(!empty, |el| {
                 el.child(
                     Button::new(
@@ -150,15 +207,18 @@ impl ActionBar {
         };
 
         let mut segs: Vec<(String, String)> = vec![(remote.clone(), String::new())];
-        if !path.is_empty() {
-            let mut acc = String::new();
-            for part in path.split('/') {
-                if !acc.is_empty() {
+        let mut acc = String::new();
+        for part in path.split('/') {
+            if part.is_empty() {
+                // Only the leading one: an absolute path's `/` crumb.
+                if acc.is_empty() && path.starts_with('/') {
                     acc.push('/');
+                    segs.push(("/".into(), acc.clone()));
                 }
-                acc.push_str(part);
-                segs.push((part.to_string(), acc.clone()));
+                continue;
             }
+            acc = join_path(&acc, part);
+            segs.push((part.to_string(), acc.clone()));
         }
 
         let n = segs.len();
@@ -219,7 +279,18 @@ impl ActionBar {
                 .child(label);
             row = row.child(crumb);
         }
-        row.into_any_element()
+        // The empty space after the crumbs opens the path field (Finder/Explorer
+        // address-bar style).
+        row.child(
+            div()
+                .id("crumb-edit")
+                .flex_1()
+                .min_w(rem(24.0))
+                .h_full()
+                .cursor_text()
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.edit_path(window, cx))),
+        )
+        .into_any_element()
     }
 }
 
@@ -241,10 +312,13 @@ impl Render for ActionBar {
             .unwrap_or((false, false));
         let mod_key = if cfg!(target_os = "macos") { "\u{2318}" } else { "Ctrl " };
 
-        let locator = if search_open {
-            self.search_field(cx).into_any_element()
-        } else {
-            self.breadcrumb(cx)
+        if let Some(edit) = self.path_edit.as_mut() {
+            focus_once(&mut edit.focused, &edit.input.focus_handle(cx), window, cx);
+        }
+        let locator = match self.path_edit.as_ref().map(|e| e.input.clone()) {
+            Some(input) => self.path_field(input, cx).into_any_element(),
+            None if search_open => self.search_field(cx).into_any_element(),
+            None => self.breadcrumb(cx),
         };
 
         h_flex()
@@ -274,7 +348,7 @@ impl Render for ActionBar {
             .when(fetching, |el| el.child(spinner("fetch-spinner", px(12.0), FG_MUTED)))
             .when(!search_open, |el| {
                 el.child(
-                    icon_button("refresh", "icons/refresh.svg")
+                    icon_button("refresh", "icons/refresh.svg", "Refresh")
                         .tooltip(tooltip_text(format!("Refresh ({mod_key}R)")))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.explorer.update(cx, |e, cx| e.force_reload_entries(cx));
@@ -287,6 +361,7 @@ impl Render for ActionBar {
                 icon_button(
                     "toggle-search",
                     if search_open { "icons/x.svg" } else { "icons/search.svg" },
+                    if search_open { "Close search" } else { "Search" },
                 )
                 .when(search_open, |b| b.bg(rgba(SELECT_MUTED)))
                 .tooltip(tooltip_text(if search_open {
@@ -298,7 +373,7 @@ impl Render for ActionBar {
             )
             // Directory actions: pinned far right, always visible.
             .child(
-                icon_button("dir-actions", "icons/plus.svg")
+                icon_button("dir-actions", "icons/plus.svg", "New folder, upload, paste")
                     .tooltip(tooltip_text("New folder, upload, paste…"))
                     .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                         let pos = e.position();
@@ -306,4 +381,17 @@ impl Render for ActionBar {
                     })),
             )
     }
+}
+
+/// The bar's input row (path or search): `context` routes its keys.
+fn locator_field(context: &'static str, icon: &'static str, input: Entity<TextInput>) -> gpui::Div {
+    h_flex()
+        .key_context(context)
+        .w_full()
+        .h_full()
+        .pl_1()
+        .gap_2()
+        .items_center()
+        .child(svg().path(icon).size(rem(14.0)).flex_shrink_0().text_color(rgb(FG_SUBTLE)))
+        .child(div().flex_grow(1.0).min_w(px(0.0)).child(input))
 }
