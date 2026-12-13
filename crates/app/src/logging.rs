@@ -24,7 +24,10 @@ pub fn init(logs_dir: &Path) -> WorkerGuard {
         .expect("create log file appender");
     let (writer, guard) = tracing_appender::non_blocking(file);
 
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // gpui warns on every launch about macOS's system font listing the same face
+    // twice; it already skips the duplicate, so only its errors are worth showing.
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,gpui_platform_apple::text_system=error"));
 
     tracing_subscriber::registry()
         .with(filter)
