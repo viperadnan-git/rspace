@@ -12,7 +12,7 @@ use gpui::{
     div, img, point, prelude::*, px, relative, size, App, Bounds, Context, CursorStyle,
     DispatchPhase, Element, ElementId, GlobalElementId, Image, InspectorElementId, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point,
-    Render, ScrollDelta, ScrollWheelEvent, Style, Window,
+    Render, ScrollDelta, ScrollEvent, Style, Window,
 };
 
 use super::*;
@@ -80,7 +80,7 @@ impl ImageView {
         self.pan.y = self.pan.y.clamp(-slack_y, slack_y);
     }
 
-    fn on_scroll(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if e.modifiers.control || e.modifiers.platform {
             let dy = match e.delta {
                 ScrollDelta::Pixels(p) => f32::from(p.y),
@@ -137,7 +137,7 @@ impl Render for ImageView {
             .size_full()
             .overflow_hidden()
             .cursor(cursor)
-            .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .on_scroll(cx.listener(Self::on_scroll))
             .on_pinch(cx.listener(Self::on_pinch))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_drag(cx)))
@@ -151,13 +151,6 @@ impl Render for ImageView {
 /// it can capture the pane bounds that [`ImageView`] anchors and clamps against.
 struct ImageContentElement {
     view: gpui::Entity<ImageView>,
-}
-
-impl IntoElement for ImageContentElement {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for ImageContentElement {

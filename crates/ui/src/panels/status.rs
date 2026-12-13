@@ -136,7 +136,7 @@ impl Workspace {
                         this.close_menus();
                         let spec = this.rc_menu_spec(cx);
                         let (menu, sub) = this.build_menu(spec, cx);
-                        this.menu = Some(ActiveMenu::RcPopover(menu, sub));
+                        this.menu = Some(ActiveMenu::RcPopover { menu, _dismiss: sub });
                         cx.notify();
                     })),
             )

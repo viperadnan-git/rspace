@@ -156,17 +156,28 @@ pub fn run(startup: Startup) {
                     RcloneStatus::Found { path, version } => (path.clone(), version.clone()),
                     _ => (String::new(), String::new()),
                 };
-                cx.open_window(options, |window, cx| {
+                let task = cx.open_window(options, |window, cx| {
                     cx.new(|cx| Workspace::new(service, rclone_bin, version, paths, store, db, window, cx))
-                })
-                .unwrap();
+                });
+                quit_unless_opened(task, cx);
             }
             None => {
-                cx.open_window(options, |_, cx| cx.new(|cx| StatusScreen::new(rclone, store, cx)))
-                    .unwrap();
+                let task = cx.open_window(options, |_, cx| cx.new(|cx| StatusScreen::new(rclone, store, cx)));
+                quit_unless_opened(task, cx);
             }
         }
         cx.activate(true);
     });
 }
 
+/// The main window is the whole app: if it fails to open, quit rather than
+/// leave an invisible process running.
+fn quit_unless_opened<V: 'static>(task: gpui::Task<anyhow::Result<gpui::WindowHandle<V>>>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        if let Err(e) = task.await {
+            tracing::error!("failed to open main window: {e:#}");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}

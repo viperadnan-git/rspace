@@ -15,6 +15,7 @@ use rspace_rclone_rc::split_parent;
 
 use super::*;
 use crate::fuzzy::fuzzy_match;
+use crate::keybindings::binding_label;
 use crate::picker::{Confirmed, Picker, PickerDelegate};
 use crate::query::Query;
 
@@ -134,13 +135,15 @@ impl CommandPaletteDelegate {
         remotes: Vec<RemoteInfo>,
         current_remote: Option<String>,
         window: &mut Window,
+        cx: &App,
     ) -> Self {
-        let mut items: Vec<Item> = action_defs()
+        let os = cx.platform_info().os;
+        let mut items: Vec<Item> = action_defs(cx)
             .into_iter()
             .map(|(action, label)| {
                 let keystroke = window
                     .highest_precedence_binding_for_action(&*action)
-                    .map(|b| b.keystrokes().iter().map(ToString::to_string).collect::<Vec<_>>().join(" "))
+                    .map(|b| binding_label(&b, os))
                     .unwrap_or_default();
                 Item::Action { action, label, keystroke: keystroke.into() }
             })
@@ -353,8 +356,8 @@ fn icon_row(icon: impl IntoElement, label: impl IntoElement) -> impl IntoElement
 
 /// Palette-offered actions, derived from the single keymap source of truth so
 /// labels and keystrokes never drift from what's bound.
-fn action_defs() -> Vec<(Box<dyn Action>, &'static str)> {
-    crate::keymap::commands()
+fn action_defs(cx: &App) -> Vec<(Box<dyn Action>, &'static str)> {
+    crate::keymap::commands(cx)
         .into_iter()
         .filter(|c| c.in_palette)
         .map(|c| (c.action, c.label))

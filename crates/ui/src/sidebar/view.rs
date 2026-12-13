@@ -20,7 +20,7 @@ impl Sidebar {
                 // Secondary-click (Cmd/Ctrl) opens the remote in a new tab. Deferred
                 // so it runs after this Sidebar update completes — opening a remote
                 // calls back into the sidebar, which would otherwise re-enter it.
-                if ev.modifiers().secondary() {
+                if ev.modifiers().secondary(cx) {
                     let weak = this.workspace.clone();
                     window.defer(cx, move |window, cx| {
                         weak.update(cx, |ws, cx| ws.open_remote_ix_in_new_tab(ix, window, cx)).ok();

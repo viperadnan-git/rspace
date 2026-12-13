@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.100"
 authors = ["Adnan Ahmad <viperadnan@gmail.com>"]
 publish = false
 license = "GPL-3.0-or-later"
@@ -25,8 +25,8 @@ push = true
 pre-release-commit-message = "chore(release): v{{version}}"
 
 [workspace.dependencies]
-gpui = { git = "https://github.com/zed-industries/zed", rev = "939d2d700038639cdfe3aa37481eaef14653825f" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "939d2d700038639cdfe3aa37481eaef14653825f", features = ["font-kit"] }
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 tokio = { version = "1", default-features = false }
 serde = { version = "1", features = ["derive"] }

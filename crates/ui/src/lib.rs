@@ -204,10 +204,10 @@ struct SettingsView {
 enum ActiveMenu {
     /// A right-click menu: the focusable [`ContextMenu`] and where it is anchored.
     /// Its rows are snapshotted at open time, like Zed's.
-    Items(Entity<ContextMenu>, Point<Pixels>, gpui::Subscription),
+    Items { menu: Entity<ContextMenu>, pos: Point<Pixels>, _dismiss: gpui::Subscription },
     /// The rc-daemon health popover, anchored to its status-bar button rather
     /// than the cursor, so it renders there instead of via `render_active_menu`.
-    RcPopover(Entity<ContextMenu>, gpui::Subscription),
+    RcPopover { menu: Entity<ContextMenu>, _dismiss: gpui::Subscription },
     /// The sync compare/sync popover (status bar).
     SyncPopover,
 }

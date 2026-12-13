@@ -244,7 +244,7 @@ impl Render for Explorer {
                                         return;
                                     }
                                     let m = ev.modifiers();
-                                    if m.secondary() {
+                                    if m.secondary(cx) {
                                         this.toggle_at(ix);
                                     } else if m.shift {
                                         this.select_range_to(ix);
@@ -337,7 +337,7 @@ impl Render for Explorer {
                     return;
                 }
                 let m = window.modifiers();
-                let additive = m.secondary() || m.shift;
+                let additive = m.secondary(cx) || m.shift;
                 this.drag_marquee(this.marquee_anchor, e.event.position, additive, window, cx);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_marquee(cx)))
@@ -385,7 +385,7 @@ impl Render for Explorer {
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.focus.focus(window, cx);
                     this.marquee_anchor = ev.position;
-                    if !(ev.modifiers.secondary() || ev.modifiers.shift) {
+                    if !(ev.modifiers.secondary(cx) || ev.modifiers.shift) {
                         this.clear_selection(cx);
                     }
                 }),

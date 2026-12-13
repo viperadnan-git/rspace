@@ -79,7 +79,7 @@ Only needed if you're contributing or building yourself — the
 [Releases](https://github.com/viperadnan-git/rspace/releases/latest) page has
 prebuilt installers.
 
-- **Rust** — current stable (edition 2024; `rustc` ≥ 1.85).
+- **Rust** — current stable (edition 2024; `rustc` ≥ 1.100).
 - **macOS only** — full **Xcode** (not just Command Line Tools) plus the
   **Metal Toolchain**, required to compile gpui's shaders:
   ```sh

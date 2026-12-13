@@ -70,6 +70,7 @@ fn char_kind(c: char) -> CharKind {
 }
 
 pub fn bind_keys(cx: &mut App) {
+    use crate::keymap::binding;
     use gpui::KeyBinding as K;
     let ctx = Some("TextInput");
     // Portable across OSes. `secondary-` is cmd on macOS, ctrl elsewhere.
@@ -84,10 +85,10 @@ pub fn bind_keys(cx: &mut App) {
         K::new("shift-end", SelectToEnd, ctx),
         K::new("backspace", Backspace, ctx),
         K::new("delete", Delete, ctx),
-        K::new("secondary-a", SelectAll, ctx),
-        K::new("secondary-c", Copy, ctx),
-        K::new("secondary-v", Paste, ctx),
-        K::new("secondary-x", Cut, ctx),
+        binding("secondary-a", SelectAll, ctx, cx),
+        binding("secondary-c", Copy, ctx, cx),
+        binding("secondary-v", Paste, ctx, cx),
+        binding("secondary-x", Cut, ctx, cx),
     ];
     // Word/line motions use the platform's native modifiers: Option + Cmd on
     // macOS, Ctrl elsewhere.

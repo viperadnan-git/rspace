@@ -28,6 +28,7 @@ impl Workspace {
                 remotes,
                 current_remote,
                 window,
+                cx,
             );
             Picker::new(delegate, window, cx)
         });
@@ -215,7 +216,7 @@ impl Workspace {
         if self.settings.open
             || matches!(
                 self.menu,
-                Some(ActiveMenu::Items(..))
+                Some(ActiveMenu::Items { .. })
             )
             || self.modal.is_some()
             || self.prompt.is_some()

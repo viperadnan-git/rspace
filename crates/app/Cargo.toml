@@ -3,6 +3,7 @@ name = "rspace"
 description = "A fast, native desktop app to manage and sync all your cloud storage. Powered by rclone."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 publish.workspace = true
 license.workspace = true

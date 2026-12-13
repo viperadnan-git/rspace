@@ -17,7 +17,7 @@ impl Workspace {
             this.close_menus();
             cx.notify();
         });
-        self.menu = Some(ActiveMenu::Items(menu, pos, sub));
+        self.menu = Some(ActiveMenu::Items { menu, pos, _dismiss: sub });
         cx.notify();
     }
 
@@ -25,7 +25,7 @@ impl Workspace {
     /// bodies inline in the status bar; here they contribute only the backdrop.
     pub(crate) fn render_active_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(match self.menu.as_ref()? {
-            ActiveMenu::Items(menu, pos, _) => deferred(
+            ActiveMenu::Items { menu, pos, .. } => deferred(
                 anchored()
                     .position(*pos)
                     .anchor(gpui::Anchor::TopLeft)
@@ -34,7 +34,7 @@ impl Workspace {
             )
             .priority(2)
             .into_any_element(),
-            ActiveMenu::RcPopover(..) | ActiveMenu::SyncPopover => {
+            ActiveMenu::RcPopover { .. } | ActiveMenu::SyncPopover => {
                 self.rc_popover_backdrop(cx).into_any_element()
             }
         })
@@ -43,13 +43,13 @@ impl Workspace {
     /// Whether an open menu holds the keyboard; the focus-restore guard must
     /// leave those alone.
     pub(crate) fn menu_owns_focus(&self) -> bool {
-        matches!(self.menu, Some(ActiveMenu::Items(..) | ActiveMenu::RcPopover(..)))
+        matches!(self.menu, Some(ActiveMenu::Items { .. } | ActiveMenu::RcPopover { .. }))
     }
 
     /// The open daemon popover's menu, for the status bar to render in place.
     pub(crate) fn rc_popover(&self) -> Option<Entity<ContextMenu>> {
         match &self.menu {
-            Some(ActiveMenu::RcPopover(menu, _)) => Some(menu.clone()),
+            Some(ActiveMenu::RcPopover { menu, .. }) => Some(menu.clone()),
             _ => None,
         }
     }

@@ -257,7 +257,7 @@ impl TasksPane {
                     cx.stop_propagation();
                     this.focus.focus(window, cx);
                     let m = e.modifiers;
-                    if m.secondary() {
+                    if m.secondary(cx) {
                         this.toggle(id, cx);
                     } else if m.shift {
                         this.range_to(id, cx);
