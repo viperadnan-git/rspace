@@ -10,7 +10,6 @@ authors = ["Adnan Ahmad <viperadnan@gmail.com>"]
 publish = false
 license = "GPL-3.0-or-later"
 repository = "https://github.com/viperadnan-git/rspace"
-homepage = "https://github.com/viperadnan-git/rspace"
 
 # `cargo release <patch|minor|major>` is the whole release flow: bump the shared
 # version, one commit, push, and push one `vX.Y.Z` tag — which triggers
