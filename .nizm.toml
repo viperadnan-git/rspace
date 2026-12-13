@@ -1,0 +1,5 @@
+# Workspace-wide hooks: the root Cargo.toml is a virtual manifest, which can't
+# hold `[package.metadata]`.
+[hooks]
+rustfmt = { cmd = "cargo fmt", glob = ["*.rs", "rustfmt.toml"] }
+clippy = { cmd = "cargo clippy --workspace --all-targets -- -D warnings", glob = ["*.rs", "Cargo.toml", "Cargo.lock"] }
