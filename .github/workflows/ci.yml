@@ -1,0 +1,63 @@
+# Checks for every push to main and every pull request: formatting, and clippy
+# and tests on each release platform. package.yml calls this before building a
+# release.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Called from package.yml, `github.workflow` is the caller's: its own group.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+
+  check:
+    name: clippy + test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Platform-specific code is cfg-gated, so each OS lints and tests its own.
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - if: runner.os == 'Linux'
+        run: scripts/linux_deps.sh
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+      # The `#[ignore]`d rclone_rc tests drive a real `rclone rcd`.
+      - name: Install rclone
+        if: runner.os != 'Windows'
+        run: curl -fsSL https://rclone.org/install.sh | sudo bash
+      - name: rclone integration tests
+        if: runner.os != 'Windows'
+        run: cargo test -p rspace-rclone-rc --locked -- --ignored
