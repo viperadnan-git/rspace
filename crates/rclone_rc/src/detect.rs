@@ -105,10 +105,7 @@ fn version(path: &Path) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .next()
-        .map(|l| l.trim().to_string())
+    String::from_utf8_lossy(&output.stdout).lines().next().map(|l| l.trim().to_string())
 }
 
 #[cfg(test)]

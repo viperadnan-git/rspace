@@ -137,8 +137,7 @@ impl Explorer {
 
     /// Open a folder (navigate) or a file (select + preview) at `ix`.
     pub(crate) fn descend(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some((is_dir, path)) = self.entries().get(ix).map(|e| (e.is_dir, e.path.clone()))
-        else {
+        let Some((is_dir, path)) = self.entries().get(ix).map(|e| (e.is_dir, e.path.clone())) else {
             return;
         };
         if is_dir {

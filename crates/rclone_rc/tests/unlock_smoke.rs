@@ -4,7 +4,7 @@
 
 use std::process::Command;
 
-use rspace_rclone_rc::{detect, Daemon, RcError, Service};
+use rspace_rclone_rc::{Daemon, RcError, Service, detect};
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires rclone"]

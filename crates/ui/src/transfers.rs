@@ -31,8 +31,7 @@ impl JobTarget {
 
 /// A re-runnable job submission: takes the stats group, returns the rclone job
 /// id. `Rc` so a finished/failed [`Job`] stays `Clone` and can be retried.
-pub(crate) type JobRun =
-    Rc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<u64, ServiceError>>>>>;
+pub(crate) type JobRun = Rc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<u64, ServiceError>>>>>;
 
 /// A tracked rclone job (download/copy/…). State mirrors rclone's job + stats.
 #[derive(Clone)]
@@ -167,11 +166,7 @@ impl Jobs {
 
     /// `(id, rclone job id, stats group)` of each submitted, unfinished job.
     fn active_jobs(&self) -> Vec<(usize, u64, String)> {
-        self.items
-            .iter()
-            .filter(|j| !j.done)
-            .filter_map(|j| Some((j.id, j.jobid?, j.group.clone())))
-            .collect()
+        self.items.iter().filter(|j| !j.done).filter_map(|j| Some((j.id, j.jobid?, j.group.clone()))).collect()
     }
 
     fn apply_poll(

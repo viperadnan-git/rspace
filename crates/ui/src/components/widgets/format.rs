@@ -49,15 +49,13 @@ pub fn human_duration(ms: u64) -> String {
 
 /// Best-effort `Mon D, YYYY  HH:MM` from rclone's RFC3339 mod time (UTC).
 pub fn human_date(rfc3339: &str) -> String {
-    const MONTHS: [&str; 12] =
-        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     if rfc3339.len() < 16 {
         return String::new();
     }
     let (date, time) = (&rfc3339[..10], &rfc3339[11..16]);
     let p: Vec<&str> = date.split('-').collect();
-    let (Some(y), Some(m), Some(d)) = (p.first(), p.get(1).and_then(|s| s.parse::<usize>().ok()), p.get(2))
-    else {
+    let (Some(y), Some(m), Some(d)) = (p.first(), p.get(1).and_then(|s| s.parse::<usize>().ok()), p.get(2)) else {
         return String::new();
     };
     let mon = MONTHS.get(m.wrapping_sub(1)).copied().unwrap_or("");
@@ -82,11 +80,7 @@ pub fn human_size(bytes: i64) -> String {
         size /= 1024.0;
         unit += 1;
     }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{size:.1} {}", UNITS[unit])
-    }
+    if unit == 0 { format!("{bytes} B") } else { format!("{size:.1} {}", UNITS[unit]) }
 }
 
 #[cfg(test)]

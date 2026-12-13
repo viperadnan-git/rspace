@@ -37,14 +37,7 @@ impl Sidebar {
                 }),
             )
             .child(svg().path(remote_icon(&remote.kind)).size(rem(15.0)).flex_shrink_0().text_color(rgb(FG_MUTED)))
-            .child(
-                div()
-                    .flex_grow(1.0)
-                    .min_w(px(0.0))
-                    .truncate()
-                    .text_color(rgb(FG))
-                    .child(remote.name.clone()),
-            )
+            .child(div().flex_grow(1.0).min_w(px(0.0)).truncate().text_color(rgb(FG)).child(remote.name.clone()))
             .when(mounted, |r| {
                 r.child(svg().path("icons/hard_drive.svg").size(rem(11.0)).flex_shrink_0().text_color(rgb(ACCENT)))
             })

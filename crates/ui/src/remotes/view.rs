@@ -70,15 +70,7 @@ impl RemoteConfigModal {
             .gap_3()
             .child(spinner("oauth-spinner", px(28.0), ACCENT))
             .child(div().text_sm().text_color(rgb(FG)).child("Waiting for sign-in in your browser\u{2026}"))
-            .child(
-                div()
-                    .max_w_full()
-                    .px_2()
-                    .text_xs()
-                    .text_color(rgb(FG_SUBTLE))
-                    .truncate()
-                    .child(url),
-            )
+            .child(div().max_w_full().px_2().text_xs().text_color(rgb(FG_SUBTLE)).truncate().child(url))
             .child(
                 h_flex()
                     .gap_2()
@@ -87,11 +79,9 @@ impl RemoteConfigModal {
                             .icon("icons/external_link.svg")
                             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&open))),
                     )
-                    .child(
-                        Button::new("oauth-copy", "Copy link", ButtonStyle::Secondary).on_click(cx.listener(
-                            move |_, _: &ClickEvent, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
-                        )),
-                    ),
+                    .child(Button::new("oauth-copy", "Copy link", ButtonStyle::Secondary).on_click(cx.listener(
+                        move |_, _: &ClickEvent, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
+                    ))),
             )
     }
 
@@ -107,16 +97,18 @@ impl RemoteConfigModal {
                     .map(|(i, (name, desc))| {
                         let kind = name.clone();
                         nav_item(i, name.clone(), i == sel, true)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.pick_backend(kind.clone(), cx)
-                            }))
+                            .on_click(
+                                cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_backend(kind.clone(), cx)),
+                            )
                             .child(
-                                svg().path(remote_icon(&name)).size(rem(16.0)).flex_shrink_0().text_color(rgb(FG_MUTED)),
+                                svg()
+                                    .path(remote_icon(&name))
+                                    .size(rem(16.0))
+                                    .flex_shrink_0()
+                                    .text_color(rgb(FG_MUTED)),
                             )
                             .child(div().flex_shrink_0().text_sm().text_color(rgb(FG)).child(name))
-                            .child(
-                                div().min_w(px(0.0)).truncate().text_xs().text_color(rgb(FG_SUBTLE)).child(desc),
-                            )
+                            .child(div().min_w(px(0.0)).truncate().text_xs().text_color(rgb(FG_SUBTLE)).child(desc))
                             .into_any_element()
                     })
                     .collect()
@@ -175,7 +167,14 @@ impl RemoteConfigModal {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(self.config_button(&self.cancel_focus, "cfg-cancel", "Cancel", false, |this, cx| this.dismiss(cx), cx))
+                            .child(self.config_button(
+                                &self.cancel_focus,
+                                "cfg-cancel",
+                                "Cancel",
+                                false,
+                                |this, cx| this.dismiss(cx),
+                                cx,
+                            ))
                             .child(self.config_button(
                                 &self.primary_focus,
                                 "cfg-save",
@@ -194,24 +193,20 @@ impl RemoteConfigModal {
             .flex_1()
             .min_h(px(0.0))
             .gap_3()
-            .child(
-                v_flex().id("cfg-question").flex_1().min_h(px(0.0)).overflow_scroll().child(form_field(
-                    &q.name,
-                    q.help.lines().next().unwrap_or_default(),
-                    q.required,
-                    self.answer_widget(q, cx),
-                )),
-            )
-            .child(
-                h_flex().justify_end().gap_2().child(self.config_button(
-                    &self.primary_focus,
-                    "cfg-continue",
-                    "Continue",
-                    true,
-                    |this, cx| this.answer_question(cx),
-                    cx,
-                )),
-            )
+            .child(v_flex().id("cfg-question").flex_1().min_h(px(0.0)).overflow_scroll().child(form_field(
+                &q.name,
+                q.help.lines().next().unwrap_or_default(),
+                q.required,
+                self.answer_widget(q, cx),
+            )))
+            .child(h_flex().justify_end().gap_2().child(self.config_button(
+                &self.primary_focus,
+                "cfg-continue",
+                "Continue",
+                true,
+                |this, cx| this.answer_question(cx),
+                cx,
+            )))
     }
 
     fn config_option(&self, opt: &RemoteOption, cx: &mut Context<Self>) -> AnyElement {
@@ -235,17 +230,22 @@ impl RemoteConfigModal {
         } else {
             div().into_any_element()
         };
-        form_field(&opt.name, opt.help.lines().next().unwrap_or_default(), opt.required, widget)
-            .into_any_element()
+        form_field(&opt.name, opt.help.lines().next().unwrap_or_default(), opt.required, widget).into_any_element()
     }
 
     fn answer_widget(&self, q: &RemoteOption, cx: &mut Context<Self>) -> AnyElement {
         if q.kind == "bool" {
             let on = self.answer.read(cx).text() == "true";
             let answer = self.answer.clone();
-            return switch("answer-bool-sw", on, None, move |_: &mut Self, cx| {
-                answer.update(cx, |i, cx| i.set_text(if on { "false" } else { "true" }, cx));
-            }, cx)
+            return switch(
+                "answer-bool-sw",
+                on,
+                None,
+                move |_: &mut Self, cx| {
+                    answer.update(cx, |i, cx| i.set_text(if on { "false" } else { "true" }, cx));
+                },
+                cx,
+            )
             .into_any_element();
         }
         if q.examples.is_empty() {
@@ -269,12 +269,16 @@ impl RemoteConfigModal {
             .map(|ex| {
                 let (value, target) = (ex.value.clone(), input.clone());
                 let label = if ex.value.is_empty() { "(empty)" } else { &ex.value };
-                chip(SharedString::from(format!("ex-{}-{}", opt.name, ex.value)), label.to_string(), ex.value == current)
-                    .when(!ex.help.is_empty(), |el| el.tooltip(tooltip_text(ex.help.clone())))
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        target.update(cx, |i, cx| i.set_text(value.clone(), cx));
-                        cx.notify();
-                    }))
+                chip(
+                    SharedString::from(format!("ex-{}-{}", opt.name, ex.value)),
+                    label.to_string(),
+                    ex.value == current,
+                )
+                .when(!ex.help.is_empty(), |el| el.tooltip(tooltip_text(ex.help.clone())))
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    target.update(cx, |i, cx| i.set_text(value.clone(), cx));
+                    cx.notify();
+                }))
             })
             .collect();
         v_flex().gap_1().child(h_flex().flex_wrap().gap_1().children(chips)).child(input)

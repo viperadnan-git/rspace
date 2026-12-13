@@ -6,7 +6,7 @@
 //! executor, and validation all derive from here — no per-operation param
 //! building duplicated elsewhere.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
@@ -78,9 +78,7 @@ impl Operation {
     pub fn args(self) -> &'static [ArgSpec] {
         match self {
             Operation::Copy | Operation::Move | Operation::Sync => TRANSFER_ARGS,
-            Operation::Delete | Operation::Cleanup | Operation::Rmdir | Operation::Rmdirs => {
-                DELETE_ARGS
-            }
+            Operation::Delete | Operation::Cleanup | Operation::Rmdir | Operation::Rmdirs => DELETE_ARGS,
             Operation::MakeDir => MKDIR_ARGS,
             Operation::Rename => RENAME_ARGS,
             Operation::CopyUrl => COPYURL_ARGS,
@@ -102,10 +100,7 @@ impl Operation {
     /// isn't in the source; the parallel [`crate::SyncMode::Mirror`] registry
     /// reports the same call destructive.
     pub fn destructive(self) -> bool {
-        matches!(
-            self,
-            Operation::Delete | Operation::Cleanup | Operation::Sync | Operation::Rmdir | Operation::Rmdirs
-        )
+        matches!(self, Operation::Delete | Operation::Cleanup | Operation::Sync | Operation::Rmdir | Operation::Rmdirs)
     }
 
     pub fn cli_verb(self, is_dir: bool) -> &'static str {
@@ -141,25 +136,34 @@ impl Operation {
                     // Paste semantics: drop the dir into the dest under its own name.
                     let dst_path = join(dd, &basename(sp));
                     let method = if mv { "sync/move" } else { "sync/copy" };
-                    (method, json!({ "srcFs": format!("{sr}:{sp}"), "dstFs": format!("{dr}:{dst_path}"), "createEmptySrcDirs": true, "deleteEmptySrcDirs": mv }))
+                    (
+                        method,
+                        json!({ "srcFs": format!("{sr}:{sp}"), "dstFs": format!("{dr}:{dst_path}"), "createEmptySrcDirs": true, "deleteEmptySrcDirs": mv }),
+                    )
                 } else {
                     // Single file: restrict the sync engine to exactly this file via
                     // `only_file` so it resolves by listing the parent — works on backends
                     // whose NewObject can't resolve a path (torbox), where copyfile fails.
                     let (parent, leaf) = split_parent(sp);
                     let method = if mv { "sync/move" } else { "sync/copy" };
-                    (method, json!({
-                        "srcFs": format!("{sr}:{parent}"),
-                        "dstFs": format!("{dr}:{dd}"),
-                        "_filter": { "IncludeRule": [only_file(&leaf)] },
-                    }))
+                    (
+                        method,
+                        json!({
+                            "srcFs": format!("{sr}:{parent}"),
+                            "dstFs": format!("{dr}:{dd}"),
+                            "_filter": { "IncludeRule": [only_file(&leaf)] },
+                        }),
+                    )
                 })
             }
             Operation::Sync => {
                 let [src, dst] = args else { return None };
                 let (sr, sp, _) = src.as_path()?;
                 let (dr, dd, _) = dst.as_path()?;
-                Some(("sync/sync", json!({ "srcFs": format!("{sr}:{sp}"), "dstFs": format!("{dr}:{dd}"), "createEmptySrcDirs": true })))
+                Some((
+                    "sync/sync",
+                    json!({ "srcFs": format!("{sr}:{sp}"), "dstFs": format!("{dr}:{dd}"), "createEmptySrcDirs": true }),
+                ))
             }
             Operation::Delete => {
                 let [target] = args else { return None };
@@ -170,7 +174,10 @@ impl Operation {
                     // Listing-based delete restricted to exactly this file (same reason
                     // as copy: works where NewObject/deletefile can't resolve a path).
                     let (parent, leaf) = split_parent(p);
-                    ("operations/delete", json!({ "fs": format!("{r}:{parent}"), "_filter": { "IncludeRule": [only_file(&leaf)] } }))
+                    (
+                        "operations/delete",
+                        json!({ "fs": format!("{r}:{parent}"), "_filter": { "IncludeRule": [only_file(&leaf)] } }),
+                    )
                 })
             }
             Operation::Cleanup => {
@@ -200,7 +207,10 @@ impl Operation {
                 let (r, p, is_dir) = target.as_path()?;
                 let dst = join(&split_parent(p).0, name.as_name()?);
                 Some(if is_dir {
-                    ("sync/move", json!({ "srcFs": format!("{r}:{p}"), "dstFs": format!("{r}:{dst}"), "createEmptySrcDirs": true, "deleteEmptySrcDirs": true }))
+                    (
+                        "sync/move",
+                        json!({ "srcFs": format!("{r}:{p}"), "dstFs": format!("{r}:{dst}"), "createEmptySrcDirs": true, "deleteEmptySrcDirs": true }),
+                    )
                 } else {
                     // Keeps movefile where its siblings use the listing-based
                     // `only_file` workaround: the sync engine preserves names, so
@@ -208,7 +218,10 @@ impl Operation {
                     // NewObject, and fails where that can't resolve (torbox).
                     let (src_fs, src_leaf) = fs_leaf(r, p);
                     let (dst_fs, dst_leaf) = fs_leaf(r, &dst);
-                    ("operations/movefile", json!({ "srcFs": src_fs, "srcRemote": src_leaf, "dstFs": dst_fs, "dstRemote": dst_leaf }))
+                    (
+                        "operations/movefile",
+                        json!({ "srcFs": src_fs, "srcRemote": src_leaf, "dstFs": dst_fs, "dstRemote": dst_leaf }),
+                    )
                 })
             }
             Operation::CopyUrl => {
@@ -217,10 +230,7 @@ impl Operation {
                 let (r, d, _) = dst.as_path()?;
                 // `autoFilename` overwrites `remote` with the URL's basename,
                 // so the destination folder belongs in `fs`.
-                Some((
-                    "operations/copyurl",
-                    json!({ "url": url, "fs": format!("{r}:{d}"), "autoFilename": true }),
-                ))
+                Some(("operations/copyurl", json!({ "url": url, "fs": format!("{r}:{d}"), "autoFilename": true })))
             }
             Operation::SetTier => {
                 let [target, tier] = args else { return None };

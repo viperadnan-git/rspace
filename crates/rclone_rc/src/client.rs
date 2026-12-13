@@ -2,9 +2,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use reqwest::Client;
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 use thiserror::Error;
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -287,20 +287,13 @@ impl RcClient {
         // No client-wide read timeout: reqwest applies it to the wait for the
         // response too, which would fail any backend call running past it.
         // Control-plane calls get a per-request bound instead (see `bounded`).
-        let http = Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .build()
-            .unwrap_or_else(|_| Client::new());
+        let http = Client::builder().connect_timeout(Duration::from_secs(5)).build().unwrap_or_else(|_| Client::new());
         Self { base_url, user, pass, http }
     }
 
     /// POST to an RC method with a JSON body, returning the decoded response.
     /// Polls log at `trace`, other calls at `debug`, failures at `warn`.
-    pub async fn call<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        body: &Value,
-    ) -> Result<T, RcError> {
+    pub async fn call<T: DeserializeOwned>(&self, method: &str, body: &Value) -> Result<T, RcError> {
         let start = std::time::Instant::now();
         let result = self.call_inner(method, body).await;
         let ms = start.elapsed().as_millis() as u64;
@@ -314,16 +307,9 @@ impl RcClient {
         result
     }
 
-    async fn call_inner<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        body: &Value,
-    ) -> Result<T, RcError> {
-        let mut req = self
-            .http
-            .post(format!("{}/{method}", self.base_url))
-            .basic_auth(&self.user, Some(&self.pass))
-            .json(body);
+    async fn call_inner<T: DeserializeOwned>(&self, method: &str, body: &Value) -> Result<T, RcError> {
+        let mut req =
+            self.http.post(format!("{}/{method}", self.base_url)).basic_auth(&self.user, Some(&self.pass)).json(body);
         if bounded(method, body) {
             req = req.timeout(CONTROL_TIMEOUT);
         }
@@ -338,14 +324,8 @@ impl RcClient {
 
     /// Fetch up to `max_bytes` of `remote:path`'s content from the `--rc-serve`
     /// object endpoint (a `Range` request), for file previews.
-    pub async fn fetch_object(
-        &self,
-        remote: &str,
-        path: &str,
-        max_bytes: u64,
-    ) -> Result<Vec<u8>, RcError> {
-        let url = object_url(&self.base_url, remote, path)
-            .map_err(|message| RcError::Status { status: 0, message })?;
+    pub async fn fetch_object(&self, remote: &str, path: &str, max_bytes: u64) -> Result<Vec<u8>, RcError> {
+        let url = object_url(&self.base_url, remote, path).map_err(|message| RcError::Status { status: 0, message })?;
         let resp = self
             .http
             .get(url)
@@ -385,8 +365,7 @@ impl RcClient {
     }
 
     pub async fn remotes(&self) -> Result<Vec<RemoteInfo>, RcError> {
-        let dump: std::collections::BTreeMap<String, Value> =
-            self.call("config/dump", &json!({})).await?;
+        let dump: std::collections::BTreeMap<String, Value> = self.call("config/dump", &json!({})).await?;
         let mut out: Vec<RemoteInfo> = dump
             .into_iter()
             .map(|(name, cfg)| {
@@ -470,21 +449,11 @@ impl RcClient {
         parameters: Value,
         opt: Value,
     ) -> Result<ConfigStep, RcError> {
-        self.call(
-            "config/create",
-            &json!({ "name": name, "type": kind, "parameters": parameters, "opt": opt }),
-        )
-        .await
+        self.call("config/create", &json!({ "name": name, "type": kind, "parameters": parameters, "opt": opt })).await
     }
 
-    pub async fn config_update(
-        &self,
-        name: &str,
-        parameters: Value,
-        opt: Value,
-    ) -> Result<ConfigStep, RcError> {
-        self.call("config/update", &json!({ "name": name, "parameters": parameters, "opt": opt }))
-            .await
+    pub async fn config_update(&self, name: &str, parameters: Value, opt: Value) -> Result<ConfigStep, RcError> {
+        self.call("config/update", &json!({ "name": name, "parameters": parameters, "opt": opt })).await
     }
 
     /// List one directory level. `fs` is the remote (e.g. `"drive:"`), `remote`
@@ -492,9 +461,8 @@ impl RcClient {
     pub async fn list(&self, fs: &str, remote: &str) -> Result<Vec<Entry>, RcError> {
         // `noMimeType`: never shown, and on some backends (S3) reading it costs
         // a request per object.
-        let r: Listing = self
-            .call("operations/list", &json!({ "fs": fs, "remote": remote, "opt": { "noMimeType": true } }))
-            .await?;
+        let r: Listing =
+            self.call("operations/list", &json!({ "fs": fs, "remote": remote, "opt": { "noMimeType": true } })).await?;
         Ok(r.list)
     }
 
@@ -523,12 +491,7 @@ impl RcClient {
     /// Run `method` as an async rclone job in stats group `group`, returning the
     /// job id immediately. Progress is then read via [`stats`](Self::stats) and
     /// state via [`job_status`](Self::job_status).
-    pub async fn call_async(
-        &self,
-        method: &str,
-        mut params: Value,
-        group: &str,
-    ) -> Result<u64, RcError> {
+    pub async fn call_async(&self, method: &str, mut params: Value, group: &str) -> Result<u64, RcError> {
         params["_async"] = Value::Bool(true);
         params["_group"] = Value::String(group.to_string());
         #[derive(Deserialize)]
@@ -597,7 +560,7 @@ mod matcher_tests {
 
 #[cfg(test)]
 mod error_tests {
-    use super::{status_error, RcError};
+    use super::{RcError, status_error};
 
     #[test]
     fn decrypt_failures_map_to_config_locked() {

@@ -27,11 +27,7 @@ impl Focusable for UpdateModal {
 }
 
 impl UpdateModal {
-    pub(crate) fn new(
-        version: impl Into<SharedString>,
-        notes: Option<SharedString>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(crate) fn new(version: impl Into<SharedString>, notes: Option<SharedString>, cx: &mut Context<Self>) -> Self {
         Self { focus_handle: cx.focus_handle(), version: version.into(), notes, focused: false }
     }
 }

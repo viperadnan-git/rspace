@@ -133,51 +133,40 @@ impl RemoteConfigModal {
     /// stored parameters for edit.
     fn start(&mut self, edit_name: Option<String>, cx: &mut Context<Self>) {
         let service = self.service.clone();
-        self.pending = Some(cx.spawn(async move |this, cx| {
-            match edit_name {
-                None => {
-                    let result = service.config_providers().await;
-                    this.update(cx, |this, cx| {
-                        match result {
-                            Ok(mut providers) => {
-                                providers.sort_by(|a, b| a.name.cmp(&b.name));
-                                this.providers = providers;
-                                this.phase = Phase::PickType;
-                                this.autofocus = true;
-                            }
-                            Err(e) => this.error = Some(e.to_string()),
+        self.pending = Some(cx.spawn(async move |this, cx| match edit_name {
+            None => {
+                let result = service.config_providers().await;
+                this.update(cx, |this, cx| {
+                    match result {
+                        Ok(mut providers) => {
+                            providers.sort_by(|a, b| a.name.cmp(&b.name));
+                            this.providers = providers;
+                            this.phase = Phase::PickType;
+                            this.autofocus = true;
                         }
+                        Err(e) => this.error = Some(e.to_string()),
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+            Some(name) => {
+                let providers = service.config_providers().await;
+                let stored = service.config_get(name.clone()).await;
+                this.update(cx, |this, cx| match (providers, stored) {
+                    (Ok(providers), Ok(mut values)) => {
+                        let kind = values.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
+                        values.remove("type");
+                        let options =
+                            providers.iter().find(|p| p.name == kind).map(|p| p.options.clone()).unwrap_or_default();
+                        this.load_config_fields(kind, options, providers, values, cx);
+                    }
+                    (Err(e), _) | (_, Err(e)) => {
+                        this.error = Some(e.to_string());
                         cx.notify();
-                    })
-                    .ok();
-                }
-                Some(name) => {
-                    let providers = service.config_providers().await;
-                    let stored = service.config_get(name.clone()).await;
-                    this.update(cx, |this, cx| {
-                        match (providers, stored) {
-                            (Ok(providers), Ok(mut values)) => {
-                                let kind = values
-                                    .get("type")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_string();
-                                values.remove("type");
-                                let options = providers
-                                    .iter()
-                                    .find(|p| p.name == kind)
-                                    .map(|p| p.options.clone())
-                                    .unwrap_or_default();
-                                this.load_config_fields(kind, options, providers, values, cx);
-                            }
-                            (Err(e), _) | (_, Err(e)) => {
-                                this.error = Some(e.to_string());
-                                cx.notify();
-                            }
-                        }
-                    })
-                    .ok();
-                }
+                    }
+                })
+                .ok();
             }
         }));
     }
@@ -198,12 +187,7 @@ impl RemoteConfigModal {
 
     fn pick_backend(&mut self, kind: String, cx: &mut Context<Self>) {
         // Move the providers out (load_config_fields stores them back) rather than clone.
-        let options = self
-            .providers
-            .iter()
-            .find(|p| p.name == kind)
-            .map(|p| p.options.clone())
-            .unwrap_or_default();
+        let options = self.providers.iter().find(|p| p.name == kind).map(|p| p.options.clone()).unwrap_or_default();
         let providers = std::mem::take(&mut self.providers);
         self.load_config_fields(kind, options, providers, Map::new(), cx);
     }
@@ -229,8 +213,7 @@ impl RemoteConfigModal {
             } else {
                 // Don't prefill secrets (config/get returns them obscured).
                 let initial = if opt.is_password { "" } else { stored_val };
-                let input =
-                    cx.new(|cx| TextInput::new(cx, opt.default.clone()).masked(opt.is_password));
+                let input = cx.new(|cx| TextInput::new(cx, opt.default.clone()).masked(opt.is_password));
                 if !initial.is_empty() {
                     input.update(cx, |i, cx| i.set_text(initial.to_string(), cx));
                 }
@@ -310,12 +293,8 @@ impl RemoteConfigModal {
         // Trim to match validate_config/submit_config: continuing a mid-flow
         // question under an untrimmed name would target a remote that was never
         // collision-checked.
-        let (mode, name, kind, state) = (
-            self.mode,
-            self.name.read(cx).text().trim().to_string(),
-            self.kind.clone(),
-            self.state.clone(),
-        );
+        let (mode, name, kind, state) =
+            (self.mode, self.name.read(cx).text().trim().to_string(), self.kind.clone(), self.state.clone());
         let answer = self.answer.read(cx).text().to_string();
         self.phase = Phase::Busy;
         self.error = None;
@@ -472,11 +451,7 @@ impl Workspace {
         self.attach_remote_config(modal, cx);
     }
 
-    fn attach_remote_config(
-        &mut self,
-        modal: Entity<RemoteConfigModal>,
-        cx: &mut Context<Self>,
-    ) {
+    fn attach_remote_config(&mut self, modal: Entity<RemoteConfigModal>, cx: &mut Context<Self>) {
         let sub = cx.subscribe(&modal, |this, _, event, cx| match event {
             RemoteConfigEvent::Saved => {
                 this.modal = None;

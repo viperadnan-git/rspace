@@ -46,8 +46,7 @@ impl Focusable for StatusScreen {
 
 impl StatusScreen {
     pub(crate) fn new(rclone: RcloneStatus, store: SettingsStore, cx: &mut Context<Self>) -> Self {
-        let placeholder =
-            if cfg!(windows) { "C:\\path\\to\\rclone.exe" } else { "/usr/local/bin/rclone" };
+        let placeholder = if cfg!(windows) { "C:\\path\\to\\rclone.exe" } else { "/usr/local/bin/rclone" };
         let path_input = cx.new(|cx| TextInput::new(cx, placeholder));
         if let Some(p) = store.get().rclone_path.clone() {
             path_input.update(cx, |i, cx| i.set_text(p, cx));
@@ -96,7 +95,11 @@ impl StatusScreen {
         self.error = Some(match rspace_rclone_rc::detect() {
             // From "missing", an outdated find still moves on to its own screen.
             Ok(found) if found.is_supported() || !outdated => return relaunch(),
-            Ok(found) => format!("{} — update it, or enter a newer rclone's path below.", rspace_rclone_rc::too_old(&found.version)).into(),
+            Ok(found) => format!(
+                "{} — update it, or enter a newer rclone's path below.",
+                rspace_rclone_rc::too_old(&found.version)
+            )
+            .into(),
             Err(_) => "rclone still isn't detected — install it, or enter its path below.".into(),
         });
         // The message lives in the path disclosure; open it so it's seen.
@@ -107,7 +110,6 @@ impl StatusScreen {
     fn browse(&mut self, cx: &mut Context<Self>) {
         pick_file_into(self.path_input.clone(), cx);
     }
-
 }
 
 /// A tinted glyph chip leading the card header — accent when rclone is merely
@@ -219,9 +221,15 @@ impl StatusScreen {
             .child(divider())
             .when(!self.show_path, |el| {
                 el.child(
-                    text_link("setup-reveal-path", "Already installed? Set the rclone path", None, |this, window, cx| {
-                        this.reveal_path(window, cx);
-                    }, cx)
+                    text_link(
+                        "setup-reveal-path",
+                        "Already installed? Set the rclone path",
+                        None,
+                        |this, window, cx| {
+                            this.reveal_path(window, cx);
+                        },
+                        cx,
+                    )
                     .text_xs(),
                 )
             })
@@ -237,12 +245,14 @@ impl StatusScreen {
                                 .gap_2()
                                 .items_center()
                                 .child(div().flex_1().min_w(px(0.0)).child(self.path_input.clone()))
-                                .child(Button::new("setup-browse", "Browse\u{2026}", ButtonStyle::Secondary).on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| this.browse(cx)),
-                                ))
-                                .child(Button::new("setup-save", "Use", ButtonStyle::Primary).on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| this.do_submit(cx)),
-                                )),
+                                .child(
+                                    Button::new("setup-browse", "Browse\u{2026}", ButtonStyle::Secondary)
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.browse(cx))),
+                                )
+                                .child(
+                                    Button::new("setup-save", "Use", ButtonStyle::Primary)
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.do_submit(cx))),
+                                ),
                         )
                         .when_some(self.error.clone(), |el, e| {
                             el.child(div().text_xs().text_color(rgb(DANGER)).child(e))
@@ -274,19 +284,19 @@ impl Render for StatusScreen {
             ),
         };
 
-        let card_header = h_flex()
-            .w_full()
-            .min_w_0()
-            .gap_3()
-            .items_center()
-            .child(badge)
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .flex_1()
-                    .child(div().text_size(rem(17.0)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(FG)).child(heading))
-                    .child(div().text_xs().text_color(rgb(FG_MUTED)).child(sub)),
-            );
+        let card_header = h_flex().w_full().min_w_0().gap_3().items_center().child(badge).child(
+            v_flex()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .text_size(rem(17.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(FG))
+                        .child(heading),
+                )
+                .child(div().text_xs().text_color(rgb(FG_MUTED)).child(sub)),
+        );
 
         let body = match &self.rclone {
             RcloneStatus::Error { message } => self.error_block(message, cx).into_any_element(),
@@ -311,9 +321,13 @@ impl Render for StatusScreen {
             .child(self.manual_path(cx));
 
         let footer = h_flex().w_full().justify_center().pb_8().child(
-            text_link("gh-link", "viperadnan-git/rspace", Some("icons/github.svg"), |_, _, cx| {
-                cx.open_url(REPO_URL)
-            }, cx)
+            text_link(
+                "gh-link",
+                "viperadnan-git/rspace",
+                Some("icons/github.svg"),
+                |_, _, cx| cx.open_url(REPO_URL),
+                cx,
+            )
             .tooltip(tooltip_text(REPO_URL))
             .text_xs(),
         );

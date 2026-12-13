@@ -44,7 +44,10 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, w, cx| this.on_mouse_down(ev, w, cx)))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, w, cx| this.on_mouse_down(ev, w, cx)),
+            )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, w, cx| this.on_mouse_move(ev, w, cx)))
             // A tab stop, so forms get keyboard navigation automatically.
             .tab_index(0)
@@ -85,7 +88,10 @@ impl Render for TextInput {
                         .cursor_pointer()
                         .hover(|s| s.bg(rgba(OVERLAY)))
                         // Don't let the clear click also reposition the caret.
-                        .on_mouse_down(gpui::MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+                        )
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear(window, cx)))
                         .child(svg().path("icons/x.svg").size(glyph - rem(3.0)).text_color(rgb(FG_MUTED))),
                 )
@@ -97,8 +103,6 @@ impl Render for TextInput {
             .gap(px(4.0))
             .w_full()
             .child(input_box)
-            .when_some(error, |el, msg| {
-                el.child(div().text_xs().text_color(rgb(DANGER)).child(msg))
-            })
+            .when_some(error, |el, msg| el.child(div().text_xs().text_color(rgb(DANGER)).child(msg)))
     }
 }

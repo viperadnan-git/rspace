@@ -88,17 +88,38 @@ impl Item {
 #[derive(Clone)]
 enum Candidate {
     Item(usize),
-    Remote { name: String, kind: String },
+    Remote {
+        name: String,
+        kind: String,
+    },
     /// Pinned "use this folder" row that selects `remote:dir` as the argument.
-    UseFolder { remote: String, dir: String },
-    Entry { remote: String, path: String, name: String, is_dir: bool },
+    UseFolder {
+        remote: String,
+        dir: String,
+    },
+    Entry {
+        remote: String,
+        path: String,
+        name: String,
+        is_dir: bool,
+    },
     /// Confirm the typed free text as a [`ArgKind::Name`] argument.
     UseName(String),
     /// Pick a whole remote as a [`ArgKind::Remote`] argument (no folder descent).
-    PickRemote { name: String, kind: String },
+    PickRemote {
+        name: String,
+        kind: String,
+    },
     /// Go-to (`@`/`/` prefixes): navigate the explorer to a remote or folder.
-    GotoRemote { name: String, kind: String },
-    GotoPath { remote: String, path: String, name: String },
+    GotoRemote {
+        name: String,
+        kind: String,
+    },
+    GotoPath {
+        remote: String,
+        path: String,
+        name: String,
+    },
 }
 
 struct Row {
@@ -109,7 +130,10 @@ struct Row {
 enum Mode {
     Commands,
     /// Collecting `task`'s arguments; `collected` holds the resolved ones so far.
-    Args { task: Task, collected: Vec<ArgValue> },
+    Args {
+        task: Task,
+        collected: Vec<ArgValue>,
+    },
 }
 
 pub(crate) struct CommandPaletteDelegate {
@@ -229,8 +253,7 @@ impl CommandPaletteDelegate {
         let Mode::Args { task, .. } = &self.mode else {
             return true;
         };
-        task.required_feature()
-            .is_none_or(|f| self.service.fs_info(remote).is_none_or(|info| info.has(f)))
+        task.required_feature().is_none_or(|f| self.service.fs_info(remote).is_none_or(|info| info.has(f)))
     }
 
     /// Ensure `remote:dir` is the directory `path_query` is serving (load once
@@ -309,8 +332,8 @@ impl CommandPaletteDelegate {
         match parse_path(query) {
             PathLoc::Remotes { prefix } => {
                 self.loaded_key = None;
-                self.rows = self
-                    .remote_rows(&prefix, |r| Candidate::Remote { name: r.name.clone(), kind: r.kind.clone() });
+                self.rows =
+                    self.remote_rows(&prefix, |r| Candidate::Remote { name: r.name.clone(), kind: r.kind.clone() });
             }
             PathLoc::Dir { remote, dir, partial } => {
                 self.ensure_listing(&remote, &dir, cx);
@@ -376,11 +399,7 @@ fn icon_row(icon: impl IntoElement, label: impl IntoElement) -> impl IntoElement
 /// Palette-offered actions, derived from the single keymap source of truth so
 /// labels and keystrokes never drift from what's bound.
 fn action_defs(cx: &App) -> Vec<(Box<dyn Action>, &'static str)> {
-    crate::keymap::commands(cx)
-        .into_iter()
-        .filter(|c| c.in_palette)
-        .map(|c| (c.action, c.label))
-        .collect()
+    crate::keymap::commands(cx).into_iter().filter(|c| c.in_palette).map(|c| (c.action, c.label)).collect()
 }
 
 enum PathLoc {
@@ -494,7 +513,10 @@ impl PickerDelegate for CommandPaletteDelegate {
             Candidate::Remote { name, kind }
             | Candidate::PickRemote { name, kind }
             | Candidate::GotoRemote { name, kind } => item
-                .child(icon_row(glyph(remote_icon(kind), FG_MUTED), highlighted_label(name, &row.positions, FG, ACCENT)))
+                .child(icon_row(
+                    glyph(remote_icon(kind), FG_MUTED),
+                    highlighted_label(name, &row.positions, FG, ACCENT),
+                ))
                 .into_any_element(),
             Candidate::Entry { name, is_dir, .. } => item
                 .child(icon_row(file_icon(*is_dir), highlighted_label(name, &row.positions, FG, ACCENT)))
@@ -509,13 +531,25 @@ impl PickerDelegate for CommandPaletteDelegate {
                         .gap_2()
                         .min_w(px(0.0))
                         .child(div().flex_shrink_0().text_color(rgb(FG)).child("Use this folder"))
-                        .child(div().min_w(px(0.0)).truncate().text_xs().text_color(rgb(FG_SUBTLE)).child(format!("{remote}:{dir}"))),
+                        .child(
+                            div()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_xs()
+                                .text_color(rgb(FG_SUBTLE))
+                                .child(format!("{remote}:{dir}")),
+                        ),
                 ))
                 .into_any_element(),
             Candidate::UseName(name) => item
                 .child(icon_row(
                     glyph("icons/check.svg", ACCENT),
-                    div().flex_1().min_w(px(0.0)).truncate().text_color(rgb(FG)).child(format!("Use \u{201c}{name}\u{201d}")),
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_color(rgb(FG))
+                        .child(format!("Use \u{201c}{name}\u{201d}")),
                 ))
                 .into_any_element(),
         }
@@ -549,9 +583,7 @@ impl PickerDelegate for CommandPaletteDelegate {
             Candidate::PickRemote { name, .. } => {
                 self.push_arg(ArgValue::Path { remote: name, path: String::new(), is_dir: true }, window, cx)
             }
-            Candidate::Entry { remote, path, is_dir: true, .. } => {
-                Confirmed::SetQuery(format!("{remote}:{path}/"))
-            }
+            Candidate::Entry { remote, path, is_dir: true, .. } => Confirmed::SetQuery(format!("{remote}:{path}/")),
             Candidate::Entry { remote, path, is_dir: false, .. } => {
                 self.push_arg(ArgValue::Path { remote, path, is_dir: false }, window, cx)
             }

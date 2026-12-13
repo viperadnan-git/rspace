@@ -7,11 +7,8 @@ use super::*;
 /// force-copy is Option (macOS) / Ctrl (Windows·Linux); force-move is Cmd (macOS)
 /// / Shift (Windows·Linux). Returns true for copy.
 fn drop_is_copy(same_remote: bool, mods: Modifiers) -> bool {
-    let (force_copy, force_move) = if cfg!(target_os = "macos") {
-        (mods.alt, mods.platform)
-    } else {
-        (mods.control, mods.shift)
-    };
+    let (force_copy, force_move) =
+        if cfg!(target_os = "macos") { (mods.alt, mods.platform) } else { (mods.control, mods.shift) };
     if force_copy {
         true
     } else if force_move {
@@ -64,17 +61,11 @@ impl Workspace {
                 mode.cli_verb(is_dir),
                 &[&format!("{src_remote}:{path}"), &format!("{dst_remote}:{dst_path}")],
             );
-            let (from_remote, into_remote, into_dir) =
-                (src_remote.clone(), dst_remote.clone(), dst_dir.clone());
+            let (from_remote, into_remote, into_dir) = (src_remote.clone(), dst_remote.clone(), dst_dir.clone());
             let service = self.app.service.clone();
             self.spawn_job(verb, vec![source, destination], command, true, cx, move |group| {
-                let (service, from_remote, path, into_remote, into_dir) = (
-                    service.clone(),
-                    from_remote.clone(),
-                    path.clone(),
-                    into_remote.clone(),
-                    into_dir.clone(),
-                );
+                let (service, from_remote, path, into_remote, into_dir) =
+                    (service.clone(), from_remote.clone(), path.clone(), into_remote.clone(), into_dir.clone());
                 async move { service.paste(from_remote, path, is_dir, into_remote, into_dir, mode, group).await }
             });
         }
@@ -151,10 +142,9 @@ impl Workspace {
                             danger: false,
                         },
                     },
-                    Err(e) => ToastBody::Message {
-                        message: format!("{} failed: {e}", op.label()).into(),
-                        danger: true,
-                    },
+                    Err(e) => {
+                        ToastBody::Message { message: format!("{} failed: {e}", op.label()).into(), danger: true }
+                    }
                 };
                 // The result card stays until dismissed; a transient error or
                 // "nothing to show" auto-dismisses like any other message.
@@ -177,9 +167,7 @@ impl Workspace {
                     (Some(u), Some(t)) => format!("{} of {} used", human_size(u), human_size(t)),
                     (Some(u), None) => format!("{} used", human_size(u)),
                     (None, Some(t)) => format!("{} total", human_size(t)),
-                    (None, None) if free.is_none() => {
-                        "This backend doesn't report storage usage".to_string()
-                    }
+                    (None, None) if free.is_none() => "This backend doesn't report storage usage".to_string(),
                     (None, None) => String::new(),
                 };
                 ToastBody::Info {
@@ -314,23 +302,13 @@ impl Workspace {
         let (from, is_dir) = (entry.path.clone(), entry.is_dir);
         let source = JobTarget::new(entry.name, remote.clone(), from.clone(), is_dir);
         let destination = JobTarget::new(new_name.clone(), remote.clone(), to.clone(), is_dir);
-        let command = rclone_cmd(
-            TransferMode::Move.cli_verb(is_dir),
-            &[&format!("{remote}:{from}"), &format!("{remote}:{to}")],
-        );
+        let command =
+            rclone_cmd(TransferMode::Move.cli_verb(is_dir), &[&format!("{remote}:{from}"), &format!("{remote}:{to}")]);
         let service = self.app.service.clone();
-        self.spawn_job(
-            "Rename",
-            vec![source, destination],
-            command,
-            true,
-            cx,
-            move |group| {
-                let (service, remote, from, new_name) =
-                    (service.clone(), remote.clone(), from.clone(), new_name.clone());
-                async move { service.move_to(remote, from, new_name, is_dir, group).await }
-            },
-        );
+        self.spawn_job("Rename", vec![source, destination], command, true, cx, move |group| {
+            let (service, remote, from, new_name) = (service.clone(), remote.clone(), from.clone(), new_name.clone());
+            async move { service.move_to(remote, from, new_name, is_dir, group).await }
+        });
     }
 
     fn create_folder(&mut self, name: String, cx: &mut Context<Self>) {
@@ -350,12 +328,8 @@ impl Workspace {
         // Captured before the picker opens: focus may move while it is up.
         let Some(remote) = self.open_remote(cx) else { return };
         let dst_dir = self.open_path(cx);
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: true,
-            multiple: true,
-            prompt: None,
-        });
+        let rx =
+            cx.prompt_for_paths(PathPromptOptions { files: true, directories: true, multiple: true, prompt: None });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
                 this.update(cx, |this, cx| this.upload_paths(paths, remote, dst_dir, cx)).ok();
@@ -377,10 +351,7 @@ impl Workspace {
         for path in paths {
             let is_dir = path.is_dir();
             let local = path.to_string_lossy().into_owned();
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| local.clone());
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| local.clone());
             let (r, d) = (remote.clone(), dst_dir.clone());
             let dst_path = join_path(&d, &name);
             let cli = if is_dir { "copy" } else { "copyto" };
@@ -446,8 +417,7 @@ impl Workspace {
     fn delete_entry(&mut self, remote: String, entry: Entry, cx: &mut Context<Self>) {
         let (path, is_dir) = (entry.path.clone(), entry.is_dir);
         let item = JobTarget::new(entry.name, remote.clone(), path.clone(), is_dir);
-        let command =
-            rclone_cmd(if is_dir { "purge" } else { "deletefile" }, &[&format!("{remote}:{path}")]);
+        let command = rclone_cmd(if is_dir { "purge" } else { "deletefile" }, &[&format!("{remote}:{path}")]);
         let service = self.app.service.clone();
         self.spawn_job("Delete", vec![item], command, true, cx, move |group| {
             let (service, remote, path) = (service.clone(), remote.clone(), path.clone());
@@ -468,12 +438,10 @@ impl Workspace {
         let local = format!("{}/{}", dest.to_string_lossy(), entry.name);
         // Local destination has no remote location; only the source is navigable.
         let source = JobTarget::new(entry.name.clone(), remote.clone(), path.clone(), is_dir);
-        let command =
-            rclone_cmd(TransferMode::Copy.cli_verb(is_dir), &[&format!("{remote}:{path}"), &local]);
+        let command = rclone_cmd(TransferMode::Copy.cli_verb(is_dir), &[&format!("{remote}:{path}"), &local]);
         let service = self.app.service.clone();
         self.spawn_job("Download", vec![source], command, false, cx, move |group| {
-            let (service, remote, path, dest) =
-                (service.clone(), remote.clone(), path.clone(), dest.clone());
+            let (service, remote, path, dest) = (service.clone(), remote.clone(), path.clone(), dest.clone());
             async move { service.download(remote, path, is_dir, dest, group).await }
         });
     }
@@ -505,8 +473,7 @@ impl Workspace {
             // Already there, or a folder dropped onto itself / its own subtree.
             if same
                 && (parent_of(&entry.path) == dst_dir
-                    || (entry.is_dir
-                        && (dst_dir == entry.path || dst_dir.starts_with(&format!("{}/", entry.path)))))
+                    || (entry.is_dir && (dst_dir == entry.path || dst_dir.starts_with(&format!("{}/", entry.path)))))
             {
                 continue;
             }
@@ -527,13 +494,8 @@ impl Workspace {
             );
             let service = self.app.service.clone();
             self.spawn_job(verb, vec![source, destination], command, true, cx, move |group| {
-                let (service, src_remote, src_path, dst_remote, dst_dir) = (
-                    service.clone(),
-                    src_remote.clone(),
-                    src_path.clone(),
-                    dst_remote.clone(),
-                    dst_dir.clone(),
-                );
+                let (service, src_remote, src_path, dst_remote, dst_dir) =
+                    (service.clone(), src_remote.clone(), src_path.clone(), dst_remote.clone(), dst_dir.clone());
                 async move { service.paste(src_remote, src_path, is_dir, dst_remote, dst_dir, mode, group).await }
             });
         }
@@ -557,9 +519,7 @@ impl Workspace {
         F: Fn(String) -> Fut + 'static,
         Fut: std::future::Future<Output = Result<u64, ServiceError>> + 'static,
     {
-        self.jobs.update(cx, move |jobs, cx| {
-            jobs.spawn_job(verb, targets, command, reload_on_done, cx, run)
-        });
+        self.jobs.update(cx, move |jobs, cx| jobs.spawn_job(verb, targets, command, reload_on_done, cx, run));
     }
 
     pub(crate) fn retry_job(&mut self, id: usize, cx: &mut Context<Self>) {

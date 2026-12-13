@@ -112,7 +112,10 @@ impl Render for ConfirmModal {
                     .w_full()
                     .justify_end()
                     .gap_2()
-                    .child(Button::new("confirm-cancel", "Cancel", ButtonStyle::Ghost).on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ConfirmEvent::Dismissed))))
+                    .child(
+                        Button::new("confirm-cancel", "Cancel", ButtonStyle::Ghost)
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ConfirmEvent::Dismissed))),
+                    )
                     .child(
                         Button::new("confirm-accept", self.confirm_label.clone(), accept_style)
                             .disabled(!can_accept)

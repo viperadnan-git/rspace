@@ -14,12 +14,8 @@ impl Workspace {
             let e = e.read(cx);
             (f32::from(e.col_date_width()), f32::from(e.col_size_width()))
         };
-        let unchanged = (
-            self.ui.sidebar_width,
-            self.ui.preview_width,
-            self.ui.col_date_width,
-            self.ui.col_size_width,
-        ) == (Some(sidebar), Some(dock), Some(date), Some(size));
+        let unchanged = (self.ui.sidebar_width, self.ui.preview_width, self.ui.col_date_width, self.ui.col_size_width)
+            == (Some(sidebar), Some(dock), Some(date), Some(size));
         if !unchanged {
             self.ui.sidebar_width = Some(sidebar);
             self.ui.preview_width = Some(dock);
@@ -128,15 +124,11 @@ impl Workspace {
     /// Repaint the copy buttons: they live in separate entities, whose cached
     /// render a workspace `notify` leaves in place.
     fn notify_copy_targets(&mut self, cx: &mut Context<Self>) {
-        let explorers: Vec<Entity<Explorer>> = self
-            .groups
-            .iter()
-            .flat_map(|g| g.tabs.iter().map(|t| t.pane.read(cx).explorer.clone()))
-            .collect();
+        let explorers: Vec<Entity<Explorer>> =
+            self.groups.iter().flat_map(|g| g.tabs.iter().map(|t| t.pane.read(cx).explorer.clone())).collect();
         for explorer in explorers {
             explorer.update(cx, |_, cx| cx.notify());
         }
         cx.notify();
     }
-
 }

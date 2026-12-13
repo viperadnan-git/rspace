@@ -9,6 +9,6 @@ pub mod uninstall;
 
 pub use cache::{Lookup, QueryCache};
 pub use db::{Db, UiState, WindowGeometry};
-pub use paths::{dir_size, mount_root, mounted_path, Paths};
+pub use paths::{Paths, dir_size, mount_root, mounted_path};
 pub use settings::{Settings, SettingsStore};
 pub use sort::{SortField, SortOrder};

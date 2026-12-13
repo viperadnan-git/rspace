@@ -32,9 +32,7 @@ impl Workspace {
             .gap_4()
             .p_8()
             .child(brand)
-            .when(frequent.is_empty(), |el| {
-                el.child(div().text_sm().text_color(rgb(FG_MUTED)).child(prompt))
-            })
+            .when(frequent.is_empty(), |el| el.child(div().text_sm().text_color(rgb(FG_MUTED)).child(prompt)))
             .when(!frequent.is_empty(), |el| {
                 el.child(
                     h_flex()
@@ -53,9 +51,10 @@ impl Workspace {
                     .child(div().text_xs().text_color(rgb(FG_SUBTLE)).child("Run a command")),
             )
             .when(!has_remotes, |el| {
-                el.child(Button::new("welcome-add", "Add remote", ButtonStyle::Ghost).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.begin_add_remote(cx)),
-                ))
+                el.child(
+                    Button::new("welcome-add", "Add remote", ButtonStyle::Ghost)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.begin_add_remote(cx))),
+                )
             })
     }
 
@@ -72,11 +71,10 @@ impl Workspace {
             .border_color(rgb(BORDER_MUTED))
             .cursor_pointer()
             .hover(|s| s.bg(rgba(OVERLAY)))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.navigate(name.clone(), String::new(), None, cx)
-            }))
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.navigate(name.clone(), String::new(), None, cx)),
+            )
             .child(svg().path(remote_icon(&remote.kind)).size(rem(12.0)).flex_shrink_0().text_color(rgb(FG_MUTED)))
             .child(div().text_xs().text_color(rgb(FG)).child(remote.name.clone()))
     }
-
 }

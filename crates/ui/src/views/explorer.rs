@@ -12,7 +12,9 @@ impl Workspace {
             .flex_1()
             .min_w(px(0.0))
             .min_h(px(0.0))
-            .child(v_flex().w(relative(self.split_ratio)).min_w(px(0.0)).h_full().child(self.render_group_column(0, cx)))
+            .child(
+                v_flex().w(relative(self.split_ratio)).min_w(px(0.0)).h_full().child(self.render_group_column(0, cx)),
+            )
             .child(self.pane_divider(cx))
             .child(v_flex().flex_1().min_w(px(0.0)).h_full().child(self.render_group_column(1, cx)))
             .into_any_element()

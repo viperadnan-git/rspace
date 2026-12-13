@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::process::Child;
 use tokio::sync::Mutex;
-use tokio::time::{sleep, Instant};
+use tokio::time::{Instant, sleep};
 
 use crate::daemon::Launch;
 
@@ -140,8 +140,7 @@ impl Mounts {
             return Err(e);
         }
         tracing::info!(remote, "mounted");
-        self.active
-            .insert(remote.to_string(), ActiveMount { mountpoint: mountpoint.to_path_buf(), child });
+        self.active.insert(remote.to_string(), ActiveMount { mountpoint: mountpoint.to_path_buf(), child });
         Ok(())
     }
 
@@ -219,10 +218,7 @@ fn mounted_under(root: &Path) -> Vec<PathBuf> {
         return Vec::new();
     };
     let root = root.to_string_lossy().into_owned();
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| parse_mountpoint(line, &root))
-        .collect()
+    String::from_utf8_lossy(&out.stdout).lines().filter_map(|line| parse_mountpoint(line, &root)).collect()
 }
 
 /// The mountpoint under `root` in a `mount` line: `<src> on <mountpoint> (opts)`

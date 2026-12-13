@@ -35,10 +35,9 @@ impl Workspace {
             .text_color(rgb(FG_MUTED))
             .child(
                 // `version` already reads "rclone vX.Y", so no prefix.
-                h_flex().gap_2().items_center().child(self.rc_status(cx)).when(
-                    !self.version.is_empty(),
-                    |el| el.child(div().text_color(rgb(FG_SUBTLE)).child(self.version.clone())),
-                ),
+                h_flex().gap_2().items_center().child(self.rc_status(cx)).when(!self.version.is_empty(), |el| {
+                    el.child(div().text_color(rgb(FG_SUBTLE)).child(self.version.clone()))
+                }),
             )
             .child(
                 h_flex()
@@ -68,11 +67,7 @@ impl Workspace {
                     .when(open, |el| el.bg(rgba(OVERLAY)))
                     .hover(|s| s.bg(rgba(OVERLAY)))
                     .child(
-                        svg()
-                            .path("icons/git_compare.svg")
-                            .size(rem(13.0))
-                            .flex_shrink_0()
-                            .text_color(rgb(FG_MUTED)),
+                        svg().path("icons/git_compare.svg").size(rem(13.0)).flex_shrink_0().text_color(rgb(FG_MUTED)),
                     )
                     .child("Sync")
                     .when(!open, |el| el.tooltip(tooltip_text("Compare and sync the two panes")))
@@ -86,13 +81,9 @@ impl Workspace {
                 el.child(
                     deferred(
                         div().absolute().bottom_full().right_0().pb_1().child(
-                            self.popover_surface(
-                                "sync-popover",
-                                vec![self.sync_pane.clone().into_any_element()],
-                                cx,
-                            )
-                            .w(rem(360.0))
-                            .rounded_sm(),
+                            self.popover_surface("sync-popover", vec![self.sync_pane.clone().into_any_element()], cx)
+                                .w(rem(360.0))
+                                .rounded_sm(),
                         ),
                     )
                     .priority(3),
@@ -147,16 +138,8 @@ impl Workspace {
             )
             .when(open, |el| {
                 el.child(
-                    deferred(
-                        div()
-                            .absolute()
-                            .bottom_full()
-                            .left_0()
-                            .pb_1()
-                            .w(rem(220.0))
-                            .children(popover.clone()),
-                    )
-                    .priority(3),
+                    deferred(div().absolute().bottom_full().left_0().pb_1().w(rem(220.0)).children(popover.clone()))
+                        .priority(3),
                 )
             })
     }
@@ -164,15 +147,13 @@ impl Workspace {
     /// Full-window click-catcher that dismisses the open rcd popover; rendered at
     /// the workspace root, below the popover card.
     pub(crate) fn rc_popover_backdrop(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        deferred(
-            div().absolute().top_0().left_0().size_full().occlude().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.close_menus();
-                    cx.notify();
-                }),
-            ),
-        )
+        deferred(div().absolute().top_0().left_0().size_full().occlude().on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.close_menus();
+                cx.notify();
+            }),
+        ))
         .priority(2)
     }
 
@@ -223,9 +204,7 @@ impl Workspace {
         ];
         rates.into_iter().fold(menu, |menu, (rate, label)| {
             let icon = if current == rate { "icons/check.svg" } else { "icons/activity.svg" };
-            menu.item(label, label, icon, move |this, _, cx| {
-                this.set_bwlimit(rate.map(Into::into), cx)
-            })
+            menu.item(label, label, icon, move |this, _, cx| this.set_bwlimit(rate.map(Into::into), cx))
         })
     }
 
@@ -244,7 +223,13 @@ impl Workspace {
         extra: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let color = if on { FG } else if enabled { FG_MUTED } else { FG_SUBTLE };
+        let color = if on {
+            FG
+        } else if enabled {
+            FG_MUTED
+        } else {
+            FG_SUBTLE
+        };
         let tip: SharedString = tip.into();
         h_flex()
             .id(id)
@@ -289,5 +274,4 @@ impl Workspace {
             cx,
         )
     }
-
 }

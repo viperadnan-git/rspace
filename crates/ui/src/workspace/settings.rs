@@ -183,9 +183,7 @@ impl Workspace {
         action: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let modal = cx.new(|cx| {
-            ConfirmModal::new(title, message, confirm_label, true, cx).require_text(require, cx)
-        });
+        let modal = cx.new(|cx| ConfirmModal::new(title, message, confirm_label, true, cx).require_text(require, cx));
         self.show_confirm(modal, action, cx);
     }
 
@@ -219,8 +217,7 @@ impl Workspace {
         action: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let modal =
-            cx.new(|cx| PromptModal::new(value, placeholder, icon_dir, target, cx));
+        let modal = cx.new(|cx| PromptModal::new(value, placeholder, icon_dir, target, cx));
         let mut action = Some(action);
         self.prompt_sub = Some(cx.subscribe(&modal, move |this, _, event, cx| {
             match event {
@@ -240,10 +237,7 @@ impl Workspace {
 
     pub(crate) fn close_settings(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.open
-            || matches!(
-                self.menu,
-                Some(ActiveMenu::Items { .. })
-            )
+            || matches!(self.menu, Some(ActiveMenu::Items { .. }))
             || self.modal.is_some()
             || self.prompt.is_some()
             || self.dock_is(Panel::Tasks)
@@ -290,12 +284,8 @@ impl Workspace {
     }
 
     pub(crate) fn choose_download_dir(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
-        });
+        let rx =
+            cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
                 if let Some(dir) = paths.into_iter().next() {
@@ -309,5 +299,4 @@ impl Workspace {
         })
         .detach();
     }
-
 }

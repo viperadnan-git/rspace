@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use gpui::{relative, ClickEvent, FontWeight};
+use gpui::{ClickEvent, FontWeight, relative};
 
 use super::*;
 
@@ -25,8 +25,13 @@ struct Toast {
 /// A toast's content. `Pending` has no TTL until [`Toasts::resolve`] swaps in a
 /// result.
 pub(crate) enum ToastBody {
-    Message { message: SharedString, danger: bool },
-    Pending { label: SharedString },
+    Message {
+        message: SharedString,
+        danger: bool,
+    },
+    Pending {
+        label: SharedString,
+    },
     /// General info result laid out in three tiers: a `title` label (optionally
     /// icon-prefixed) → a `value` subject (e.g. the full `remote:path`) → a quiet
     /// `detail` line of metrics. Each info op composes its own.
@@ -75,8 +80,7 @@ impl Toasts {
     /// it fades after a TTL; otherwise it stays until the user dismisses it.
     /// Falls back to a fresh toast if the pending one was dismissed.
     pub(crate) fn resolve(&mut self, id: usize, body: ToastBody, auto_dismiss: bool, cx: &mut Context<Self>) {
-        let ttl = auto_dismiss
-            .then(|| if matches!(body, ToastBody::Info { .. }) { INFO_TTL } else { TOAST_TTL });
+        let ttl = auto_dismiss.then(|| if matches!(body, ToastBody::Info { .. }) { INFO_TTL } else { TOAST_TTL });
         match self.items.iter_mut().find(|t| t.id == id) {
             Some(t) => t.body = body,
             None => {
@@ -108,9 +112,9 @@ impl Toasts {
             let mut active_elapsed = Duration::ZERO;
             while active_elapsed < ttl {
                 cx.background_executor().timer(tick).await;
-                let Ok((present, active)) = this.update(cx, |this, _| {
-                    (this.items.iter().any(|t| t.id == id), this.window_active)
-                }) else {
+                let Ok((present, active)) =
+                    this.update(cx, |this, _| (this.items.iter().any(|t| t.id == id), this.window_active))
+                else {
                     return;
                 };
                 if !present {
@@ -151,7 +155,14 @@ impl Toasts {
         match &toast.body {
             ToastBody::Pending { label } => card
                 .child(spinner(("toast-spin", id), px(14.0), FG_MUTED))
-                .child(div().flex_1().min_w(px(0.0)).line_height(relative(1.)).text_color(rgb(FG_MUTED)).child(label.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .line_height(relative(1.))
+                        .text_color(rgb(FG_MUTED))
+                        .child(label.clone()),
+                )
                 .into_any_element(),
             ToastBody::Message { message, danger } => card
                 .child(
@@ -189,13 +200,9 @@ impl Toasts {
                                 ),
                         )
                         // Subject — the full path (wraps; the identifying line).
-                        .children(value.clone().map(|v| {
-                            div().line_height(relative(1.3)).text_color(rgb(FG)).child(v)
-                        }))
+                        .children(value.clone().map(|v| div().line_height(relative(1.3)).text_color(rgb(FG)).child(v)))
                         // Metrics — quiet supporting numbers.
-                        .children(detail.clone().map(|d| {
-                            div().text_xs().text_color(rgb(FG_MUTED)).child(d)
-                        })),
+                        .children(detail.clone().map(|d| div().text_xs().text_color(rgb(FG_MUTED)).child(d))),
                 )
                 .child(dismiss)
                 .into_any_element(),
@@ -208,9 +215,11 @@ impl Render for Toasts {
         // Deferred above the modal overlays (priority 3) so toasts surface on top
         // of Settings/confirm dialogs rather than behind them.
         deferred(
-            div().absolute().bottom_4().right_4().child(
-                v_flex().gap_2().items_end().children(self.items.iter().map(|t| self.card(t, cx))),
-            ),
+            div()
+                .absolute()
+                .bottom_4()
+                .right_4()
+                .child(v_flex().gap_2().items_end().children(self.items.iter().map(|t| self.card(t, cx)))),
         )
         .priority(4)
     }

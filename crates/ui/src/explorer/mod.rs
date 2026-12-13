@@ -138,12 +138,7 @@ impl Explorer {
         .detach();
         // Poll the open folder at the refresh cadence (window-active- and
         // active-tab-gated, self-cancelling).
-        query::poll(
-            window,
-            cx,
-            |e: &Self| Duration::from_secs(e.poll_secs()),
-            Self::poll_tick,
-        );
+        query::poll(window, cx, |e: &Self| Duration::from_secs(e.poll_secs()), Self::poll_tick);
         Self {
             workspace,
             service,
@@ -240,11 +235,8 @@ impl Explorer {
         if !self.is_active {
             return;
         }
-        let slow = self
-            .remote
-            .as_deref()
-            .and_then(|r| self.service.fs_info(r))
-            .is_some_and(|info| info.has("SlowModTime"));
+        let slow =
+            self.remote.as_deref().and_then(|r| self.service.fs_info(r)).is_some_and(|info| info.has("SlowModTime"));
         if !slow {
             self.load_entries(cx);
         }

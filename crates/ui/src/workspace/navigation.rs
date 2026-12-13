@@ -21,11 +21,8 @@ impl Workspace {
     /// more than one tab/group, so any showing it refetches and the rest drop their
     /// stale cache.
     pub(crate) fn invalidate_dirs(&mut self, dirs: &[(String, String)], cx: &mut Context<Self>) {
-        let explorers: Vec<Entity<Explorer>> = self
-            .groups
-            .iter()
-            .flat_map(|g| g.tabs.iter().map(|t| t.pane.read(cx).explorer.clone()))
-            .collect();
+        let explorers: Vec<Entity<Explorer>> =
+            self.groups.iter().flat_map(|g| g.tabs.iter().map(|t| t.pane.read(cx).explorer.clone())).collect();
         for explorer in explorers {
             explorer.update(cx, |e, cx| {
                 for (remote, dir) in dirs {
@@ -71,8 +68,7 @@ impl Workspace {
     /// growing the guard with another special case. The search field is listed
     /// explicitly because it lives on the action bar, outside the explorer subtree.
     pub(crate) fn any_pane_focused(&self, window: &Window, cx: &App) -> bool {
-        let mut handles =
-            vec![self.sidebar.focus_handle(cx), self.tasks.focus_handle(cx), self.focus.clone()];
+        let mut handles = vec![self.sidebar.focus_handle(cx), self.tasks.focus_handle(cx), self.focus.clone()];
         // Either group's visible pane can own the keyboard, plus its search and
         // path fields (which live on the action bar, outside the explorer subtree).
         for group in &self.groups {

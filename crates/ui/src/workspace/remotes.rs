@@ -37,9 +37,7 @@ impl Workspace {
         let shown = name.clone();
         self.ask_confirm(
             "Delete remote?",
-            format!(
-                "Remove \u{201c}{shown}\u{201d} from the rclone config. Files on the remote are not deleted."
-            ),
+            format!("Remove \u{201c}{shown}\u{201d} from the rclone config. Files on the remote are not deleted."),
             "Delete",
             true,
             move |this, cx| this.delete_remote(name, cx),
@@ -86,10 +84,7 @@ impl Workspace {
 
     /// Pinned remotes (in pinned order), then the rest in their existing sort.
     pub(crate) fn pinned_remotes(&self) -> Vec<RemoteInfo> {
-        self.pinned
-            .iter()
-            .filter_map(|n| self.remotes.iter().find(|r| &r.name == n).cloned())
-            .collect()
+        self.pinned.iter().filter_map(|n| self.remotes.iter().find(|r| &r.name == n).cloned()).collect()
     }
 
     pub(crate) fn unpinned_remotes(&self) -> Vec<RemoteInfo> {
@@ -168,5 +163,4 @@ impl Workspace {
         let ordered = self.ordered_remotes();
         self.sidebar.update(cx, |s, _| s.select_by_name(name, &ordered));
     }
-
 }

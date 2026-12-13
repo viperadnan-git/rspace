@@ -2,7 +2,7 @@
 //! (Install / Later / Skip); artifacts are signature-verified with the embedded
 //! public key. Manual checks fall back to the releases page.
 
-use cargo_packager_updater::{check_update, Config};
+use cargo_packager_updater::{Config, check_update};
 
 use crate::components::update_modal::{UpdateChoice, UpdateModal};
 
@@ -13,12 +13,10 @@ const RELEASES_URL: &str = "https://github.com/viperadnan-git/rspace/releases/la
 
 /// Multi-platform update manifest published on each release; the updater picks
 /// its own `{target}-{arch}` entry (e.g. `macos-aarch64`).
-const UPDATE_ENDPOINT: &str =
-    "https://github.com/viperadnan-git/rspace/releases/latest/download/latest.json";
+const UPDATE_ENDPOINT: &str = "https://github.com/viperadnan-git/rspace/releases/latest/download/latest.json";
 
 /// Public half of the updater signing key (`cargo packager signer generate`).
-const UPDATER_PUBKEY: &str =
-    "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhEQ0EzQjRCMUQ5ODAwRUIKUldUckFKZ2RTenZLamZvTXBZQkVNMkx4OXR2NjlsR1kzeGVrZmpRUlhvbEZHRnc0aXFCSWc3RmIK";
+const UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhEQ0EzQjRCMUQ5ODAwRUIKUldUckFKZ2RTenZLamZvTXBZQkVNMkx4OXR2NjlsR1kzeGVrZmpRUlhvbEZHRnc0aXFCSWc3RmIK";
 
 /// A newer release the updater found.
 struct Available {
@@ -30,11 +28,7 @@ fn updater_config() -> Option<Config> {
     if UPDATER_PUBKEY.is_empty() {
         return None;
     }
-    Some(Config {
-        endpoints: vec![UPDATE_ENDPOINT.parse().ok()?],
-        pubkey: UPDATER_PUBKEY.into(),
-        ..Default::default()
-    })
+    Some(Config { endpoints: vec![UPDATE_ENDPOINT.parse().ok()?], pubkey: UPDATER_PUBKEY.into(), ..Default::default() })
 }
 
 /// Blocking; run off the main thread.

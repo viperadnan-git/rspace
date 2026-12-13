@@ -3,16 +3,14 @@ use std::sync::{Arc, RwLock};
 
 use thiserror::Error;
 use tokio::runtime::Handle;
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{Mutex, oneshot};
 
 use std::path::PathBuf;
 
-use crate::client::{
-    ConfigPaths, ConfigStep, Entry, FsInfo, JobStatus, Provider, RcClient, RemoteInfo, Stats,
-};
-use crate::daemon::{Daemon, SharedDaemon, SHUTDOWN_TIMEOUT};
-use crate::mount::{MountConfig, Mounts, SharedMounts};
 use crate::RcError;
+use crate::client::{ConfigPaths, ConfigStep, Entry, FsInfo, JobStatus, Provider, RcClient, RemoteInfo, Stats};
+use crate::daemon::{Daemon, SHUTDOWN_TIMEOUT, SharedDaemon};
+use crate::mount::{MountConfig, Mounts, SharedMounts};
 
 /// Aborts a spawned task when dropped — used so an unfinished interactive
 /// config request is cancelled if the caller drops the future.
@@ -82,7 +80,7 @@ impl TransferMode {
     }
 }
 
-use crate::ops::{basename, fs_split, join, only_file, split_parent, ArgValue, Operation};
+use crate::ops::{ArgValue, Operation, basename, fs_split, join, only_file, split_parent};
 
 /// Bridge between the UI executor and the rclone daemon: RC calls run on the
 /// tokio runtime, results return over a oneshot the UI awaits. Cloneable.
@@ -119,11 +117,7 @@ impl Service {
 
     pub fn install_signal_cleanup(&self) {
         #[cfg(any(unix, windows))]
-        crate::daemon::install_signal_cleanup(
-            &self.handle,
-            self.daemon.clone(),
-            self.mounts.clone(),
-        );
+        crate::daemon::install_signal_cleanup(&self.handle, self.daemon.clone(), self.mounts.clone());
     }
 
     fn client(&self) -> RcClient {
@@ -193,22 +187,13 @@ impl Service {
         let mounts = self.mounts.clone();
         let (tx, rx) = oneshot::channel();
         self.handle.spawn(async move {
-            let r = mounts
-                .lock()
-                .await
-                .unmount(&remote)
-                .await
-                .map_err(|e| ServiceError::Mount(e.to_string()));
+            let r = mounts.lock().await.unmount(&remote).await.map_err(|e| ServiceError::Mount(e.to_string()));
             let _ = tx.send(r);
         });
         rx.await.map_err(|_| ServiceError::Cancelled)?
     }
 
-
-    async fn run<T, Fut>(
-        &self,
-        call: impl FnOnce(RcClient) -> Fut + Send + 'static,
-    ) -> Result<T, ServiceError>
+    async fn run<T, Fut>(&self, call: impl FnOnce(RcClient) -> Fut + Send + 'static) -> Result<T, ServiceError>
     where
         T: Send + 'static,
         Fut: std::future::Future<Output = Result<T, RcError>> + Send,
@@ -298,10 +283,7 @@ impl Service {
         self.run(|c| async move { c.config_providers().await }).await
     }
 
-    pub async fn config_get(
-        &self,
-        name: String,
-    ) -> Result<serde_json::Map<String, serde_json::Value>, ServiceError> {
+    pub async fn config_get(&self, name: String) -> Result<serde_json::Map<String, serde_json::Value>, ServiceError> {
         self.run(move |c| async move { c.config_get(&name).await }).await
     }
 
@@ -337,7 +319,10 @@ impl Service {
         let name = basename(&path);
         let dest = dest.to_string_lossy().into_owned();
         let (method, params) = if is_dir {
-            ("sync/copy", serde_json::json!({ "srcFs": format!("{remote}:{path}"), "dstFs": join(&dest, &name), "createEmptySrcDirs": true }))
+            (
+                "sync/copy",
+                serde_json::json!({ "srcFs": format!("{remote}:{path}"), "dstFs": join(&dest, &name), "createEmptySrcDirs": true }),
+            )
         } else {
             // Single file: listing-based copy restricted to exactly this file, so it
             // works on backends whose NewObject can't resolve a path (e.g. torbox).
@@ -352,12 +337,7 @@ impl Service {
 
     /// Build and submit a registry [`Operation`] from resolved `args` — the
     /// single dispatch + validation point shared by the context menu and palette.
-    pub async fn run_operation(
-        &self,
-        op: Operation,
-        args: Vec<ArgValue>,
-        group: String,
-    ) -> Result<u64, ServiceError> {
+    pub async fn run_operation(&self, op: Operation, args: Vec<ArgValue>, group: String) -> Result<u64, ServiceError> {
         let (method, params) = op.build(&args).ok_or(ServiceError::InvalidArgs(op.label()))?;
         self.submit(method, params, group).await
     }
@@ -408,10 +388,7 @@ impl Service {
         // `local` is a native OS path, so split with `Path`; `split_parent`
         // only knows the '/'-separated remote form.
         let local_path = std::path::Path::new(&local);
-        let name = local_path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| local.clone());
+        let name = local_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| local.clone());
         let parent = local_path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let (method, params) = if is_dir {
             (
@@ -436,12 +413,7 @@ impl Service {
         self.submit(method, params, group).await
     }
 
-    pub async fn read_file(
-        &self,
-        remote: String,
-        path: String,
-        max_bytes: u64,
-    ) -> Result<Vec<u8>, ServiceError> {
+    pub async fn read_file(&self, remote: String, path: String, max_bytes: u64) -> Result<Vec<u8>, ServiceError> {
         self.run(move |c| async move { c.fetch_object(&remote, &path, max_bytes).await }).await
     }
 
@@ -521,8 +493,12 @@ impl Service {
     ) -> Result<u64, ServiceError> {
         use crate::sync::SyncMode;
         let (method, params) = match mode {
-            SyncMode::Copy => ("sync/copy", serde_json::json!({ "srcFs": src_fs, "dstFs": dst_fs, "createEmptySrcDirs": true })),
-            SyncMode::Mirror => ("sync/sync", serde_json::json!({ "srcFs": src_fs, "dstFs": dst_fs, "createEmptySrcDirs": true })),
+            SyncMode::Copy => {
+                ("sync/copy", serde_json::json!({ "srcFs": src_fs, "dstFs": dst_fs, "createEmptySrcDirs": true }))
+            }
+            SyncMode::Mirror => {
+                ("sync/sync", serde_json::json!({ "srcFs": src_fs, "dstFs": dst_fs, "createEmptySrcDirs": true }))
+            }
             SyncMode::Bisync => {
                 ("sync/bisync", serde_json::json!({ "path1": src_fs, "path2": dst_fs, "resync": resync }))
             }
@@ -542,13 +518,7 @@ impl Service {
 
     /// Permanently delete `remote:path` as an async job. `is_dir` (from rclone's
     /// own listing) picks `purge` for a directory vs `deletefile` for a file.
-    pub async fn delete(
-        &self,
-        remote: String,
-        path: String,
-        is_dir: bool,
-        group: String,
-    ) -> Result<u64, ServiceError> {
+    pub async fn delete(&self, remote: String, path: String, is_dir: bool, group: String) -> Result<u64, ServiceError> {
         let args = vec![ArgValue::Path { remote, path, is_dir }];
         self.run_operation(Operation::Delete, args, group).await
     }
@@ -609,9 +579,7 @@ impl Service {
         tracing::debug!(remote, path, query, "search start");
         let start = std::time::Instant::now();
         let ((fs, rel), owned_query) = (fs_split(remote, path), query.to_string());
-        let mut result = self
-            .run(move |c| async move { c.list_filtered(&fs, &rel, &owned_query).await })
-            .await;
+        let mut result = self.run(move |c| async move { c.list_filtered(&fs, &rel, &owned_query).await }).await;
         if let Ok(entries) = &mut result {
             reroot(path, entries);
             let matcher = crate::client::Matcher::new(query);

@@ -1,9 +1,9 @@
 mod logging;
 
 use anyhow::Result;
-use rspace_core::{mount_root, Db, Paths, SettingsStore};
-use rspace_rclone_rc::{detect, from_path, reap_mount_orphans, Daemon, Rclone, Service, INSTALL_URL};
-use rspace_ui::{run, RcloneStatus, Startup};
+use rspace_core::{Db, Paths, SettingsStore, mount_root};
+use rspace_rclone_rc::{Daemon, INSTALL_URL, Rclone, Service, detect, from_path, reap_mount_orphans};
+use rspace_ui::{RcloneStatus, Startup, run};
 
 fn resolve_rclone(store: &SettingsStore) -> Option<Rclone> {
     if let Some(path) = store.get().rclone_path.as_deref() {
@@ -51,10 +51,7 @@ fn main() -> Result<()> {
     if !found.is_supported() {
         tracing::warn!(version = %found.version, "rclone is older than the supported minimum");
         run(Startup {
-            rclone: RcloneStatus::Outdated {
-                path: found.path.display().to_string(),
-                version: found.version,
-            },
+            rclone: RcloneStatus::Outdated { path: found.path.display().to_string(), version: found.version },
             service: None,
             paths: paths.clone(),
             store,
@@ -78,10 +75,7 @@ fn main() -> Result<()> {
             let service = Service::from_daemon(runtime.handle().clone(), daemon);
             service.install_signal_cleanup();
             run(Startup {
-                rclone: RcloneStatus::Found {
-                    path: found.path.display().to_string(),
-                    version: found.version,
-                },
+                rclone: RcloneStatus::Found { path: found.path.display().to_string(), version: found.version },
                 service: Some(service.clone()),
                 paths: paths.clone(),
                 store,

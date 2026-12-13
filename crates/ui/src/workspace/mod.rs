@@ -2,9 +2,9 @@
 
 use super::*;
 
+mod dock;
 mod layout;
 pub(crate) mod modal;
-mod dock;
 mod navigation;
 pub(crate) mod pane;
 mod remotes;

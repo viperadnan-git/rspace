@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 /// Machine-managed layout state (not user-edited). Persisted as one JSON row.
@@ -209,9 +209,7 @@ impl Db {
     /// builds a rank map from this to float used commands up.
     pub fn command_rank(&self) -> Vec<String> {
         let conn = self.cache.lock().unwrap();
-        let Ok(mut stmt) =
-            conn.prepare("SELECT command FROM command_usage ORDER BY count DESC, last_used DESC")
-        else {
+        let Ok(mut stmt) = conn.prepare("SELECT command FROM command_usage ORDER BY count DESC, last_used DESC") else {
             return Vec::new();
         };
         let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {

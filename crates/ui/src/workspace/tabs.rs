@@ -19,9 +19,7 @@ impl Workspace {
 
     /// `(group, tab)` indices of the tab with `id`.
     fn locate_tab(&self, id: usize) -> Option<(usize, usize)> {
-        self.groups.iter().enumerate().find_map(|(g, group)| {
-            group.tabs.iter().position(|t| t.id == id).map(|t| (g, t))
-        })
+        self.groups.iter().enumerate().find_map(|(g, group)| group.tabs.iter().position(|t| t.id == id).map(|t| (g, t)))
     }
 
     /// Open a new tab on the welcome screen in the focused group and focus it.
@@ -226,11 +224,7 @@ impl Workspace {
     /// Re-point group `g`'s active tab at `id`, clamping if it's gone.
     fn set_active_in_group(&mut self, g: usize, id: usize) {
         let group = &mut self.groups[g];
-        let ix = group
-            .tabs
-            .iter()
-            .position(|t| t.id == id)
-            .unwrap_or_else(|| group.active());
+        let ix = group.tabs.iter().position(|t| t.id == id).unwrap_or_else(|| group.active());
         group.set_active(ix);
     }
 
@@ -260,8 +254,7 @@ impl Workspace {
     /// Close every tab in `id`'s group but `id` and the pinned ones.
     pub(crate) fn close_other_tabs(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((g, _)) = self.locate_tab(id) else { return };
-        let keep: Vec<usize> =
-            self.groups[g].tabs.iter().filter(|t| t.id == id || t.pinned).map(|t| t.id).collect();
+        let keep: Vec<usize> = self.groups[g].tabs.iter().filter(|t| t.id == id || t.pinned).map(|t| t.id).collect();
         self.retain_tabs_in_group(g, &keep, id, window, cx);
     }
 
@@ -335,8 +328,7 @@ impl Workspace {
         if from_id == to_id {
             return;
         }
-        let (Some((gf, from)), Some((gt, to))) = (self.locate_tab(from_id), self.locate_tab(to_id))
-        else {
+        let (Some((gf, from)), Some((gt, to))) = (self.locate_tab(from_id), self.locate_tab(to_id)) else {
             return;
         };
         if gf != gt {
@@ -360,8 +352,7 @@ impl Workspace {
         if dragged == target {
             return;
         }
-        let (Some((dg, _)), Some((tg, ti))) = (self.locate_tab(dragged), self.locate_tab(target))
-        else {
+        let (Some((dg, _)), Some((tg, ti))) = (self.locate_tab(dragged), self.locate_tab(target)) else {
             return;
         };
         if dg == tg {

@@ -4,10 +4,9 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, px, rems, rgb, rgba, svg, Animation, AnimationExt as _, AnyView, App,
-    ClickEvent, Context, Div, ElementId, Entity, FocusHandle, FontWeight, HighlightStyle,
-    MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Rems, Render, SharedString,
-    Stateful, StyledText, Window,
+    Animation, AnimationExt as _, AnyView, App, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
+    HighlightStyle, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Rems, Render, SharedString, Stateful,
+    StyledText, Window, div, prelude::*, px, rems, rgb, rgba, svg,
 };
 
 use crate::text_input::TextInput;
@@ -122,11 +121,7 @@ pub fn section_header(label: impl Into<SharedString>) -> Div {
 
 pub fn picker_item(id: usize, selected: bool) -> Stateful<Div> {
     let base = h_flex().id(id).w_full().justify_between().gap_2().px(px(6.0)).py_1().rounded_md().cursor_pointer();
-    if selected {
-        base.bg(rgba(SELECT))
-    } else {
-        base.hover(|s| s.bg(rgba(OVERLAY)))
-    }
+    if selected { base.bg(rgba(SELECT)) } else { base.hover(|s| s.bg(rgba(OVERLAY))) }
 }
 
 /// A single-line label with fuzzy-matched chars (by char index, ascending)
@@ -136,11 +131,8 @@ pub fn highlighted_label(text: &str, positions: &[usize], base: u32, hl: u32) ->
     let mut styled = StyledText::new(text.to_string());
     if !positions.is_empty() {
         let byte_of: Vec<usize> = text.char_indices().map(|(b, _)| b).chain([text.len()]).collect();
-        let style = HighlightStyle {
-            color: Some(rgb(hl).into()),
-            font_weight: Some(FontWeight::MEDIUM),
-            ..Default::default()
-        };
+        let style =
+            HighlightStyle { color: Some(rgb(hl).into()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
         let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
         for &ci in positions {
             if ci + 1 >= byte_of.len() {
@@ -169,7 +161,11 @@ pub fn key_binding(keys: impl Into<SharedString>) -> impl IntoElement {
 }
 
 /// An icon-only button; `label` is its accessible name (icons have no text).
-pub fn icon_button(id: impl Into<gpui::ElementId>, icon: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
+pub fn icon_button(
+    id: impl Into<gpui::ElementId>,
+    icon: &'static str,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
     tinted_icon_button(id, icon, FG_MUTED, label)
 }
 
@@ -206,10 +202,7 @@ pub fn copy_button(id: impl Into<gpui::ElementId>, copied: bool) -> Stateful<Div
 /// Base for a modal's content: occludes and swallows the press so a click inside
 /// never reaches the dismiss backdrop. The one place this guard lives.
 pub fn modal_surface(id: &'static str) -> Stateful<Div> {
-    v_flex()
-        .id(id)
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
+    v_flex().id(id).occlude().on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
 }
 
 /// A dialog card: [`modal_surface`] + chrome, and a click blurs the focused field
@@ -223,10 +216,7 @@ pub fn modal_card<V: 'static>(id: &'static str, focus: &FocusHandle, cx: &mut Co
         .border_1()
         .border_color(rgb(BORDER_MUTED))
         .shadow_lg()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |_, _: &MouseDownEvent, window, cx| focus.focus(window, cx)),
-        )
+        .on_mouse_down(MouseButton::Left, cx.listener(move |_, _: &MouseDownEvent, window, cx| focus.focus(window, cx)))
 }
 
 /// Focus `handle` once, tracked by `done`: a container takes initial keyboard
@@ -239,12 +229,7 @@ pub fn focus_once(done: &mut bool, handle: &FocusHandle, window: &mut Window, cx
 }
 
 pub fn pick_file_into<V: 'static>(input: Entity<TextInput>, cx: &mut Context<V>) {
-    let rx = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: None,
-    });
+    let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
     cx.spawn(async move |this, cx| {
         if let Ok(Ok(Some(paths))) = rx.await {
             if let Some(p) = paths.into_iter().next() {
@@ -270,13 +255,7 @@ pub fn brand_mark() -> impl IntoElement {
         .items_center()
         .gap_2()
         .child(svg().path("logo.svg").size(rem(56.0)).text_color(rgb(FG)))
-        .child(
-            div()
-                .text_size(rem(20.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(FG))
-                .child("rspace"),
-        )
+        .child(div().text_size(rem(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(FG)).child("rspace"))
         .child(
             div()
                 .max_w(rem(280.0))
@@ -308,15 +287,8 @@ pub fn text_link<V: 'static>(
 }
 
 pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
-    let base = h_flex()
-        .id(id)
-        .px_2()
-        .py(px(3.0))
-        .rounded_md()
-        .cursor_pointer()
-        .text_xs()
-        .border_1()
-        .child(label.into());
+    let base =
+        h_flex().id(id).px_2().py(px(3.0)).rounded_md().cursor_pointer().text_xs().border_1().child(label.into());
     if selected {
         base.bg(rgba(ACCENT_SOFT)).border_color(rgb(ACCENT)).text_color(rgb(FG))
     } else {
@@ -335,11 +307,7 @@ pub fn nav_button(id: &'static str, glyph: &'static str, enabled: bool) -> State
         .rounded_md()
         .text_color(if enabled { rgb(FG) } else { rgb(FG_SUBTLE) })
         .child(glyph);
-    if enabled {
-        b.cursor_pointer().hover(|s| s.bg(rgba(OVERLAY)))
-    } else {
-        b
-    }
+    if enabled { b.cursor_pointer().hover(|s| s.bg(rgba(OVERLAY))) } else { b }
 }
 
 pub fn setting_block(title: &str, desc: &str, control: impl IntoElement) -> impl IntoElement {
@@ -408,8 +376,6 @@ pub fn form_field(label: &str, help: &str, required: bool, control: impl IntoEle
                 .child(div().text_sm().text_color(rgb(FG)).child(label.to_string()))
                 .when(required, |el| el.child(div().text_color(rgb(DANGER)).child("*"))),
         )
-        .when(!help.is_empty(), |el| {
-            el.child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(help.to_string()))
-        })
+        .when(!help.is_empty(), |el| el.child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(help.to_string())))
         .child(control)
 }

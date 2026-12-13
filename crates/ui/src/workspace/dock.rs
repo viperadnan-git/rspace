@@ -83,11 +83,9 @@ impl Workspace {
     /// a panel is a single arm here, plus its `Panel` variant and backing entity.
     fn dock_view(&self, panel: Panel, cx: &mut Context<Self>) -> DockView {
         match panel {
-            Panel::Preview => DockView {
-                title: "PREVIEW",
-                header_actions: Vec::new(),
-                body: self.preview().into_any_element(),
-            },
+            Panel::Preview => {
+                DockView { title: "PREVIEW", header_actions: Vec::new(), body: self.preview().into_any_element() }
+            }
             Panel::Tasks => DockView {
                 title: "TASKS",
                 header_actions: self.tasks_header_actions(cx),
@@ -102,10 +100,12 @@ impl Workspace {
         if !self.jobs.read(cx).has_finished() {
             return Vec::new();
         }
-        vec![icon_button("clear-finished", "icons/trash.svg", "Clear finished")
-            .tooltip(tooltip_text("Clear finished"))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.request_clear_finished(cx)))
-            .into_any_element()]
+        vec![
+            icon_button("clear-finished", "icons/trash.svg", "Clear finished")
+                .tooltip(tooltip_text("Clear finished"))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.request_clear_finished(cx)))
+                .into_any_element(),
+        ]
     }
 
     fn render_dock_header(

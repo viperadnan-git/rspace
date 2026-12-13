@@ -4,9 +4,8 @@
 //! `Picker` so the command palette, remote picker, etc. share one primitive.
 
 use gpui::{
-    actions, uniform_list, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    KeyBinding, ListSizingBehavior, ScrollStrategy, Subscription,
-    UniformListScrollHandle, Window,
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, ListSizingBehavior,
+    ScrollStrategy, Subscription, UniformListScrollHandle, Window, actions, uniform_list,
 };
 
 use super::*;
@@ -207,9 +206,7 @@ impl<D: PickerDelegate> Render for Picker<D> {
                     .items_center()
                     .children(self.delegate.render_prefix(cx))
                     .child(div().flex_grow(1.0).child(self.query.clone()))
-                    .when(self.delegate.is_loading(), |el| {
-                        el.child(spinner("picker-loading", px(14.0), FG_MUTED))
-                    }),
+                    .when(self.delegate.is_loading(), |el| el.child(spinner("picker-loading", px(14.0), FG_MUTED))),
             )
             .child(divider())
             .when(count > 0, |el| {

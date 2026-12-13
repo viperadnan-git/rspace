@@ -20,13 +20,7 @@ pub(crate) struct ActiveModal {
 
 impl ActiveModal {
     pub(crate) fn new(view: impl Into<AnyView>) -> Self {
-        Self {
-            view: view.into(),
-            align_top: false,
-            deferred: false,
-            on_dismiss: None,
-            _subscriptions: Vec::new(),
-        }
+        Self { view: view.into(), align_top: false, deferred: false, on_dismiss: None, _subscriptions: Vec::new() }
     }
 
     pub(crate) fn align_top(mut self) -> Self {
@@ -39,10 +33,7 @@ impl ActiveModal {
         self
     }
 
-    pub(crate) fn on_dismiss(
-        mut self,
-        f: impl Fn(&mut Workspace, &mut Context<Workspace>) + 'static,
-    ) -> Self {
+    pub(crate) fn on_dismiss(mut self, f: impl Fn(&mut Workspace, &mut Context<Workspace>) + 'static) -> Self {
         self.on_dismiss = Some(Box::new(f));
         self
     }

@@ -101,19 +101,26 @@ impl Render for UnlockModal {
                 "Remember password",
                 "Store it in the system keychain.",
                 false,
-                switch("unlock-remember", self.remember, Some(&self.remember_focus), |this, cx| {
-                    this.remember = !this.remember;
-                    cx.notify();
-                }, cx),
+                switch(
+                    "unlock-remember",
+                    self.remember,
+                    Some(&self.remember_focus),
+                    |this, cx| {
+                        this.remember = !this.remember;
+                        cx.notify();
+                    },
+                    cx,
+                ),
             ))
             .child(
                 h_flex()
                     .w_full()
                     .justify_end()
                     .gap_2()
-                    .child(Button::new("unlock-cancel", "Cancel", ButtonStyle::Ghost).on_click(
-                        cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(UnlockEvent::Dismiss)),
-                    ))
+                    .child(
+                        Button::new("unlock-cancel", "Cancel", ButtonStyle::Ghost)
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(UnlockEvent::Dismiss))),
+                    )
                     .child(
                         Button::new("unlock-submit", "Unlock", ButtonStyle::Primary)
                             .disabled(self.busy)

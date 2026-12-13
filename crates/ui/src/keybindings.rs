@@ -5,7 +5,7 @@
 use gpui::{EventEmitter, FocusHandle, Focusable, KeyBinding, OperatingSystem};
 
 use super::*;
-use crate::keymap::{commands, Category, Command};
+use crate::keymap::{Category, Command, commands};
 
 actions!(keybindings, [DismissKeybindings]);
 
@@ -35,10 +35,7 @@ impl KeybindingsView {
 /// Render the keystrokes of one command as chips, e.g. `⌘C` or `↓ J`. Empty for
 /// palette-only commands (filtered out before this is called).
 fn keys_for(command: &Command, os: OperatingSystem) -> impl IntoElement {
-    h_flex()
-        .flex_shrink_0()
-        .gap_1()
-        .children(command.bindings.iter().map(|b| key_binding(binding_label(b, os))))
+    h_flex().flex_shrink_0().gap_1().children(command.bindings.iter().map(|b| key_binding(binding_label(b, os))))
 }
 
 /// A binding's keystrokes in the host's notation, e.g. `⌘C` or `ctrl-c`.
@@ -47,26 +44,21 @@ pub(crate) fn binding_label(binding: &KeyBinding, os: OperatingSystem) -> String
 }
 
 fn group(category: Category, commands: &[Command], os: OperatingSystem) -> Option<impl IntoElement> {
-    let rows: Vec<_> = commands
-        .iter()
-        .filter(|c| c.category == category && !c.bindings.is_empty())
-        .collect();
+    let rows: Vec<_> = commands.iter().filter(|c| c.category == category && !c.bindings.is_empty()).collect();
     if rows.is_empty() {
         return None;
     }
-    Some(
-        v_flex().w_full().child(section_header(category.title())).children(rows.into_iter().map(|c| {
-            h_flex()
-                .w_full()
-                .py_1()
-                .px_3()
-                .gap_3()
-                .justify_between()
-                .items_center()
-                .child(div().flex_1().min_w(px(0.0)).truncate().text_color(rgb(FG)).child(c.label))
-                .child(keys_for(c, os))
-        })),
-    )
+    Some(v_flex().w_full().child(section_header(category.title())).children(rows.into_iter().map(|c| {
+        h_flex()
+            .w_full()
+            .py_1()
+            .px_3()
+            .gap_3()
+            .justify_between()
+            .items_center()
+            .child(div().flex_1().min_w(px(0.0)).truncate().text_color(rgb(FG)).child(c.label))
+            .child(keys_for(c, os))
+    })))
 }
 
 impl Render for KeybindingsView {
@@ -93,17 +85,12 @@ impl Render for KeybindingsView {
                     ),
             )
             .child(
-                div()
-                    .id("keybindings-scroll")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_scroll()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap_3()
-                            .children(Category::ORDER.into_iter().filter_map(|cat| group(cat, &commands, os))),
-                    ),
+                div().id("keybindings-scroll").flex_1().min_h(px(0.0)).overflow_scroll().child(
+                    v_flex()
+                        .w_full()
+                        .gap_3()
+                        .children(Category::ORDER.into_iter().filter_map(|cat| group(cat, &commands, os))),
+                ),
             )
     }
 }

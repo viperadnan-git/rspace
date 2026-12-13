@@ -25,13 +25,89 @@ const CACHE_CAP: usize = 24;
 const QUICK_LOOK_MAX: u64 = 512 * 1024 * 1024;
 
 const TEXT_EXTS: &[&str] = &[
-    "txt", "text", "md", "markdown", "rst", "log", "csv", "tsv", "json", "json5", "jsonc", "yaml",
-    "yml", "toml", "ini", "conf", "cfg", "env", "properties", "xml", "svg", "html", "htm", "css",
-    "scss", "less", "rs", "py", "pyi", "js", "jsx", "mjs", "cjs", "ts", "tsx", "go", "c", "h",
-    "cc", "cpp", "cxx", "hpp", "hh", "java", "kt", "kts", "swift", "rb", "php", "pl", "lua", "sh",
-    "bash", "zsh", "fish", "ps1", "bat", "sql", "graphql", "proto", "dockerfile", "makefile",
-    "cmake", "gradle", "vim", "el", "clj", "ex", "exs", "erl", "hs", "ml", "scala", "dart", "r",
-    "jl", "nim", "zig", "tf", "diff", "patch", "gitignore", "editorconfig",
+    "txt",
+    "text",
+    "md",
+    "markdown",
+    "rst",
+    "log",
+    "csv",
+    "tsv",
+    "json",
+    "json5",
+    "jsonc",
+    "yaml",
+    "yml",
+    "toml",
+    "ini",
+    "conf",
+    "cfg",
+    "env",
+    "properties",
+    "xml",
+    "svg",
+    "html",
+    "htm",
+    "css",
+    "scss",
+    "less",
+    "rs",
+    "py",
+    "pyi",
+    "js",
+    "jsx",
+    "mjs",
+    "cjs",
+    "ts",
+    "tsx",
+    "go",
+    "c",
+    "h",
+    "cc",
+    "cpp",
+    "cxx",
+    "hpp",
+    "hh",
+    "java",
+    "kt",
+    "kts",
+    "swift",
+    "rb",
+    "php",
+    "pl",
+    "lua",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "ps1",
+    "bat",
+    "sql",
+    "graphql",
+    "proto",
+    "dockerfile",
+    "makefile",
+    "cmake",
+    "gradle",
+    "vim",
+    "el",
+    "clj",
+    "ex",
+    "exs",
+    "erl",
+    "hs",
+    "ml",
+    "scala",
+    "dart",
+    "r",
+    "jl",
+    "nim",
+    "zig",
+    "tf",
+    "diff",
+    "patch",
+    "gitignore",
+    "editorconfig",
 ];
 
 /// What a file can be rendered as, decided by extension (the extension point).
@@ -180,7 +256,9 @@ impl PreviewPane {
             let args = vec![ArgValue::Path { remote, path, is_dir: true }];
             let (method, params) = InfoOp::Size.build(&args)?;
             match InfoOp::Size.parse(&service.query(method, params).await.ok()?)? {
-                InfoResult::Size { count, bytes } => Some((format!("{count} items \u{b7} {}", human_size(bytes)), None)),
+                InfoResult::Size { count, bytes } => {
+                    Some((format!("{count} items \u{b7} {}", human_size(bytes)), None))
+                }
                 _ => None,
             }
         });
@@ -293,9 +371,7 @@ impl PreviewPane {
         };
         self.workspace
             .upgrade()
-            .and_then(|ws| {
-                ws.read(cx).remotes.iter().find(|r| r.name == remote).map(|r| r.kind.clone())
-            })
+            .and_then(|ws| ws.read(cx).remotes.iter().find(|r| r.name == remote).map(|r| r.kind.clone()))
             .unwrap_or_default()
     }
 
@@ -307,9 +383,12 @@ impl PreviewPane {
             (true, false) => "icons/folder.svg",
             (false, _) => "icons/file.svg",
         };
-        v_flex().flex_1().justify_center().items_center().p_3().child(
-            svg().path(icon).size(rem(64.0)).text_color(rgb(FG_SUBTLE)),
-        )
+        v_flex()
+            .flex_1()
+            .justify_center()
+            .items_center()
+            .p_3()
+            .child(svg().path(icon).size(rem(64.0)).text_color(rgb(FG_SUBTLE)))
     }
 
     /// Metadata footer: name, size · type, modified, and (for dirs) an on-demand
@@ -337,9 +416,7 @@ impl PreviewPane {
             .border_color(rgb(BORDER_MUTED))
             .child(div().text_color(rgb(FG)).child(entry.name.clone()))
             .child(div().text_xs().text_color(rgb(FG_MUTED)).child(kind))
-            .when(!meta.is_empty(), |el| {
-                el.child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(meta))
-            })
+            .when(!meta.is_empty(), |el| el.child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(meta)))
             .children(self.detail_row(entry, cx))
     }
 
@@ -354,9 +431,9 @@ impl PreviewPane {
                 .text_xs()
                 .text_color(rgb(FG_SUBTLE))
                 .when_some(copy.clone(), |el, copy| {
-                    el.cursor_pointer().tooltip(tooltip_text("Copy checksum")).on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                    })
+                    el.cursor_pointer()
+                        .tooltip(tooltip_text("Copy checksum"))
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))
                 })
                 .child(text.clone())
                 .into_any_element(),
@@ -371,9 +448,13 @@ impl PreviewPane {
             }
             Detail::Idle => {
                 let hash = self.service.fs_info(&preview.remote)?.hashes.first()?.clone();
-                text_link("calc-hash", "Show checksum", None, move |this, _, cx| {
-                    this.calculate_checksum(hash.clone(), cx)
-                }, cx)
+                text_link(
+                    "calc-hash",
+                    "Show checksum",
+                    None,
+                    move |this, _, cx| this.calculate_checksum(hash.clone(), cx),
+                    cx,
+                )
                 .into_any_element()
             }
         })
@@ -414,9 +495,7 @@ impl Render for PreviewPane {
                 .child(text.clone())
                 .into_any_element(),
             Some((entry, PreviewState::Info)) => self.glyph(entry, cx).into_any_element(),
-            Some((_, PreviewState::TooLarge)) => {
-                centered("File too large to preview", FG_SUBTLE).into_any_element()
-            }
+            Some((_, PreviewState::TooLarge)) => centered("File too large to preview", FG_SUBTLE).into_any_element(),
             Some((_, PreviewState::Error(message))) => v_flex()
                 .flex_1()
                 .justify_center()
@@ -459,7 +538,11 @@ impl Workspace {
             return;
         }
         if entry.size as u64 > QUICK_LOOK_MAX {
-            self.toast(format!("{} is too large to fetch for Quick Look; mount the remote instead", entry.name), false, cx);
+            self.toast(
+                format!("{} is too large to fetch for Quick Look; mount the remote instead", entry.name),
+                false,
+                cx,
+            );
             return;
         }
         // ponytail: fetched copies are left for the OS to clear from $TMPDIR.

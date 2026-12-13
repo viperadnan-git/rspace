@@ -18,14 +18,12 @@ impl Workspace {
                     .border_b_1()
                     .border_color(rgb(BORDER_MUTED))
                     .child(div().text_lg().text_color(rgb(FG)).child("Settings"))
-                    .child(
-                        icon_button("settings-close", "icons/x.svg", "Close settings").on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
-                                this.settings.open = false;
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                    .child(icon_button("settings-close", "icons/x.svg", "Close settings").on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
+                            this.settings.open = false;
+                            cx.notify();
+                        },
+                    ))),
             )
             .child(
                 v_flex()
@@ -70,9 +68,11 @@ impl Workspace {
                     Some(current),
                     cx,
                 )))
-                .child(Button::new("choose-dir", "Choose…", ButtonStyle::Secondary).size(ControlSize::Small).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.choose_download_dir(cx)),
-                )),
+                .child(
+                    Button::new("choose-dir", "Choose…", ButtonStyle::Secondary)
+                        .size(ControlSize::Small)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_download_dir(cx))),
+                ),
         )
     }
 
@@ -99,7 +99,6 @@ impl Workspace {
                 .child(div().text_xs().text_color(rgb(FG_SUBTLE)).child("px")),
         )
     }
-
 
     /// rclone's own paths (from `config/paths`, so correct per-OS) plus its cache
     /// size and a clear action. Paths are clickable and open with the OS default.
@@ -130,9 +129,13 @@ impl Workspace {
                             cache,
                             cx,
                         )))
-                        .child(Button::new("clear-rclone-cache", "Clear", ButtonStyle::Secondary).size(ControlSize::Small).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.request_clear_rclone_cache(cx)),
-                        )),
+                        .child(
+                            Button::new("clear-rclone-cache", "Clear", ButtonStyle::Secondary)
+                                .size(ControlSize::Small)
+                                .on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| this.request_clear_rclone_cache(cx)),
+                                ),
+                        ),
                 ),
         )
     }
@@ -149,9 +152,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (link_id, change_id, reset_id, browse_id, cancel_id, save_id) = match field {
-            RcloneField::Binary => {
-                ("rclone-bin", "change-bin", "reset-bin", "browse-bin", "cancel-bin", "save-bin")
-            }
+            RcloneField::Binary => ("rclone-bin", "change-bin", "reset-bin", "browse-bin", "cancel-bin", "save-bin"),
             RcloneField::Config => {
                 ("rclone-config", "change-config", "reset-config", "browse-config", "cancel-config", "save-config")
             }
@@ -163,9 +164,21 @@ impl Workspace {
                 .gap_1()
                 .items_center()
                 .child(div().flex_1().min_w(px(0.0)).child(input))
-                .child(Button::new(browse_id, "Browse", ButtonStyle::Secondary).size(ControlSize::Small).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.browse_rclone_edit(cx))))
-                .child(Button::new(cancel_id, "Cancel", ButtonStyle::Ghost).size(ControlSize::Small).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_rclone_edit(cx))))
-                .child(Button::new(save_id, "Save", ButtonStyle::Primary).size(ControlSize::Small).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm_rclone_edit(cx))))
+                .child(
+                    Button::new(browse_id, "Browse", ButtonStyle::Secondary)
+                        .size(ControlSize::Small)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.browse_rclone_edit(cx))),
+                )
+                .child(
+                    Button::new(cancel_id, "Cancel", ButtonStyle::Ghost)
+                        .size(ControlSize::Small)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_rclone_edit(cx))),
+                )
+                .child(
+                    Button::new(save_id, "Save", ButtonStyle::Primary)
+                        .size(ControlSize::Small)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm_rclone_edit(cx))),
+                )
                 .into_any_element();
         }
         let current_for_edit = current.clone().unwrap_or_default();
@@ -269,21 +282,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let display: SharedString = path.clone().map(Into::into).unwrap_or_else(|| "…".into());
-        let mut text = div()
-            .id(id)
-            .w_full()
-            .truncate()
-            .text_xs()
-            .text_color(rgb(FG_MUTED))
-            .child(display);
+        let mut text = div().id(id).w_full().truncate().text_xs().text_color(rgb(FG_MUTED)).child(display);
         if let Some(path) = path {
             text = text
                 .cursor_pointer()
                 .tooltip(tooltip_text("Open with default app"))
                 .hover(|s| s.text_color(rgb(ACCENT)))
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    cx.open_with_system(Path::new(&path))
-                }));
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_with_system(Path::new(&path))));
         }
         v_flex()
             .w_full()
@@ -403,9 +408,11 @@ impl Workspace {
                     .justify_between()
                     .items_center()
                     .child(div().min_w(px(0.0)).truncate().text_xs().text_color(rgb(FG_MUTED)).child(summary))
-                    .child(Button::new("clean-up", "Clean up", ButtonStyle::Secondary).size(ControlSize::Small).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.request_cleanup(cx)),
-                    )),
+                    .child(
+                        Button::new("clean-up", "Clean up", ButtonStyle::Secondary)
+                            .size(ControlSize::Small)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.request_cleanup(cx))),
+                    ),
             )
     }
 

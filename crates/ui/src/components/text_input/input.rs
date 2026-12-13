@@ -72,19 +72,17 @@ impl TextInput {
     }
 
     pub(super) fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(if self.selected_range.is_empty() {
-            self.prev_boundary(self.cursor())
-        } else {
-            self.selected_range.start
-        }, cx);
+        self.move_to(
+            if self.selected_range.is_empty() { self.prev_boundary(self.cursor()) } else { self.selected_range.start },
+            cx,
+        );
     }
 
     pub(super) fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(if self.selected_range.is_empty() {
-            self.next_boundary(self.cursor())
-        } else {
-            self.selected_range.end
-        }, cx);
+        self.move_to(
+            if self.selected_range.is_empty() { self.next_boundary(self.cursor()) } else { self.selected_range.end },
+            cx,
+        );
     }
 
     pub(super) fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
@@ -265,11 +263,7 @@ impl TextInput {
     }
 
     pub(super) fn cursor(&self) -> usize {
-        if self.selection_reversed {
-            self.selected_range.start
-        } else {
-            self.selected_range.end
-        }
+        if self.selection_reversed { self.selected_range.start } else { self.selected_range.end }
     }
 
     pub(super) fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {

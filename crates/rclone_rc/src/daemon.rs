@@ -7,7 +7,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
-use tokio::time::{sleep, Instant};
+use tokio::time::{Instant, sleep};
 
 use crate::client::RcClient;
 #[cfg(any(unix, windows))]
@@ -186,17 +186,11 @@ async fn await_healthy(client: &RcClient, timeout: Duration) -> Result<(), Daemo
 /// `kill_on_drop` doesn't run when a signal kills the process. Acts on the
 /// shared (restart-safe) daemon. Unix: SIGINT/SIGTERM. Windows: Ctrl-* events.
 #[cfg(unix)]
-pub fn install_signal_cleanup(
-    handle: &tokio::runtime::Handle,
-    daemon: SharedDaemon,
-    mounts: SharedMounts,
-) {
-    use tokio::signal::unix::{signal, SignalKind};
+pub fn install_signal_cleanup(handle: &tokio::runtime::Handle, daemon: SharedDaemon, mounts: SharedMounts) {
+    use tokio::signal::unix::{SignalKind, signal};
 
     handle.spawn(async move {
-        let (Ok(mut term), Ok(mut int)) =
-            (signal(SignalKind::terminate()), signal(SignalKind::interrupt()))
-        else {
+        let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else {
             return;
         };
         tokio::select! {
@@ -208,11 +202,7 @@ pub fn install_signal_cleanup(
 }
 
 #[cfg(windows)]
-pub fn install_signal_cleanup(
-    handle: &tokio::runtime::Handle,
-    daemon: SharedDaemon,
-    mounts: SharedMounts,
-) {
+pub fn install_signal_cleanup(handle: &tokio::runtime::Handle, daemon: SharedDaemon, mounts: SharedMounts) {
     use tokio::signal::windows;
 
     handle.spawn(async move {

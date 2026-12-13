@@ -67,12 +67,7 @@ impl Workspace {
     }
 
     /// Persist `config` for `remote`; remount live remotes so the flags apply.
-    pub(crate) fn apply_mount_config(
-        &mut self,
-        remote: String,
-        config: MountConfig,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn apply_mount_config(&mut self, remote: String, config: MountConfig, cx: &mut Context<Self>) {
         if let Ok(json) = serde_json::to_string(&config) {
             self.app.db.save_mount_config(&remote, &json);
         }

@@ -75,11 +75,7 @@ impl Element for TextElement {
         // Map a content byte offset onto the (possibly masked) shaped line.
         let masked = input.masked && !input.content.is_empty();
         let shaped_index = |offset: usize| -> usize {
-            if masked {
-                input.content[..offset].chars().count() * "•".len()
-            } else {
-                offset
-            }
+            if masked { input.content[..offset].chars().count() * "•".len() } else { offset }
         };
 
         // Single-line horizontal scroll: keep the caret inside the field. Scroll
@@ -96,11 +92,7 @@ impl Element for TextElement {
         }
         scroll = scroll.max(px(0.0)).min((line.width - bounds.size.width + pad).max(px(0.0)));
         // Center the (fitting) text when requested; otherwise left-align + scroll.
-        let align = if input.centered {
-            ((bounds.size.width - line.width) / 2.0).max(px(0.0))
-        } else {
-            px(0.0)
-        };
+        let align = if input.centered { ((bounds.size.width - line.width) / 2.0).max(px(0.0)) } else { px(0.0) };
         let origin = bounds.left() + align - scroll;
 
         let (cursor, selection) = if selected.is_empty() {

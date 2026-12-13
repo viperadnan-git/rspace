@@ -4,17 +4,17 @@
 
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate};
 
+use crate::action_bar::{PathCancel, PathSubmit};
 use crate::confirm::ConfirmAccept;
 use crate::context_menu::{MenuCancel, MenuConfirm, MenuNext, MenuPrev};
-use crate::action_bar::{PathCancel, PathSubmit};
 use crate::explorer::{CloseSearch, SearchSubmit};
 use crate::keybindings::DismissKeybindings;
 use crate::mount_options::{MountCancel, MountSave};
-use crate::unlock::{UnlockCancel, UnlockSubmit};
 use crate::number_field::NumberCommit;
 use crate::prompt::{PromptCancel, PromptSubmit};
 use crate::remotes::{ConfigConfirm, ConfigNext, ConfigPrev, FocusNext, FocusPrev};
 use crate::status_screen::SetupSubmit;
+use crate::unlock::{UnlockCancel, UnlockSubmit};
 use crate::*;
 
 /// Reference groups, in display order.

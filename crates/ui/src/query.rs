@@ -197,11 +197,7 @@ where
                     }
                     Err(e) => {
                         if is_current {
-                            q.status = if q.data.is_some() {
-                                Status::Ready
-                            } else {
-                                Status::Error(e.to_string())
-                            };
+                            q.status = if q.data.is_some() { Status::Ready } else { Status::Error(e.to_string()) };
                         }
                     }
                 }

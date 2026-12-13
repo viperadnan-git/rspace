@@ -3,13 +3,12 @@
 
 use std::time::Duration;
 
-use rspace_rclone_rc::{detect, Daemon, RcClient};
-use serde_json::{json, Value};
+use rspace_rclone_rc::{Daemon, RcClient, detect};
+use serde_json::{Value, json};
 
 async fn run_job(client: &RcClient, method: &str, params: Value) {
     let group = "rspace-test/0";
-    let jobid =
-        client.call_async(method, params, group).await.unwrap_or_else(|e| panic!("submit {method}: {e}"));
+    let jobid = client.call_async(method, params, group).await.unwrap_or_else(|e| panic!("submit {method}: {e}"));
     for _ in 0..50 {
         let st = client.job_status(jobid).await.expect("job/status");
         if st.finished {
@@ -26,7 +25,10 @@ async fn run_job(client: &RcClient, method: &str, params: Value) {
 async fn copyfile_handles_glob_metachar_name() {
     let rclone = detect().expect("rclone");
     let tmp = tempfile::tempdir().unwrap();
-    let mut daemon = Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None).await.expect("daemon");
+    let mut daemon =
+        Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None)
+            .await
+            .expect("daemon");
     let client = daemon.client();
 
     // A filename with brackets — a glob character class if treated as a pattern.
@@ -55,7 +57,10 @@ async fn copyfile_handles_glob_metachar_name() {
 async fn sync_copy_handles_dir_and_move_relocates() {
     let rclone = detect().expect("rclone");
     let tmp = tempfile::tempdir().unwrap();
-    let mut daemon = Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None).await.expect("daemon");
+    let mut daemon =
+        Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None)
+            .await
+            .expect("daemon");
     let client = daemon.client();
 
     let src = tmp.path().join("src");

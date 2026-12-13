@@ -27,9 +27,9 @@ impl Workspace {
                     .flex_none()
                     .ml_1()
                     .tooltip(tooltip_text("New tab"))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.new_tab_in_group(g, window, cx)
-                    })),
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, window, cx| this.new_tab_in_group(g, window, cx)),
+                    ),
             );
         h_flex()
             .id(SharedString::from(format!("tab-bar-{g}")))
@@ -48,18 +48,12 @@ impl Workspace {
                     .overflow_x_hidden()
                     // Dropping a tab on the strip's empty area moves it into this group.
                     .drag_over::<DraggedTab>(|s, _, _, _| s.bg(rgba(SELECT_MUTED)))
-                    .on_drop(cx.listener(move |this, d: &DraggedTab, window, cx| {
-                        this.drop_tab_in_group(d.id, g, window, cx)
-                    }))
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .w_full()
-                            .h(px(1.0))
-                            .bg(rgb(BORDER_MUTED)),
+                    .on_drop(
+                        cx.listener(move |this, d: &DraggedTab, window, cx| {
+                            this.drop_tab_in_group(d.id, g, window, cx)
+                        }),
                     )
+                    .child(div().absolute().bottom_0().left_0().w_full().h(px(1.0)).bg(rgb(BORDER_MUTED)))
                     .child(tabs),
             )
             .when(is_last, |bar| {
@@ -102,8 +96,7 @@ impl Workspace {
         let id = tab.id;
         let pinned = tab.pinned;
         let icon = tab.pane.read(cx).open_remote.as_deref().map(|name| {
-            let kind =
-                self.remotes.iter().find(|r| r.name == name).map(|r| r.kind.as_str()).unwrap_or("");
+            let kind = self.remotes.iter().find(|r| r.name == name).map(|r| r.kind.as_str()).unwrap_or("");
             remote_icon(kind)
         });
         let icon = icon.or(pinned.then_some("icons/pin.svg"));
@@ -130,9 +123,7 @@ impl Workspace {
                     el.text_color(rgb(FG_MUTED)).hover(|s| s.bg(rgba(OVERLAY)))
                 }
             })
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.select_tab_id(id, window, cx)
-            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.select_tab_id(id, window, cx)))
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
@@ -161,9 +152,11 @@ impl Workspace {
                 }
             }))
             .drag_over::<DraggedEntry>(|s, _, _, _| s.bg(rgba(SELECT_MUTED)))
-            .on_drop(cx.listener(move |this, d: &DraggedEntry, window, cx| {
-                this.drop_into_tab(id, d, window.modifiers(), cx)
-            }))
+            .on_drop(
+                cx.listener(move |this, d: &DraggedEntry, window, cx| {
+                    this.drop_into_tab(id, d, window.modifiers(), cx)
+                }),
+            )
             .on_drag(DraggedTab { id, title: SharedString::from(title.clone()) }, |d, offset, _, cx| {
                 let title = d.title.clone();
                 cx.new(move |_| DragLabel::new(title, offset))
@@ -191,9 +184,9 @@ impl Workspace {
                             MouseButton::Left,
                             cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.close_tab_id(id, window, cx)
-                        }))
+                        .on_click(
+                            cx.listener(move |this, _: &ClickEvent, window, cx| this.close_tab_id(id, window, cx)),
+                        )
                         .child(svg().path("icons/x.svg").size(rem(12.0)).text_color(rgb(FG_MUTED))),
                 )
             })

@@ -57,13 +57,7 @@ impl MenuSpec {
         danger: bool,
         action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Self {
-        self.rows.push(MenuRow::Item {
-            id: id.into(),
-            label: label.into(),
-            icon,
-            danger,
-            action: Rc::new(action),
-        });
+        self.rows.push(MenuRow::Item { id: id.into(), label: label.into(), icon, danger, action: Rc::new(action) });
         self
     }
 
@@ -217,9 +211,7 @@ impl Render for ContextMenu {
                             .child(div().text_color(rgb(FG)).child(h.title.clone())),
                     )
                     .child(div().text_xs().text_color(rgb(FG_MUTED)).child(h.subtitle.clone()))
-                    .when_some(h.error.clone(), |el, e| {
-                        el.child(div().text_xs().text_color(rgb(DANGER)).child(e))
-                    })
+                    .when_some(h.error.clone(), |el, e| el.child(div().text_xs().text_color(rgb(DANGER)).child(e)))
                     .into_any_element(),
             );
         }

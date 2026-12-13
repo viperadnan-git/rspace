@@ -34,9 +34,7 @@ impl Workspace {
             )
             .priority(2)
             .into_any_element(),
-            ActiveMenu::RcPopover { .. } | ActiveMenu::SyncPopover => {
-                self.rc_popover_backdrop(cx).into_any_element()
-            }
+            ActiveMenu::RcPopover { .. } | ActiveMenu::SyncPopover => self.rc_popover_backdrop(cx).into_any_element(),
         })
     }
 
@@ -126,12 +124,8 @@ impl Workspace {
                     this.navigate(r.clone(), e.path.clone(), None, cx)
                 })
             })
-            .item("ctx-download", count("Download"), "icons/download.svg", |this, _, cx| {
-                this.download_selected(cx)
-            })
-            .item("ctx-copy", count("Copy"), "icons/copy.svg", |this, _, cx| {
-                this.set_clipboard(TransferMode::Copy, cx)
-            })
+            .item("ctx-download", count("Download"), "icons/download.svg", |this, _, cx| this.download_selected(cx))
+            .item("ctx-copy", count("Copy"), "icons/copy.svg", |this, _, cx| this.set_clipboard(TransferMode::Copy, cx))
             .item("ctx-cut", count("Cut"), "icons/scissors.svg", |this, _, cx| {
                 this.set_clipboard(TransferMode::Move, cx)
             })
@@ -151,13 +145,14 @@ impl Workspace {
                     this.begin_rename(r.clone(), e.clone(), cx)
                 })
             })
-            .item("ctx-copy-path", if single { "Copy path" } else { "Copy paths" }, "icons/copy.svg", move |this, _, cx| {
-                this.copy_to_clipboard(paths.join("\n"), cx)
-            })
+            .item(
+                "ctx-copy-path",
+                if single { "Copy path" } else { "Copy paths" },
+                "icons/copy.svg",
+                move |this, _, cx| this.copy_to_clipboard(paths.join("\n"), cx),
+            )
             .separator()
-            .danger("ctx-delete", count("Delete"), "icons/trash.svg", |this, _, cx| {
-                this.request_delete_selected(cx)
-            });
+            .danger("ctx-delete", count("Delete"), "icons/trash.svg", |this, _, cx| this.request_delete_selected(cx));
 
         spec
     }
@@ -165,10 +160,16 @@ impl Workspace {
     pub(crate) fn tab_menu_spec(&self, id: usize) -> MenuSpec {
         let pinned = self.is_tab_pinned(id);
         let spec = MenuSpec::new()
-            .item("tab-pin", if pinned { "Unpin Tab" } else { "Pin Tab" }, "icons/pin.svg", move |this, _, cx| this.toggle_pin_tab(id, cx))
+            .item("tab-pin", if pinned { "Unpin Tab" } else { "Pin Tab" }, "icons/pin.svg", move |this, _, cx| {
+                this.toggle_pin_tab(id, cx)
+            })
             .item("tab-close", "Close", "icons/x.svg", move |this, w, cx| this.close_tab_id(id, w, cx))
-            .item("tab-close-others", "Close Others", "icons/x.svg", move |this, w, cx| this.close_other_tabs(id, w, cx))
-            .item("tab-close-right", "Close to the Right", "icons/x.svg", move |this, w, cx| this.close_tabs_to_right(id, w, cx))
+            .item("tab-close-others", "Close Others", "icons/x.svg", move |this, w, cx| {
+                this.close_other_tabs(id, w, cx)
+            })
+            .item("tab-close-right", "Close to the Right", "icons/x.svg", move |this, w, cx| {
+                this.close_tabs_to_right(id, w, cx)
+            })
             .item("tab-close-all", "Close All", "icons/trash.svg", move |this, w, cx| this.close_all_tabs(id, w, cx));
         spec
     }
@@ -195,7 +196,9 @@ impl Workspace {
             })
             .when(mounted, |m| {
                 let name = name.clone();
-                m.item("rm-reveal", "Reveal in Finder", "icons/folder_open.svg", move |this, _, cx| this.reveal_mount(&name, cx))
+                m.item("rm-reveal", "Reveal in Finder", "icons/folder_open.svg", move |this, _, cx| {
+                    this.reveal_mount(&name, cx)
+                })
             })
             .item("rm-opts", "Mount options\u{2026}", "icons/settings.svg", {
                 let name = name.clone();
@@ -208,7 +211,9 @@ impl Workspace {
             .when(pinned, |m| {
                 let (up, down) = (name.clone(), name.clone());
                 m.item("rm-up", "Move up", "icons/chevron_up.svg", move |this, _, cx| this.move_pinned(&up, true, cx))
-                    .item("rm-down", "Move down", "icons/chevron_down.svg", move |this, _, cx| this.move_pinned(&down, false, cx))
+                    .item("rm-down", "Move down", "icons/chevron_down.svg", move |this, _, cx| {
+                        this.move_pinned(&down, false, cx)
+                    })
             })
             .item("rm-edit", "Edit remote", "icons/edit.svg", {
                 let name = name.clone();
@@ -276,14 +281,21 @@ impl Workspace {
                     })
                 })
                 .separator()
-                .when(t.running, |m| m.danger("task-cancel", "Cancel", "icons/x.svg", move |this, _, cx| this.request_cancel_job(id, cx)))
-                .when(t.can_retry, |m| m.item("task-retry", "Retry", "icons/refresh.svg", move |this, _, cx| this.retry_job(id, cx)))
-                .when(t.can_remove, |m| m.danger("task-remove", "Remove", "icons/trash.svg", move |this, _, cx| this.clear_job(id, cx)))
+                .when(t.running, |m| {
+                    m.danger("task-cancel", "Cancel", "icons/x.svg", move |this, _, cx| this.request_cancel_job(id, cx))
+                })
+                .when(t.can_retry, |m| {
+                    m.item("task-retry", "Retry", "icons/refresh.svg", move |this, _, cx| this.retry_job(id, cx))
+                })
+                .when(t.can_remove, |m| {
+                    m.danger("task-remove", "Remove", "icons/trash.svg", move |this, _, cx| this.clear_job(id, cx))
+                })
         } else {
             let retry_n = sel.iter().filter(|t| t.can_retry).count();
             let cancel_n = sel.iter().filter(|t| t.running).count();
             let remove_n = sel.iter().filter(|t| t.can_remove).count();
-            let commands: Vec<String> = sel.iter().filter(|t| !t.command.is_empty()).map(|t| t.command.clone()).collect();
+            let commands: Vec<String> =
+                sel.iter().filter(|t| !t.command.is_empty()).map(|t| t.command.clone()).collect();
             MenuSpec::new()
                 .when(retry_n > 0, |m| {
                     let ids = ids.clone();

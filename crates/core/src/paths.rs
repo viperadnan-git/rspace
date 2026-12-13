@@ -50,11 +50,7 @@ impl Paths {
         };
         let data = dirs.data_local_dir().join(APP_NAME);
         let cache = dirs.cache_dir().join(APP_NAME);
-        let logs = if cfg!(target_os = "macos") {
-            home.join("Library/Logs").join(APP_NAME)
-        } else {
-            data.join("logs")
-        };
+        let logs = if cfg!(target_os = "macos") { home.join("Library/Logs").join(APP_NAME) } else { data.join("logs") };
         Ok(Self { config, data, cache, logs })
     }
 

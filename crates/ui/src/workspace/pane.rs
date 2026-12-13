@@ -29,9 +29,7 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> (Entity<Pane>, gpui::Subscription) {
-        let explorer = cx.new(|cx| {
-            Explorer::new(weak.clone(), service.clone(), sort, refresh_secs, cols, window, cx)
-        });
+        let explorer = cx.new(|cx| Explorer::new(weak.clone(), service.clone(), sort, refresh_secs, cols, window, cx));
         let explorer_sub = cx.subscribe(&explorer, Workspace::on_explorer_event);
         let action_bar = cx.new(|cx| ActionBar::new(weak.clone(), explorer.clone(), cx));
         let pane = cx.new(|_| Pane {

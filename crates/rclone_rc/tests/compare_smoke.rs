@@ -1,16 +1,19 @@
 //! `operations/check` returns its diff arrays as a normal result even when files
 //! differ (success: false), and `parse_check` maps them to states. Ignored by default.
 
-use rspace_rclone_rc::sync::{parse_check, DiffState};
-use rspace_rclone_rc::{detect, Daemon};
-use serde_json::{json, Value};
+use rspace_rclone_rc::sync::{DiffState, parse_check};
+use rspace_rclone_rc::{Daemon, detect};
+use serde_json::{Value, json};
 
 #[tokio::test]
 #[ignore = "requires rclone"]
 async fn check_reports_diff_arrays() {
     let rclone = detect().expect("rclone");
     let tmp = tempfile::tempdir().unwrap();
-    let mut daemon = Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None).await.expect("daemon");
+    let mut daemon =
+        Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None)
+            .await
+            .expect("daemon");
     let client = daemon.client();
 
     let src = tmp.path().join("src");

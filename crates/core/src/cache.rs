@@ -40,9 +40,7 @@ impl<K: Eq + Hash + Clone, V> QueryCache<K, V> {
     /// Drop the least-recently-fetched entries once over capacity.
     fn evict_oldest(&mut self) {
         while self.entries.len() > MAX_ENTRIES {
-            let Some(oldest) =
-                self.entries.iter().min_by_key(|(_, s)| s.fetched_at).map(|(k, _)| k.clone())
-            else {
+            let Some(oldest) = self.entries.iter().min_by_key(|(_, s)| s.fetched_at).map(|(k, _)| k.clone()) else {
                 return;
             };
             self.entries.remove(&oldest);

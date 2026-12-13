@@ -137,7 +137,8 @@ mod tests {
 
     #[test]
     fn maps_combined_report_symbols() {
-        let lines = json!(["- extra.txt", "+ new.txt", "* diff.txt", "+ sub/a b.txt", "= same.txt", "! bad.txt", "? odd"]);
+        let lines =
+            json!(["- extra.txt", "+ new.txt", "* diff.txt", "+ sub/a b.txt", "= same.txt", "! bad.txt", "? odd"]);
         let got = parse_combined(lines.as_array().unwrap());
         let states: Vec<_> = got.iter().map(|e| (e.path.as_str(), e.state)).collect();
         assert_eq!(

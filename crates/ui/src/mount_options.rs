@@ -35,11 +35,7 @@ impl Focusable for MountOptionsModal {
 }
 
 impl MountOptionsModal {
-    pub(crate) fn new(
-        remote: impl Into<SharedString>,
-        config: MountConfig,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(crate) fn new(remote: impl Into<SharedString>, config: MountConfig, cx: &mut Context<Self>) -> Self {
         let cache_size = cx.new(|cx| TextInput::new(cx, "e.g. 10G \u{2014} empty for unlimited"));
         if !config.cache_max_size.is_empty() {
             cache_size.update(cx, |i, cx| i.set_text(config.cache_max_size.clone(), cx));
@@ -82,11 +78,12 @@ impl MountOptionsModal {
     }
 
     fn mode_chip(&self, mode: CacheMode, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
-        chip(SharedString::from(format!("cm-{}", mode.as_arg())), label, self.cache_mode == mode)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        chip(SharedString::from(format!("cm-{}", mode.as_arg())), label, self.cache_mode == mode).on_click(cx.listener(
+            move |this, _: &ClickEvent, _, cx| {
                 this.cache_mode = mode;
                 cx.notify();
-            }))
+            },
+        ))
     }
 }
 
@@ -119,12 +116,7 @@ impl Render for MountOptionsModal {
             .on_action(cx.listener(Self::cancel))
             .w(rem(420.0))
             .gap_4()
-            .child(
-                div()
-                    .text_lg()
-                    .text_color(rgb(FG))
-                    .child(format!("Mount options \u{2014} {}", self.remote)),
-            )
+            .child(div().text_lg().text_color(rgb(FG)).child(format!("Mount options \u{2014} {}", self.remote)))
             .child(form_field(
                 "Cache mode",
                 "Streaming suits media (reads stream); Full suits editing (caches reads).",
@@ -140,10 +132,16 @@ impl Render for MountOptionsModal {
                 "Read-only",
                 "Reject writes through the mount.",
                 false,
-                switch("mo-readonly", self.read_only, Some(&self.ro_focus), |this, cx| {
-                    this.read_only = !this.read_only;
-                    cx.notify();
-                }, cx),
+                switch(
+                    "mo-readonly",
+                    self.read_only,
+                    Some(&self.ro_focus),
+                    |this, cx| {
+                        this.read_only = !this.read_only;
+                        cx.notify();
+                    },
+                    cx,
+                ),
             ))
             .child(form_field("Cache size limit", "", false, self.cache_size.clone()))
             .child(form_field("Cache max age", "", false, self.cache_age.clone()))
@@ -152,12 +150,14 @@ impl Render for MountOptionsModal {
                     .w_full()
                     .justify_end()
                     .gap_2()
-                    .child(Button::new("mo-cancel", "Cancel", ButtonStyle::Ghost).on_click(
-                        cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(MountOptionsEvent::Dismiss)),
-                    ))
-                    .child(Button::new("mo-save", "Save", ButtonStyle::Primary).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.emit_save(cx)),
-                    )),
+                    .child(
+                        Button::new("mo-cancel", "Cancel", ButtonStyle::Ghost)
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(MountOptionsEvent::Dismiss))),
+                    )
+                    .child(
+                        Button::new("mo-save", "Save", ButtonStyle::Primary)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.emit_save(cx))),
+                    ),
             )
     }
 }

@@ -24,11 +24,7 @@ impl Focusable for TasksPane {
 }
 
 impl TasksPane {
-    pub(crate) fn new(
-        workspace: WeakEntity<Workspace>,
-        jobs: Entity<Jobs>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(crate) fn new(workspace: WeakEntity<Workspace>, jobs: Entity<Jobs>, cx: &mut Context<Self>) -> Self {
         let obs = cx.observe(&jobs, |_, _, cx| cx.notify());
         Self { workspace, jobs, focus: cx.focus_handle(), sel: Selection::new(), _obs: obs }
     }
@@ -119,18 +115,18 @@ impl TasksPane {
             .items_center()
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
             .when(can_retry, |el| {
-                el.child(action_button("retry", "icons/refresh.svg", "Retry").on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                el.child(action_button("retry", "icons/refresh.svg", "Retry").on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
                         this.workspace.update(cx, |ws, cx| ws.retry_job(id, cx)).ok();
-                    }),
-                ))
+                    },
+                )))
             })
             .when(can_remove, |el| {
-                el.child(action_button("clear", "icons/trash.svg", "Remove").on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                el.child(action_button("clear", "icons/trash.svg", "Remove").on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
                         this.workspace.update(cx, |ws, cx| ws.clear_job(id, cx)).ok();
-                    }),
-                ))
+                    },
+                )))
             })
             .into_any_element();
         let data = RowData {
@@ -175,17 +171,23 @@ impl TasksPane {
         let name = head.map(|t| t.name.clone()).unwrap_or_default();
 
         let icon: AnyElement = match &status {
-            TaskStatus::Running => spinner(SharedString::from(format!("{key}-spin")), px(15.0), ACCENT).into_any_element(),
-            TaskStatus::Done => svg().path("icons/check.svg").size(rem(15.0)).text_color(rgb(SUCCESS)).into_any_element(),
-            TaskStatus::Cancelled => svg().path("icons/x.svg").size(rem(15.0)).text_color(rgb(FG_MUTED)).into_any_element(),
-            TaskStatus::Failed(_) => svg().path("icons/alert.svg").size(rem(15.0)).text_color(rgb(DANGER)).into_any_element(),
+            TaskStatus::Running => {
+                spinner(SharedString::from(format!("{key}-spin")), px(15.0), ACCENT).into_any_element()
+            }
+            TaskStatus::Done => {
+                svg().path("icons/check.svg").size(rem(15.0)).text_color(rgb(SUCCESS)).into_any_element()
+            }
+            TaskStatus::Cancelled => {
+                svg().path("icons/x.svg").size(rem(15.0)).text_color(rgb(FG_MUTED)).into_any_element()
+            }
+            TaskStatus::Failed(_) => {
+                svg().path("icons/alert.svg").size(rem(15.0)).text_color(rgb(DANGER)).into_any_element()
+            }
         };
 
         let (primary, primary_color, secondary): (SharedString, u32, String) = match &status {
             TaskStatus::Running if total > 0 => {
-                let speed_s = (speed > 0.0)
-                    .then(|| format!(" · {}/s", human_size(speed as i64)))
-                    .unwrap_or_default();
+                let speed_s = (speed > 0.0).then(|| format!(" · {}/s", human_size(speed as i64))).unwrap_or_default();
                 let eta = (speed > 0.0 && total > bytes)
                     .then(|| format!(" · {} left", human_duration(((total - bytes) as f64 / speed * 1000.0) as u64)))
                     .unwrap_or_default();
@@ -195,7 +197,11 @@ impl TasksPane {
                 (
                     format!("{}%", (pct * 100.0).round() as u32).into(),
                     FG,
-                    format!("{verb} · {} of {}{speed_s}{eta}{files}", human_size(bytes as i64), human_size(total as i64)),
+                    format!(
+                        "{verb} · {} of {}{speed_s}{eta}{files}",
+                        human_size(bytes as i64),
+                        human_size(total as i64)
+                    ),
                 )
             }
             TaskStatus::Running if bytes == 0 && removed > 0 => {
@@ -208,9 +214,7 @@ impl TasksPane {
                 FG_SUBTLE,
                 format!("{verb} · {} · {time}", human_size(total as i64)),
             ),
-            TaskStatus::Done if total > 0 => {
-                (human_size(total as i64).into(), FG_SUBTLE, format!("{verb} · {time}"))
-            }
+            TaskStatus::Done if total > 0 => (human_size(total as i64).into(), FG_SUBTLE, format!("{verb} · {time}")),
             TaskStatus::Done if removed > 0 => {
                 (format!("{removed} removed").into(), FG_SUBTLE, format!("{verb} · {time}"))
             }
@@ -250,9 +254,7 @@ impl TasksPane {
                             .text_color(rgb(FG_MUTED))
                             .child(format!("{}: {}", f.name, f.error))
                     }))
-                    .when(more > 0, |el| {
-                        el.child(div().text_color(rgb(FG_SUBTLE)).child(format!("and {more} more")))
-                    })
+                    .when(more > 0, |el| el.child(div().text_color(rgb(FG_SUBTLE)).child(format!("and {more} more"))))
                     .into_any_element()
             }
             _ => div()
@@ -315,11 +317,9 @@ impl TasksPane {
                     .gap_1p5()
                     .items_center()
                     .child(div().flex_shrink_0().child(icon))
-                    .child(
-                        h_flex().flex_1().min_w(px(0.0)).text_color(rgb(FG)).children(head.map(|t| {
-                            self.target_chip(SharedString::from(format!("{key}-name")), t.clone(), name, cx)
-                        })),
-                    )
+                    .child(h_flex().flex_1().min_w(px(0.0)).text_color(rgb(FG)).children(
+                        head.map(|t| self.target_chip(SharedString::from(format!("{key}-name")), t.clone(), name, cx)),
+                    ))
                     .child(div().flex_shrink_0().text_xs().text_color(rgb(primary_color)).child(primary))
                     .child(actions),
             )

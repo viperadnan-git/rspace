@@ -36,14 +36,7 @@ impl Render for SyncPane {
         };
         let (endpoints, counts, comparing, mode, resync, has_compare) = {
             let w = ws.read(cx);
-            (
-                w.sync_endpoints(cx),
-                w.compare_counts(),
-                w.comparing(),
-                w.sync_mode(),
-                w.bisync_resync(),
-                w.has_compare(),
-            )
+            (w.sync_endpoints(cx), w.compare_counts(), w.comparing(), w.sync_mode(), w.bisync_resync(), w.has_compare())
         };
 
         let Some((src, dst)) = endpoints else {
@@ -87,7 +80,12 @@ impl Render for SyncPane {
                     .gap_2()
                     .items_center()
                     .child(
-                        v_flex().flex_1().min_w(px(0.0)).gap_1().child(endpoint("From", src)).child(endpoint("To", dst)),
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap_1()
+                            .child(endpoint("From", src))
+                            .child(endpoint("To", dst)),
                     )
                     .child(
                         icon_button("sync-swap", "icons/swap.svg", "Swap sides")
@@ -193,12 +191,7 @@ fn mode_hint(mode: SyncMode) -> &'static str {
 
 /// One segment of the mode picker — a connected radio control, distinct from the
 /// standalone [`Button`]: a shared track with the selected segment raised.
-fn mode_segment(
-    m: SyncMode,
-    id: &'static str,
-    current: SyncMode,
-    cx: &mut Context<SyncPane>,
-) -> impl IntoElement {
+fn mode_segment(m: SyncMode, id: &'static str, current: SyncMode, cx: &mut Context<SyncPane>) -> impl IntoElement {
     let selected = m == current;
     div()
         .id(id)

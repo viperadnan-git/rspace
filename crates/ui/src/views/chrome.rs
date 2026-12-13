@@ -84,7 +84,6 @@ impl Workspace {
             )
     }
 
-
     /// Dim backdrop holding a centered card; clicking outside dismisses.
     pub(crate) fn modal_overlay(
         &self,
@@ -108,16 +107,8 @@ impl Workspace {
             // Pickers anchor near the top (Zed-style); dialogs center vertically.
             .map(|el| if align_top { el.items_start().pt(px(80.0)) } else { el.items_center() })
             .bg(rgba(0x0000_0099))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, _, cx| dismiss(this, cx)),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| dismiss(this, cx)))
             .child(card);
-        if deferred_layer {
-            deferred(overlay).priority(3).into_any_element()
-        } else {
-            overlay.into_any_element()
-        }
+        if deferred_layer { deferred(overlay).priority(3).into_any_element() } else { overlay.into_any_element() }
     }
-
 }

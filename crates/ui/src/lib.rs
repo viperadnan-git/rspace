@@ -1,5 +1,7 @@
 //! gpui desktop shell: a two-pane remote browser.
 
+mod action_bar;
+mod bootstrap;
 mod command_palette;
 mod components;
 mod daemon;
@@ -11,27 +13,27 @@ mod keybindings;
 mod keymap;
 mod menus;
 mod mount_options;
-mod unlock;
 mod panels;
-mod action_bar;
 mod preview;
 mod query;
-mod selection;
-mod sync_pane;
-mod tasks_pane;
 mod remotes;
+mod selection;
 mod sidebar;
 mod spring;
+mod status_screen;
+mod sync_pane;
+mod tasks_pane;
 mod theme;
 mod transfers;
+mod unlock;
 mod update;
 mod views;
-mod bootstrap;
-mod status_screen;
 mod workspace;
 
 // Re-exported at the crate root so `use <c>::…` resolves from anywhere.
-pub(crate) use components::{confirm, context_menu, image_view, number_field, picker, prompt, text_input, toast, widgets};
+pub(crate) use components::{
+    confirm, context_menu, image_view, number_field, picker, prompt, text_input, toast, widgets,
+};
 pub(crate) use drag::*;
 
 use std::collections::{HashMap, HashSet};
@@ -40,48 +42,43 @@ use std::path::Path;
 use std::time::Duration;
 
 use gpui::{
-    actions, anchored, deferred, div, point, prelude::*, px, relative, rgb, rgba, size, svg,
-    uniform_list, AnyElement, App, AssetSource, Bounds, ClickEvent, ClipboardItem, Context,
-    DismissEvent, Div, DragMoveEvent, Entity, FocusHandle, Focusable,
-    Menu, MenuItem, Modifiers,
-    MouseButton, MouseDownEvent, MouseUpEvent,
-    PathPromptOptions, Pixels, Point, ScrollHandle, ScrollStrategy, SharedString, Stateful,
-    TitlebarOptions, UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowOptions,
+    AnyElement, App, AssetSource, Bounds, ClickEvent, ClipboardItem, Context, DismissEvent, Div, DragMoveEvent, Entity,
+    FocusHandle, Focusable, Menu, MenuItem, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PathPromptOptions,
+    Pixels, Point, ScrollHandle, ScrollStrategy, SharedString, Stateful, TitlebarOptions, UniformListScrollHandle,
+    WeakEntity, Window, WindowBounds, WindowOptions, actions, anchored, deferred, div, point, prelude::*, px, relative,
+    rgb, rgba, size, svg, uniform_list,
 };
 use gpui_platform::application;
-use rspace_core::{
-    dir_size, mount_root, mounted_path, Db, Paths, SettingsStore, SortField, SortOrder, UiState,
-};
+use rspace_core::{Db, Paths, SettingsStore, SortField, SortOrder, UiState, dir_size, mount_root, mounted_path};
 use rspace_rclone_rc::{
-    ArgKind, ArgSpec, ArgValue, ConfigPaths, DiffEntry, DiffState, Entry, InfoOp, InfoResult,
-    Matcher, MountConfig, Operation, Provider, RemoteInfo, RemoteOption, Service, ServiceError,
-    SyncMode, TransferMode,
+    ArgKind, ArgSpec, ArgValue, ConfigPaths, DiffEntry, DiffState, Entry, InfoOp, InfoResult, Matcher, MountConfig,
+    Operation, Provider, RemoteInfo, RemoteOption, Service, ServiceError, SyncMode, TransferMode,
 };
 
-use preview::PreviewPane;
-use selection::Selection;
-use tasks_pane::TasksPane;
-use sync_pane::SyncPane;
 use action_bar::ActionBar;
-use spring::SpringLoad;
 use command_palette::CommandPaletteDelegate;
 use confirm::ConfirmModal;
+use context_menu::{ContextMenu, MenuHeader, MenuSpec};
+use daemon::{DaemonStatus, RcHealth};
+use explorer::{Explorer, ExplorerEvent};
 use keybindings::KeybindingsView;
+use number_field::{NumberField, NumberFieldEvent};
 use picker::Picker;
+use preview::PreviewPane;
 use prompt::PromptModal;
+use query::{Query, Status};
+use selection::Selection;
+use sidebar::{Sidebar, SidebarEvent};
+use spring::SpringLoad;
+use sync_pane::SyncPane;
+use tasks_pane::TasksPane;
+use text_input::TextInput;
+use theme::*;
 use toast::{ToastBody, Toasts};
+use transfers::{Job, JobTarget, Jobs, JobsEvent};
+use widgets::*;
 use workspace::modal::ActiveModal;
 use workspace::pane::{Pane, PaneGroup};
-use context_menu::{ContextMenu, MenuHeader, MenuSpec};
-use transfers::{Job, JobTarget, Jobs, JobsEvent};
-use number_field::{NumberField, NumberFieldEvent};
-use explorer::{Explorer, ExplorerEvent};
-use sidebar::{Sidebar, SidebarEvent};
-use daemon::{DaemonStatus, RcHealth};
-use text_input::TextInput;
-use query::{Query, Status};
-use theme::*;
-use widgets::*;
 
 /// Frecency-ranked remotes fetched from the cache; the welcome screen filters
 /// these against the live config and shows the first few, so over-fetch to
@@ -149,8 +146,8 @@ actions!(
 #[action(namespace = rspace, no_json)]
 pub struct ActivateTab(pub usize);
 
-pub use bootstrap::{run, RcloneStatus, Startup};
-pub(crate) use status_screen::{relaunch, StatusScreen};
+pub use bootstrap::{RcloneStatus, Startup, run};
+pub(crate) use status_screen::{StatusScreen, relaunch};
 
 #[derive(PartialEq, Clone, Copy)]
 enum CopySource {
@@ -390,8 +387,7 @@ impl Workspace {
         })
         .detach();
         let font_px = store.get().ui_font_size.round() as u64;
-        let ui_font_field =
-            cx.new(|cx| NumberField::new(font_px, UI_FONT_MIN as u64, UI_FONT_MAX as u64, 1, cx));
+        let ui_font_field = cx.new(|cx| NumberField::new(font_px, UI_FONT_MIN as u64, UI_FONT_MAX as u64, 1, cx));
         cx.subscribe(&ui_font_field, |this, _, ev, cx| {
             let NumberFieldEvent::Changed(px) = ev;
             this.store.update(|s| s.ui_font_size = (*px as f32).clamp(UI_FONT_MIN, UI_FONT_MAX));
@@ -401,8 +397,7 @@ impl Workspace {
         let toasts = cx.new(|cx| Toasts::new(window, cx));
         let weak = cx.entity().downgrade();
         let settings = store.get();
-        let (sort_field, sort_order, refresh_secs) =
-            (settings.sort_field, settings.sort_order, settings.refresh_secs);
+        let (sort_field, sort_order, refresh_secs) = (settings.sort_field, settings.sort_order, settings.refresh_secs);
         let sidebar = cx.new(|cx| Sidebar::new(weak.clone(), sidebar_width, cx));
         sidebar.focus_handle(cx).focus(window, cx);
         let sidebar_sub = cx.subscribe(&sidebar, Self::on_sidebar_event);
@@ -424,8 +419,7 @@ impl Workspace {
         first_explorer.update(cx, |e, cx| e.set_active(true, cx));
         // One shared preview, bound to the active pane's explorer (re-targeted on
         // tab switch / split focus change). The dock owns its width and visibility.
-        let preview = cx
-            .new(|cx| PreviewPane::new(weak.clone(), first_explorer.clone(), service.clone(), cx));
+        let preview = cx.new(|cx| PreviewPane::new(weak.clone(), first_explorer.clone(), service.clone(), cx));
         let tasks = cx.new(|cx| TasksPane::new(weak.clone(), jobs.clone(), cx));
         let sync_pane = cx.new(|cx| SyncPane::new(weak.clone(), cx));
         let daemon = cx.new(|cx| DaemonStatus::new(weak.clone(), service.clone(), window, cx));
@@ -543,12 +537,7 @@ impl Workspace {
             clipboard: None,
             tasks,
             sync_pane,
-            sync: SyncState {
-                result: None,
-                comparing: false,
-                mode: SyncMode::Copy,
-                bisync_resync: false,
-            },
+            sync: SyncState { result: None, comparing: false, mode: SyncMode::Copy, bisync_resync: false },
             window_active: true,
         };
         this.load_remotes(cx);
@@ -672,5 +661,4 @@ impl Workspace {
             }
         }
     }
-
 }

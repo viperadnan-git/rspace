@@ -5,7 +5,7 @@
 //! the workspace, search data per-tab on the explorer. It owns only the bar's own
 //! interactions. One per pane, bound to that pane's explorer for life.
 
-use gpui::{svg, Entity, WeakEntity};
+use gpui::{Entity, WeakEntity, svg};
 
 use crate::explorer::{CloseSearch, SearchSubmit};
 use crate::text_input::TextInput;
@@ -44,11 +44,7 @@ struct PathEdit {
 }
 
 impl ActionBar {
-    pub(crate) fn new(
-        workspace: WeakEntity<Workspace>,
-        explorer: Entity<Explorer>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(crate) fn new(workspace: WeakEntity<Workspace>, explorer: Entity<Explorer>, cx: &mut Context<Self>) -> Self {
         let obs = cx.observe(&explorer, |_, _, cx| cx.notify());
         Self {
             workspace,
@@ -133,9 +129,7 @@ impl ActionBar {
             cx.background_executor().timer(Duration::from_millis(SPRING_LOAD_MS)).await;
             this.update(cx, |this, cx| {
                 if this.spring.live(generation, &path) {
-                    this.workspace
-                        .update(cx, |ws, cx| ws.navigate(remote.clone(), path.clone(), None, cx))
-                        .ok();
+                    this.workspace.update(cx, |ws, cx| ws.navigate(remote.clone(), path.clone(), None, cx)).ok();
                 }
             })
             .ok();

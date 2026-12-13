@@ -9,9 +9,7 @@ impl AssetSource for Assets {
         // Brand mark (transparent; tinted by svg()). app-icon.png/.icns derive
         // from it via scripts/make_icns.sh.
         if path == "logo.svg" {
-            return Ok(Some(std::borrow::Cow::Borrowed(
-                include_bytes!("../../app/resources/logo.svg").as_slice(),
-            )));
+            return Ok(Some(std::borrow::Cow::Borrowed(include_bytes!("../../app/resources/logo.svg").as_slice())));
         }
         macro_rules! icons {
             ($($name:literal),* $(,)?) => {
@@ -24,15 +22,73 @@ impl AssetSource for Assets {
             };
         }
         Ok(icons!(
-            "folder", "file", "copy", "check", "settings", "alert", "download",
-            "upload", "folder_open", "pin", "chevron_up", "chevron_down", "scissors", "clipboard",
-            "refresh", "activity", "trash", "x", "edit", "cloud", "hard_drive", "server", "database",
-            "lock", "image", "drive", "dropbox", "gcs", "b2", "box", "mega", "swift",
-            "yandex", "nextcloud", "protondrive", "icloud", "onedrive", "s3", "azureblob", "smb",
-            "googlephotos", "internetarchive", "zoho", "seafile", "mailru", "sharefile", "memory",
-            "cache", "compress", "chunker", "union", "alias", "hasher", "owncloud", "sidebar_right",
-            "split", "git_compare", "swap", "plus", "rclone", "tasks", "github", "search",
-            "corner_down_left", "keyboard", "new_folder", "external_link"
+            "folder",
+            "file",
+            "copy",
+            "check",
+            "settings",
+            "alert",
+            "download",
+            "upload",
+            "folder_open",
+            "pin",
+            "chevron_up",
+            "chevron_down",
+            "scissors",
+            "clipboard",
+            "refresh",
+            "activity",
+            "trash",
+            "x",
+            "edit",
+            "cloud",
+            "hard_drive",
+            "server",
+            "database",
+            "lock",
+            "image",
+            "drive",
+            "dropbox",
+            "gcs",
+            "b2",
+            "box",
+            "mega",
+            "swift",
+            "yandex",
+            "nextcloud",
+            "protondrive",
+            "icloud",
+            "onedrive",
+            "s3",
+            "azureblob",
+            "smb",
+            "googlephotos",
+            "internetarchive",
+            "zoho",
+            "seafile",
+            "mailru",
+            "sharefile",
+            "memory",
+            "cache",
+            "compress",
+            "chunker",
+            "union",
+            "alias",
+            "hasher",
+            "owncloud",
+            "sidebar_right",
+            "split",
+            "git_compare",
+            "swap",
+            "plus",
+            "rclone",
+            "tasks",
+            "github",
+            "search",
+            "corner_down_left",
+            "keyboard",
+            "new_folder",
+            "external_link"
         ))
     }
 
@@ -42,11 +98,21 @@ impl AssetSource for Assets {
 }
 
 pub enum RcloneStatus {
-    Found { path: String, version: String },
-    Missing { install_url: String },
+    Found {
+        path: String,
+        version: String,
+    },
+    Missing {
+        install_url: String,
+    },
     /// Runs, but older than [`rspace_rclone_rc::MIN_VERSION`].
-    Outdated { path: String, version: String },
-    Error { message: String },
+    Outdated {
+        path: String,
+        version: String,
+    },
+    Error {
+        message: String,
+    },
 }
 
 /// Startup state. `service` is present only when the daemon started.

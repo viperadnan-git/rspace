@@ -60,10 +60,7 @@ pub(crate) fn is_running(pid: u32) -> bool {
 /// recycled one, before terminating it.
 #[cfg(unix)]
 pub(crate) fn cmdline_contains(pid: u32, needles: &[&str]) -> bool {
-    let Ok(out) = std::process::Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "args="])
-        .output()
-    else {
+    let Ok(out) = std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "args="]).output() else {
         return false;
     };
     let cmd = String::from_utf8_lossy(&out.stdout).to_lowercase();
@@ -72,8 +69,7 @@ pub(crate) fn cmdline_contains(pid: u32, needles: &[&str]) -> bool {
 
 #[cfg(unix)]
 pub(crate) fn find_pids(needles: &[&str]) -> Vec<u32> {
-    let Ok(out) = std::process::Command::new("ps").args(["-ax", "-o", "pid=,args="]).output()
-    else {
+    let Ok(out) = std::process::Command::new("ps").args(["-ax", "-o", "pid=,args="]).output() else {
         return Vec::new();
     };
     String::from_utf8_lossy(&out.stdout)
@@ -91,16 +87,13 @@ pub(crate) fn find_pids(needles: &[&str]) -> Vec<u32> {
 
 #[cfg(windows)]
 pub(crate) fn terminate(pid: u32) {
-    let _ = std::process::Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .status();
+    let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
 }
 
 #[cfg(windows)]
 pub(crate) fn cmdline_contains(pid: u32, needles: &[&str]) -> bool {
-    let Ok(out) = std::process::Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-        .output()
+    let Ok(out) =
+        std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).output()
     else {
         return false;
     };

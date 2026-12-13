@@ -39,13 +39,7 @@ impl NumberField {
 
     /// The current typed value (falls back to the last committed value), clamped.
     fn typed(&self, cx: &App) -> u64 {
-        self.input
-            .read(cx)
-            .text()
-            .trim()
-            .parse::<u64>()
-            .unwrap_or(self.value)
-            .clamp(self.min, self.max)
+        self.input.read(cx).text().trim().parse::<u64>().unwrap_or(self.value).clamp(self.min, self.max)
     }
 
     fn set(&mut self, value: u64, cx: &mut Context<Self>) {

@@ -17,8 +17,8 @@ impl Explorer {
         dst_dir: String,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        el.drag_over::<DraggedEntry>(|s, _, _, _| s.bg(rgba(ACCENT_SOFT)))
-            .on_drop(cx.listener(move |_, dragged: &DraggedEntry, window, cx| {
+        el.drag_over::<DraggedEntry>(|s, _, _, _| s.bg(rgba(ACCENT_SOFT))).on_drop(cx.listener(
+            move |_, dragged: &DraggedEntry, window, cx| {
                 // Don't let the root (empty-space) drop also fire for a folder drop.
                 cx.stop_propagation();
                 cx.emit(ExplorerEvent::Drop {
@@ -27,7 +27,8 @@ impl Explorer {
                     dst_dir: dst_dir.clone(),
                     mods: window.modifiers(),
                 });
-            }))
+            },
+        ))
     }
 
     fn col_head(
@@ -137,10 +138,7 @@ impl Explorer {
                             .tooltip(tooltip_text(if copied { "Copied" } else { "Copy error" }))
                             .on_click(move |_, _, cx| {
                                 let copy = copy.clone();
-                                ws.update(cx, |ws, cx| {
-                                    ws.copy_with_feedback(CopySource::Error, copy, cx)
-                                })
-                                .ok();
+                                ws.update(cx, |ws, cx| ws.copy_with_feedback(CopySource::Error, copy, cx)).ok();
                             }),
                     ),
                 ),
@@ -222,9 +220,7 @@ impl Render for Explorer {
                                 .border_color(rgb(SEPARATOR))
                                 // Compare result: a soft background tint per state
                                 // (selection highlight takes over when selected).
-                                .when(!selected, |row| {
-                                    row.when_some(diff, |row, state| row.bg(rgba(diff_tint(state))))
-                                })
+                                .when(!selected, |row| row.when_some(diff, |row, state| row.bg(rgba(diff_tint(state)))))
                                 .on_drag(drag, |d, offset, _, app| {
                                     let text: SharedString = match d.items.as_slice() {
                                         [one] => one.name.clone().into(),
@@ -240,9 +236,10 @@ impl Render for Explorer {
                                         .iter()
                                         .map(|i| Some((mounted_path(&d.remote, &i.path)?, i.is_dir)))
                                         .collect::<Option<Vec<_>>>()?;
-                                    files.iter().all(|(p, _)| p.exists()).then(|| {
-                                        gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(files))
-                                    })
+                                    files
+                                        .iter()
+                                        .all(|(p, _)| p.exists())
+                                        .then(|| gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(files)))
                                 })
                                 .when(is_dir, |r| {
                                     let dst = this.remote.clone().unwrap_or_default();

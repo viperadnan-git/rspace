@@ -9,10 +9,9 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, img, point, prelude::*, px, relative, size, App, Bounds, Context, CursorStyle,
-    DispatchPhase, Element, ElementId, GlobalElementId, Image, InspectorElementId, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point,
-    Render, ScrollDelta, ScrollEvent, Style, Window,
+    App, Bounds, Context, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId, Image, InspectorElementId,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point, Render,
+    ScrollDelta, ScrollEvent, Style, Window, div, img, point, prelude::*, px, relative, size,
 };
 
 use super::*;

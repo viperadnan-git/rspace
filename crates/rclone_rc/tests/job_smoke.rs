@@ -3,14 +3,17 @@
 
 use std::time::Duration;
 
-use rspace_rclone_rc::{detect, Daemon};
+use rspace_rclone_rc::{Daemon, detect};
 
 #[tokio::test]
 #[ignore = "requires rclone installed"]
 async fn async_copy_job_reports_status_and_stats() {
     let rclone = detect().expect("rclone installed");
     let dir = tempfile::tempdir().unwrap();
-    let mut daemon = Daemon::start(rclone.path.clone(), dir.path().join("rcd.pid"), dir.path().join("rclone.log"), None).await.expect("daemon");
+    let mut daemon =
+        Daemon::start(rclone.path.clone(), dir.path().join("rcd.pid"), dir.path().join("rclone.log"), None)
+            .await
+            .expect("daemon");
     let client = daemon.client();
 
     // A source file and a destination dir, both local.
@@ -27,10 +30,7 @@ async fn async_copy_job_reports_status_and_stats() {
         "dstRemote": "hello.txt",
     });
 
-    let jobid = client
-        .call_async("operations/copyfile", params, group)
-        .await
-        .expect("submit async copyfile");
+    let jobid = client.call_async("operations/copyfile", params, group).await.expect("submit async copyfile");
     println!("jobid = {jobid}");
 
     // Poll until finished.

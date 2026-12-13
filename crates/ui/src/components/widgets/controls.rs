@@ -2,8 +2,8 @@
 //! Zed pattern): buttons, checkboxes, and the settings switch.
 
 use gpui::{
-    div, prelude::*, px, rgb, rgba, svg, App, ClickEvent, Context, ElementId, FocusHandle,
-    FontWeight, Rems, SharedString, Window,
+    App, ClickEvent, Context, ElementId, FocusHandle, FontWeight, Rems, SharedString, Window, div, prelude::*, px, rgb,
+    rgba, svg,
 };
 
 use crate::theme::*;
@@ -144,9 +144,7 @@ impl RenderOnce for Button {
             .text_size(text)
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(fg))
-            .when(self.loading, |b| {
-                b.child(spinner(SharedString::from(format!("{}-spin", self.id)), px(13.0), fg))
-            })
+            .when(self.loading, |b| b.child(spinner(SharedString::from(format!("{}-spin", self.id)), px(13.0), fg)))
             .when_some(self.icon.filter(|_| !self.loading), |b, icon| {
                 b.child(svg().path(icon).size(icon_sz).flex_shrink_0().text_color(rgb(fg)))
             })
@@ -209,18 +207,12 @@ impl Checkbox {
 impl RenderOnce for Checkbox {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let checked = self.checked;
-        let box_el = h_flex()
-            .size(rem(15.0))
-            .flex_shrink_0()
-            .justify_center()
-            .items_center()
-            .rounded_sm()
-            .border_1()
-            .map(|d| {
+        let box_el =
+            h_flex().size(rem(15.0)).flex_shrink_0().justify_center().items_center().rounded_sm().border_1().map(|d| {
                 if checked {
-                    d.bg(rgb(ACCENT)).border_color(rgb(ACCENT)).child(
-                        svg().path("icons/check.svg").size(rem(11.0)).text_color(rgb(0xffff_ffff)),
-                    )
+                    d.bg(rgb(ACCENT))
+                        .border_color(rgb(ACCENT))
+                        .child(svg().path("icons/check.svg").size(rem(11.0)).text_color(rgb(0xffff_ffff)))
                 } else {
                     d.border_color(rgb(BORDER_MUTED))
                 }
@@ -231,9 +223,7 @@ impl RenderOnce for Checkbox {
             .items_center()
             .cursor_pointer()
             .text_color(rgb(if checked { FG } else { FG_MUTED }))
-            .when_some(self.on_click, |el, handler| {
-                el.on_click(move |ev, window, cx| handler(ev, window, cx))
-            })
+            .when_some(self.on_click, |el, handler| el.on_click(move |ev, window, cx| handler(ev, window, cx)))
             .when_some(self.tooltip, |el, t| el.tooltip(tooltip_text(t)))
             .child(box_el)
             .when_some(self.label, |el, label| el.child(label))
@@ -303,7 +293,5 @@ pub fn switch<V: 'static>(
     on_toggle: impl Fn(&mut V, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
 ) -> Toggle {
-    Toggle::new(id, on)
-        .focus(focus)
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_toggle(this, cx)))
+    Toggle::new(id, on).focus(focus).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_toggle(this, cx)))
 }
