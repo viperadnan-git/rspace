@@ -75,12 +75,7 @@ impl Workspace {
     /// The elevated popover card: occludes content behind it and dismisses on an
     /// outside mouse-down. Used both free-anchored (menus) and attached to a
     /// trigger element (the status-bar daemon button).
-    pub(crate) fn popover_surface(
-        &self,
-        id: &'static str,
-        items: Vec<AnyElement>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    pub(crate) fn popover_surface(&self, id: &'static str, items: Vec<AnyElement>) -> Stateful<Div> {
         v_flex()
             .id(id)
             .occlude()
@@ -89,13 +84,9 @@ impl Workspace {
             .rounded_md()
             .bg(rgb(ELEVATED))
             .border_1()
-            .border_color(rgb(BORDER_MUTED))
+            .border_color(rgb(BORDER))
             .shadow_lg()
             .text_color(rgb(FG))
-            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.close_menus();
-                cx.notify();
-            }))
             .children(items)
     }
 
@@ -117,18 +108,34 @@ impl Workspace {
             sel.iter().map(|e| format!("{}:{}", remote, e.path)).collect()
         };
 
+        let subtitle = if !single {
+            String::new()
+        } else if entry.is_dir {
+            "Folder".to_string()
+        } else {
+            format!("{} \u{b7} {}", file_kind(&entry.name), human_size(entry.size))
+        };
         MenuSpec::new()
+            .header(MenuHeader {
+                dot: None,
+                title: if single { entry.name.clone().into() } else { format!("{n} items").into() },
+                subtitle: subtitle.into(),
+                error: None,
+            })
             .when(single && entry.is_dir, |m| {
                 let (e, r) = (entry.clone(), remote.clone());
                 m.item("ctx-open", "Open", "icons/folder_open.svg", move |this, _, cx| {
                     this.navigate(r.clone(), e.path.clone(), None, cx)
                 })
+                .keyed(Open)
             })
             .item("ctx-download", count("Download"), "icons/download.svg", |this, _, cx| this.download_selected(cx))
             .item("ctx-copy", count("Copy"), "icons/copy.svg", |this, _, cx| this.set_clipboard(TransferMode::Copy, cx))
+            .keyed(CopyEntry)
             .item("ctx-cut", count("Cut"), "icons/scissors.svg", |this, _, cx| {
                 this.set_clipboard(TransferMode::Move, cx)
             })
+            .keyed(CutEntry)
             // Paste targets a single folder (into it) or the current dir; it has no
             // meaning while a multi-selection is the operand.
             .when(has_clip && single, |m| {
@@ -144,6 +151,7 @@ impl Workspace {
                 m.item("ctx-rename", "Rename", "icons/edit.svg", move |this, _, cx| {
                     this.begin_rename(r.clone(), e.clone(), cx)
                 })
+                .keyed(Rename)
             })
             .item(
                 "ctx-copy-path",
@@ -153,6 +161,7 @@ impl Workspace {
             )
             .separator()
             .danger("ctx-delete", count("Delete"), "icons/trash.svg", |this, _, cx| this.request_delete_selected(cx))
+            .keyed(DeleteEntry)
     }
 
     pub(crate) fn tab_menu_spec(&self, id: usize) -> MenuSpec {
@@ -195,7 +204,7 @@ impl Workspace {
             })
             .when(mounted, |m| {
                 let name = name.clone();
-                m.item("rm-reveal", "Reveal in Finder", "icons/folder_open.svg", move |this, _, cx| {
+                m.item("rm-reveal", crate::SHOW_IN_FILE_MANAGER, "icons/folder_open.svg", move |this, _, cx| {
                     this.reveal_mount(&name, cx)
                 })
             })
@@ -267,13 +276,13 @@ impl Workspace {
                     })
                 })
                 .when(src.is_some(), |m| {
-                    let p = src.map(|t| format!("{}:{}", t.remote, t.path)).unwrap_or_default();
+                    let p = src.map(|t| t.location()).unwrap_or_default();
                     m.item("task-copy-src", "Copy source path", "icons/copy.svg", move |this, _, cx| {
                         this.copy_to_clipboard(p.clone(), cx)
                     })
                 })
                 .when(dst.is_some(), |m| {
-                    let p = dst.map(|t| format!("{}:{}", t.remote, t.path)).unwrap_or_default();
+                    let p = dst.map(|t| t.location()).unwrap_or_default();
                     m.item("task-copy-dst", "Copy destination path", "icons/copy.svg", move |this, _, cx| {
                         this.copy_to_clipboard(p.clone(), cx)
                     })

@@ -19,6 +19,8 @@ pub(crate) struct NumberField {
     min: u64,
     max: u64,
     step: u64,
+    /// Shown inside the field after the value, e.g. "px".
+    unit: &'static str,
 }
 
 impl EventEmitter<NumberFieldEvent> for NumberField {}
@@ -30,11 +32,11 @@ impl Focusable for NumberField {
 }
 
 impl NumberField {
-    pub(crate) fn new(value: u64, min: u64, max: u64, step: u64, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(value: u64, min: u64, max: u64, step: u64, unit: &'static str, cx: &mut Context<Self>) -> Self {
         let value = value.clamp(min, max);
         let input = cx.new(|cx| TextInput::new(cx, "").bare().centered());
         input.update(cx, |i, cx| i.set_text(value.to_string(), cx));
-        Self { focus_handle: cx.focus_handle(), input, value, min, max, step }
+        Self { focus_handle: cx.focus_handle(), input, value, min, max, step, unit }
     }
 
     /// The current typed value (falls back to the last committed value), clamped.
@@ -72,10 +74,12 @@ impl NumberField {
     fn stepper(&self, id: &'static str, glyph: &'static str, delta: i64, cx: &mut Context<Self>) -> Stateful<Div> {
         h_flex()
             .id(id)
-            .size(rem(24.0))
+            .w(rem(26.0))
+            .h_full()
             .justify_center()
             .items_center()
             .cursor_pointer()
+            .text_size(rem(15.0))
             .text_color(rgb(FG_MUTED))
             .hover(|s| s.text_color(rgb(FG)).bg(rgba(OVERLAY)))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.step_by(delta, cx)))
@@ -84,24 +88,35 @@ impl NumberField {
 }
 
 impl Render for NumberField {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rule = || div().w(px(1.0)).h_full().bg(rgb(BORDER_MUTED));
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         h_flex()
             .key_context("NumberField")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::commit))
-            .h(rem(26.0))
+            .flex_shrink_0()
+            .h(rem(28.0))
             .items_center()
+            // Same chrome as `TextInput`: quiet tint, 1px accent edge on focus.
             .rounded_md()
-            .bg(rgb(INSET))
+            .bg(rgba(OVERLAY))
             .border_1()
-            .border_color(rgb(BORDER_MUTED))
+            .border_color(if focused { rgb(ACCENT_TEXT).into() } else { gpui::transparent_black() })
+            .when(!focused, |el| el.hover(|s| s.bg(rgba(SELECT))))
             .overflow_hidden()
-            .text_sm()
+            .text_size(rem(13.0))
             .child(self.stepper("num-dec", "\u{2212}", -(self.step as i64), cx))
-            .child(rule())
-            .child(div().w(rem(40.0)).px_1().child(self.input.clone()))
-            .child(rule())
+            .child(
+                h_flex()
+                    .w(rem(56.0))
+                    .h_full()
+                    .px_1()
+                    .gap(rem(3.0))
+                    .justify_center()
+                    .items_center()
+                    .child(div().w(rem(24.0)).child(self.input.clone()))
+                    .child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(self.unit)),
+            )
             .child(self.stepper("num-inc", "+", self.step as i64, cx))
     }
 }

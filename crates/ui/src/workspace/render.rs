@@ -23,7 +23,7 @@ impl Render for Workspace {
             if self.open_remote(cx).is_some() {
                 self.focus_explorer_pane(window, cx);
             } else {
-                self.focus_sidebar_pane(window, cx);
+                self.focus_home(window, cx);
             }
         }
         v_flex()
@@ -72,6 +72,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, a: &ActivateTab, w, cx| this.jump_to_tab(a.0, w, cx)))
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<DragResize>, window, cx| {
                 let x = f32::from(e.event.position.x);
+                let viewport = window.viewport_size();
                 match e.drag(cx).0 {
                     ResizeTarget::Sidebar => {
                         let w = px(x.clamp(SIDEBAR_MIN, SIDEBAR_MAX));
@@ -79,9 +80,16 @@ impl Render for Workspace {
                     }
                     ResizeTarget::Dock => {
                         // Docked right: width grows as the cursor nears the edge.
-                        let from_right = f32::from(window.viewport_size().width) - x;
+                        let from_right = f32::from(viewport.width) - x;
                         let w = px(from_right.clamp(PREVIEW_MIN, PREVIEW_MAX));
                         this.set_dock_width(w, cx);
+                    }
+                    ResizeTarget::Tasks => {
+                        // Docked bottom, above the status bar; the panes keep at least a third.
+                        let status = f32::from(rem(STATUS_BAR_H).to_pixels(window.rem_size()));
+                        let from_bottom = f32::from(viewport.height) - f32::from(e.event.position.y) - status;
+                        let max = (f32::from(viewport.height) * 2.0 / 3.0).max(TASKS_MIN);
+                        this.set_tasks_height(px(from_bottom.clamp(TASKS_MIN, max)), cx);
                     }
                     ResizeTarget::PaneSplit => this.resize_split(x, window, cx),
                 }
@@ -93,19 +101,26 @@ impl Render for Workspace {
             .text_sm()
             .child(self.render_title_bar(window, cx))
             .child(
-                // Three columns: sidebar | the active pane (tab strip + browser) |
-                // the right dock (one panel: preview xor tasks).
+                // Three columns: sidebar | the panes over the Tasks dock | the
+                // preview dock.
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_h(px(0.0))
                     .w_full()
-                    .child(self.render_sidebar(cx))
-                    .child(self.render_explorer(cx))
+                    .child(self.render_sidebar(window, cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(0.0))
+                            .child(self.render_explorer(window, cx))
+                            .children(self.render_tasks_dock(cx)),
+                    )
                     .children(self.render_dock(cx)),
             )
-            .child(self.render_status_bar(cx))
+            .child(self.render_status_bar(window, cx))
             .children(self.render_active_menu(cx))
             .when(self.settings.open, |el| el.child(self.render_settings(cx)))
             .children(self.render_modal(cx))

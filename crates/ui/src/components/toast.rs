@@ -27,7 +27,10 @@ struct Toast {
 pub(crate) enum ToastBody {
     Message {
         message: SharedString,
+        /// A quieter second line (e.g. rclone's reason for a failure).
+        detail: Option<SharedString>,
         danger: bool,
+        action: Option<ToastAction>,
     },
     Pending {
         label: SharedString,
@@ -41,6 +44,21 @@ pub(crate) enum ToastBody {
         value: Option<SharedString>,
         detail: Option<SharedString>,
     },
+}
+
+type ToastRun = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A text button on a toast (Show, Details); clicking also dismisses it.
+#[derive(Clone)]
+pub(crate) struct ToastAction {
+    pub(crate) label: SharedString,
+    pub(crate) run: ToastRun,
+}
+
+impl ToastBody {
+    pub(crate) fn message(message: impl Into<SharedString>, danger: bool) -> Self {
+        Self::Message { message: message.into(), detail: None, danger, action: None }
+    }
 }
 
 pub(crate) struct Toasts {
@@ -62,12 +80,18 @@ impl Toasts {
 
     /// Show a transient message; auto-dismisses after [`TOAST_TTL`].
     pub(crate) fn toast(&mut self, message: impl Into<SharedString>, danger: bool, cx: &mut Context<Self>) {
-        self.push(ToastBody::Message { message: message.into(), danger }, Some(TOAST_TTL), cx);
+        self.push(ToastBody::message(message, danger), Some(TOAST_TTL), cx);
     }
 
     /// Show a message that stays until the user dismisses it (no auto-dismiss).
     pub(crate) fn toast_sticky(&mut self, message: impl Into<SharedString>, danger: bool, cx: &mut Context<Self>) {
-        self.push(ToastBody::Message { message: message.into(), danger }, None, cx);
+        self.push(ToastBody::message(message, danger), None, cx);
+    }
+
+    /// A message with a second line and/or an action; errors stay until dismissed.
+    pub(crate) fn toast_body(&mut self, body: ToastBody, cx: &mut Context<Self>) {
+        let sticky = matches!(body, ToastBody::Message { danger: true, .. });
+        self.push(body, (!sticky).then_some(TOAST_TTL), cx);
     }
 
     /// Show a spinner toast that stays until [`Self::resolve`]; returns its id so
@@ -138,20 +162,33 @@ impl Toasts {
         let id = toast.id;
         let card = h_flex()
             .id(("toast", id))
-            .max_w(rem(360.0))
-            .px_3()
-            .py_2()
-            .gap_2()
+            .w(rem(360.0))
+            .pl(rem(12.0))
+            .pr(rem(10.0))
+            .py(rem(10.0))
+            .gap(rem(10.0))
             .items_center()
             .rounded_lg()
             .bg(rgb(ELEVATED))
             .border_1()
-            .border_color(rgb(BORDER_MUTED))
-            .shadow_lg()
+            .border_color(rgb(BORDER))
+            .shadow(menu_shadow())
             .text_sm()
             .text_color(rgb(FG));
         let dismiss = icon_button(("toast-x", id), "icons/x.svg", "Dismiss")
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.dismiss(id, cx)));
+        let text_button = |label: SharedString, color: u32| {
+            div()
+                .id(("toast-action", id))
+                .flex_shrink_0()
+                .px(rem(4.0))
+                .rounded_sm()
+                .cursor_pointer()
+                .text_xs()
+                .text_color(rgb(color))
+                .hover(|s| s.bg(rgba(OVERLAY)))
+                .child(label)
+        };
         match &toast.body {
             ToastBody::Pending { label } => card
                 .child(spinner(("toast-spin", id), px(14.0), FG_MUTED))
@@ -164,15 +201,42 @@ impl Toasts {
                         .child(label.clone()),
                 )
                 .into_any_element(),
-            ToastBody::Message { message, danger } => card
+            ToastBody::Message { message, detail, danger, action } => card
+                .when(detail.is_some(), |c| c.items_start())
                 .child(
                     svg()
                         .path(if *danger { "icons/alert.svg" } else { "icons/check.svg" })
                         .size(rem(15.0))
                         .flex_shrink_0()
+                        .when(detail.is_some(), |s| s.mt(px(2.0)))
                         .text_color(rgb(if *danger { DANGER } else { SUCCESS })),
                 )
-                .child(div().flex_1().min_w(px(0.0)).line_height(relative(1.2)).child(message.clone()))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap(px(2.0))
+                        .child(div().line_height(relative(1.3)).child(message.clone()))
+                        .when_some(detail.clone(), |el, d| {
+                            let line = div().text_xs().text_color(rgb(FG_MUTED));
+                            // rclone errors lead with paths and end with the cause: keep
+                            // one line from the end; the full text is in the Tasks dock.
+                            let line = if *danger {
+                                line.overflow_hidden().whitespace_nowrap().text_ellipsis_start()
+                            } else {
+                                line
+                            };
+                            el.child(line.child(d))
+                        }),
+                )
+                .when_some(action.clone(), |el, action| {
+                    el.child(text_button(action.label.clone(), ACCENT_TEXT).on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            (action.run)(window, cx);
+                            this.dismiss(id, cx);
+                        },
+                    )))
+                })
                 .child(dismiss)
                 .into_any_element(),
             ToastBody::Info { icon, title, value, detail } => card

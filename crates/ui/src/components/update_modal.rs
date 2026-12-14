@@ -38,22 +38,36 @@ impl Render for UpdateModal {
         modal_card("update-card", &self.focus_handle, cx)
             .key_context("modal Update")
             .track_focus(&self.focus_handle)
-            .w(rem(420.0))
-            .gap_4()
-            .child(div().text_lg().text_color(rgb(FG)).child("Update available"))
+            .w(rem(400.0))
+            .gap(rem(16.0))
             .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(FG_MUTED))
-                    .child(format!("rspace {} is ready to install.", self.version)),
+                h_flex()
+                    .items_start()
+                    .gap(rem(12.0))
+                    .child(dialog_head(
+                        Some(("icons/download.svg", ACCENT_TEXT)),
+                        format!("rspace {} is ready", self.version),
+                        Some(format!("You have {}.", env!("CARGO_PKG_VERSION")).into()),
+                    ))
+                    .child(
+                        icon_button("update-close", "icons/x.svg", "Close")
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(UpdateChoice::Later))),
+                    ),
             )
             .when_some(self.notes.clone(), |el, notes| {
                 el.child(
                     div()
                         .id("update-notes")
-                        .max_h(rem(220.0))
+                        .h(rem(120.0))
                         .overflow_y_scroll()
+                        .px(rem(12.0))
+                        .py(rem(10.0))
+                        .rounded_md()
+                        .bg(rgb(CANVAS))
+                        .border_1()
+                        .border_color(rgb(BORDER))
                         .text_xs()
+                        .line_height(rem(19.0))
                         .text_color(rgb(FG_MUTED))
                         .child(notes),
                 )
@@ -61,23 +75,21 @@ impl Render for UpdateModal {
             .child(
                 h_flex()
                     .w_full()
-                    .justify_between()
-                    .gap_2()
+                    .pt(rem(4.0))
+                    .gap(rem(8.0))
                     .child(
-                        Button::new("update-skip", "Skip This Version", ButtonStyle::Secondary)
+                        Button::new("update-skip", "Skip this version", ButtonStyle::Ghost)
+                            .tight()
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(UpdateChoice::Skip))),
                     )
+                    .child(div().flex_1())
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("update-later", "Later", ButtonStyle::Secondary)
-                                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(UpdateChoice::Later))),
-                            )
-                            .child(
-                                Button::new("update-install", "Install", ButtonStyle::Primary)
-                                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(UpdateChoice::Install))),
-                            ),
+                        Button::new("update-later", "Later", ButtonStyle::Secondary)
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(UpdateChoice::Later))),
+                    )
+                    .child(
+                        Button::new("update-install", "Install", ButtonStyle::Primary)
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(UpdateChoice::Install))),
                     ),
             )
     }

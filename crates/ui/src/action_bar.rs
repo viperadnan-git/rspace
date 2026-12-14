@@ -177,13 +177,15 @@ impl ActionBar {
     /// when space runs short, crumb *names* truncate (`Long Folder…`) rather than
     /// the path collapsing to a single `…`. Non-current crumbs give up width first,
     /// so the current folder and the separators stay legible longest.
-    fn breadcrumb(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// `collapse`: a narrow pane keeps the remote and the current folder, with
+    /// the folders between them folded into one "…" crumb.
+    fn breadcrumb(&mut self, collapse: bool, cx: &mut Context<Self>) -> AnyElement {
         let row = h_flex()
             .id("breadcrumb")
             .w_full()
             .h_full()
             .items_center()
-            .gap_1()
+            .gap(px(2.0))
             .text_xs()
             // Zed-style: a long path scrolls horizontally instead of collapsing.
             .overflow_x_scroll()
@@ -214,9 +216,25 @@ impl ActionBar {
             acc = join_path(&acc, part);
             segs.push((part.to_string(), acc.clone()));
         }
+        // The folded crumb's tooltip: the folder names it stands for.
+        let mut folded: Option<String> = None;
+        if collapse && segs.len() > 3 {
+            let last = segs.pop().unwrap_or_default();
+            let mut hidden: Vec<(String, String)> = segs.drain(1..).collect();
+            folded = Some(hidden.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>().join(" / "));
+            // "…" opens the current folder's parent.
+            let parent = hidden.pop().map(|(_, path)| path).unwrap_or_default();
+            segs.push(("\u{2026}".into(), parent));
+            segs.push(last);
+        }
 
+        let kind = self
+            .workspace
+            .upgrade()
+            .and_then(|ws| ws.read(cx).remotes.iter().find(|r| r.name == remote).map(|r| r.kind.clone()))
+            .unwrap_or_default();
         let n = segs.len();
-        // A `›` separator precedes every crumb past the first, so crumb `p` is child
+        // A chevron separator precedes every crumb past the first, so crumb `p` is child
         // `2p`; the last crumb (current folder) is `2(n-1)`.
         if navigated {
             self.crumb_scroll.scroll_to_item(2 * (n - 1));
@@ -225,14 +243,18 @@ impl ActionBar {
         let mut row = row;
         for (pos, (label, crumb_path)) in segs.into_iter().enumerate() {
             if pos > 0 {
-                row = row.child(div().flex_shrink_0().text_color(rgb(FG_SUBTLE)).child("›"));
+                row = row.child(
+                    svg().path("icons/chevron_right.svg").size(rem(12.0)).flex_shrink_0().text_color(rgb(FG_SUBTLE)),
+                );
             }
             let is_last = pos == n - 1;
             // The (remote, path) target is shared by all three handlers via a cheap
             // Rc clone, rather than cloning the string pair once per handler.
             let target = std::rc::Rc::new((remote.clone(), crumb_path));
-            let crumb = div()
+            let crumb = h_flex()
                 .id(SharedString::from(format!("crumb-{pos}")))
+                .h(rem(22.0))
+                .gap(rem(6.0))
                 // Never shrinks (the row scrolls for depth), but a single very long
                 // name caps with an ellipsis — careful truncation that can't collapse
                 // the whole path.
@@ -243,9 +265,16 @@ impl ActionBar {
                 .rounded_md()
                 .cursor_pointer()
                 .text_color(if is_last { rgb(FG) } else { rgb(FG_MUTED) })
+                .when(is_last, |c| c.font_weight(gpui::FontWeight::SEMIBOLD))
+                .when(pos == 0, |c| {
+                    c.child(svg().path(remote_icon(&kind)).size(rem(13.0)).flex_shrink_0().text_color(rgb(FG_MUTED)))
+                })
                 .hover(|s| s.bg(rgba(OVERLAY)))
                 // Full crumb name (not the path), for when it's truncated.
-                .tooltip(tooltip_text(label.clone()))
+                .tip(match (&folded, pos) {
+                    (Some(hidden), 1) => hidden.clone(),
+                    _ => label.clone(),
+                })
                 .on_click(cx.listener({
                     let target = target.clone();
                     move |this, _: &ClickEvent, _, cx| {
@@ -270,7 +299,7 @@ impl ActionBar {
                     let (remote, dir) = (target.0.clone(), target.1.clone());
                     this.workspace.update(cx, |ws, cx| ws.drop_into(&d, remote, dir, mods, cx)).ok();
                 }))
-                .child(label);
+                .child(div().min_w(px(0.0)).truncate().child(label));
             row = row.child(crumb);
         }
         // The empty space after the crumbs opens the path field (Finder/Explorer
@@ -296,14 +325,19 @@ impl Render for ActionBar {
             self.focus_search = false;
             self.explorer.read(cx).search_input().focus_handle(cx).focus(window, cx);
         }
-        let (can_back, can_forward) = self
+        let (can_back, can_forward, narrow, compact) = self
             .workspace
             .upgrade()
             .map(|ws| {
                 let w = ws.read(cx);
-                (w.can_back(cx), w.can_forward(cx))
+                (
+                    w.can_back(cx),
+                    w.can_forward(cx),
+                    w.pane_is_narrow(window),
+                    w.pane_is_narrow(window) || Density::of(window) <= Density::Compact,
+                )
             })
-            .unwrap_or((false, false));
+            .unwrap_or_default();
         let mod_key = if cfg!(target_os = "macos") { "\u{2318}" } else { "Ctrl " };
 
         if let Some(edit) = self.path_edit.as_mut() {
@@ -312,7 +346,7 @@ impl Render for ActionBar {
         let locator = match self.path_edit.as_ref().map(|e| e.input.clone()) {
             Some(input) => self.path_field(input, cx).into_any_element(),
             None if search_open => self.search_field(cx).into_any_element(),
-            None => self.breadcrumb(cx),
+            None => self.breadcrumb(narrow, cx),
         };
 
         h_flex()
@@ -324,13 +358,13 @@ impl Render for ActionBar {
             .pl_1()
             .pr_1()
             .border_b_1()
-            .border_color(rgb(BORDER_MUTED))
-            .child(nav_button("nav-back", "←", can_back).when(can_back, |b| {
+            .border_color(rgb(BORDER))
+            .child(nav_button("nav-back", "icons/chevron_left.svg", can_back).when(can_back, |b| {
                 b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.workspace.update(cx, |ws, cx| ws.go_back(cx)).ok();
                 }))
             }))
-            .child(nav_button("nav-forward", "→", can_forward).when(can_forward, |b| {
+            .child(nav_button("nav-forward", "icons/chevron_right.svg", can_forward).when(can_forward, |b| {
                 b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.workspace.update(cx, |ws, cx| ws.go_forward(cx)).ok();
                 }))
@@ -340,10 +374,11 @@ impl Render for ActionBar {
             .child(div().flex_1().min_w(px(0.0)).h_full().child(locator))
             // Refresh hides while searching to keep the field roomy.
             .when(fetching, |el| el.child(spinner("fetch-spinner", px(12.0), FG_MUTED)))
-            .when(!search_open, |el| {
+            // ⌘R still refreshes when the button gives way in a small window.
+            .when(!search_open && !compact, |el| {
                 el.child(
                     icon_button("refresh", "icons/refresh.svg", "Refresh")
-                        .tooltip(tooltip_text(format!("Refresh ({mod_key}R)")))
+                        .tip(format!("Refresh ({mod_key}R)"))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.explorer.update(cx, |e, cx| e.force_reload_entries(cx));
                         })),
@@ -358,17 +393,13 @@ impl Render for ActionBar {
                     if search_open { "Close search" } else { "Search" },
                 )
                 .when(search_open, |b| b.bg(rgba(SELECT_MUTED)))
-                .tooltip(tooltip_text(if search_open {
-                    "Clear search (Esc)".to_string()
-                } else {
-                    format!("Search ({mod_key}F)")
-                }))
+                .tip(if search_open { "Clear search (Esc)".to_string() } else { format!("Search ({mod_key}F)") })
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_search(window, cx))),
             )
             // Directory actions: pinned far right, always visible.
             .child(
                 icon_button("dir-actions", "icons/plus.svg", "New folder, upload, paste")
-                    .tooltip(tooltip_text("New folder, upload, paste…"))
+                    .tip("New folder, upload, paste…")
                     .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                         let pos = e.position();
                         this.workspace.update(cx, |ws, cx| ws.open_actions_menu(pos, cx)).ok();

@@ -139,14 +139,9 @@ impl Workspace {
                 let body = match res {
                     Ok(v) => match op.parse(&v) {
                         Some(result) => this.info_result_body(&remote, &path, result, cx),
-                        None => ToastBody::Message {
-                            message: format!("{}: nothing to show", op.label()).into(),
-                            danger: false,
-                        },
+                        None => ToastBody::message(format!("{}: nothing to show", op.label()), false),
                     },
-                    Err(e) => {
-                        ToastBody::Message { message: format!("{} failed: {e}", op.label()).into(), danger: true }
-                    }
+                    Err(e) => ToastBody::message(format!("{} failed: {e}", op.label()), true),
                 };
                 // The result card stays until dismissed; a transient error or
                 // "nothing to show" auto-dismisses like any other message.
@@ -391,20 +386,30 @@ impl Workspace {
         let Some(remote) = self.open_remote(cx) else { return };
         let entries = self.selected_entries(cx);
         let n = entries.len();
-        let what = match entries.first() {
-            Some(e) if n == 1 => {
-                format!("\u{201c}{}\u{201d}", e.name)
-            }
-            _ => format!("{n} items"),
-        };
         if n == 0 {
             return;
         }
-        self.ask_confirm(
-            if n == 1 { "Delete?".to_string() } else { format!("Delete {n} items?") },
-            format!("{what} will be permanently deleted from {remote}. This cannot be undone."),
-            "Delete",
-            true,
+        let (title, label) = if n == 1 {
+            (format!("Delete from {remote}?"), "Delete".to_string())
+        } else {
+            (format!("Delete {n} items from {remote}?"), format!("Delete {n} items"))
+        };
+        let items = entries
+            .iter()
+            .map(|e| ConfirmItem {
+                icon: Some(if e.is_dir { "icons/folder.svg" } else { "icons/file.svg" }),
+                name: e.name.clone().into(),
+                meta: if e.is_dir { SharedString::default() } else { human_size(e.size).into() },
+                progress: None,
+            })
+            .collect();
+        let modal = cx.new(|cx| {
+            ConfirmModal::new(title, "rspace can\u{2019}t undo this.", label, true, cx)
+                .badge("icons/trash.svg", DANGER)
+                .items(items)
+        });
+        self.show_confirm(
+            modal,
             move |this, cx| {
                 for entry in &entries {
                     this.delete_entry(remote.clone(), entry.clone(), cx);
@@ -435,12 +440,12 @@ impl Workspace {
         let Some(remote) = self.open_remote(cx) else { return };
         let dest = self.store.get().download_dir();
         let (path, is_dir) = (entry.path.clone(), entry.is_dir);
-        let local = format!("{}/{}", dest.to_string_lossy(), entry.name);
-        // Local destination has no remote location; only the source is navigable.
+        let local = dest.join(&entry.name).to_string_lossy().into_owned();
         let source = JobTarget::new(entry.name.clone(), remote.clone(), path.clone(), is_dir);
+        let destination = JobTarget::local(entry.name.clone(), local.clone(), is_dir);
         let command = rclone_cmd(TransferMode::Copy.cli_verb(is_dir), &[&format!("{remote}:{path}"), &local]);
         let service = self.app.service.clone();
-        self.spawn_job("Download", vec![source], command, false, cx, move |group| {
+        self.spawn_job("Download", vec![source, destination], command, false, cx, move |group| {
             let (service, remote, path, dest) = (service.clone(), remote.clone(), path.clone(), dest.clone());
             async move { service.download(remote, path, is_dir, dest, group).await }
         });
@@ -529,8 +534,8 @@ impl Workspace {
 
     pub(crate) fn clear_job(&mut self, id: usize, cx: &mut Context<Self>) {
         self.jobs.update(cx, |jobs, cx| jobs.clear_job(id, cx));
-        if self.jobs.read(cx).is_empty() && self.dock_is(Panel::Tasks) {
-            self.close_dock(cx);
+        if self.jobs.read(cx).is_empty() {
+            self.show_tasks(false, cx);
         }
         cx.notify();
     }
@@ -567,8 +572,8 @@ impl Workspace {
                 jobs.clear_job(*id, cx);
             }
         });
-        if self.jobs.read(cx).is_empty() && self.dock_is(Panel::Tasks) {
-            self.close_dock(cx);
+        if self.jobs.read(cx).is_empty() {
+            self.show_tasks(false, cx);
         }
         cx.notify();
     }
@@ -625,8 +630,8 @@ impl Workspace {
             false,
             |this, cx| {
                 this.jobs.update(cx, |jobs, cx| jobs.clear_finished(cx));
-                if this.jobs.read(cx).is_empty() && this.dock_is(Panel::Tasks) {
-                    this.close_dock(cx);
+                if this.jobs.read(cx).is_empty() {
+                    this.show_tasks(false, cx);
                 }
             },
             cx,

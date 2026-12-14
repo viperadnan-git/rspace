@@ -13,8 +13,6 @@ pub(crate) struct ActiveModal {
     view: AnyView,
     /// Anchor near the top (pickers) rather than centered (dialogs).
     align_top: bool,
-    /// Render in a deferred layer (so it paints above sibling content).
-    deferred: bool,
     /// Run on dismiss, before the view drops (e.g. stop an in-flight OAuth server).
     on_dismiss: Option<DismissHook>,
     _subscriptions: Vec<gpui::Subscription>,
@@ -22,16 +20,11 @@ pub(crate) struct ActiveModal {
 
 impl ActiveModal {
     pub(crate) fn new(view: impl Into<AnyView>) -> Self {
-        Self { view: view.into(), align_top: false, deferred: false, on_dismiss: None, _subscriptions: Vec::new() }
+        Self { view: view.into(), align_top: false, on_dismiss: None, _subscriptions: Vec::new() }
     }
 
     pub(crate) fn align_top(mut self) -> Self {
         self.align_top = true;
-        self
-    }
-
-    pub(crate) fn deferred(mut self) -> Self {
-        self.deferred = true;
         self
     }
 
@@ -68,12 +61,6 @@ impl Workspace {
 
     pub(crate) fn render_modal(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let modal = self.modal.as_ref()?;
-        Some(self.modal_overlay(
-            modal.deferred,
-            modal.align_top,
-            |this, cx| this.close_modal(cx),
-            modal.view.clone(),
-            cx,
-        ))
+        Some(self.modal_overlay(modal.align_top, |this, cx| this.close_modal(cx), modal.view.clone(), cx))
     }
 }

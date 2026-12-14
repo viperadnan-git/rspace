@@ -82,10 +82,8 @@ impl Daemon {
     /// file so the next launch has nothing to reap. Takes `&mut self` so it can
     /// run while the daemon is held behind a [`SharedDaemon`].
     pub async fn shutdown(&mut self) {
-        // Ctrl-C in a terminal delivers SIGINT to the whole process group, so the
-        // daemon often self-exits before we get here; skip `core/quit` only when
-        // it has definitely exited (else it'd fail to connect and log a warning).
-        // An indeterminate `Err` still tries quit rather than risk a survivor.
+        // Skip `core/quit` only when it has definitely exited (it crashed); an
+        // indeterminate `Err` still tries quit rather than risk a survivor.
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
             let _ = tokio::time::timeout(Duration::from_secs(2), self.client.quit()).await;
         }
@@ -147,6 +145,13 @@ impl Launch {
     pub(crate) fn command<S: AsRef<std::ffi::OsStr>>(&self, args: impl IntoIterator<Item = S>) -> Command {
         let mut cmd = Command::new(&self.rclone);
         cmd.args(args);
+        // Own process group: a terminal's Ctrl-C signals the whole foreground
+        // group, which would kill rclone mid-teardown. rspace owns its lifecycle
+        // (signal cleanup, `kill_on_drop`, pid-file reap).
+        #[cfg(unix)]
+        cmd.process_group(0);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0000_0200); // CREATE_NEW_PROCESS_GROUP
         // The password goes through the environment, never argv (world-readable).
         if let Some(pass) = &self.config_pass {
             cmd.env("RCLONE_CONFIG_PASS", pass);

@@ -62,6 +62,11 @@ pub trait PickerDelegate: Sized + 'static {
         false
     }
 
+    /// A hint row under the results (e.g. the palette's prefixes).
+    fn render_footer(&self, _cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
+        None
+    }
+
     /// Whether results are still loading — shows a spinner in the input row.
     fn is_loading(&self) -> bool {
         false
@@ -195,15 +200,16 @@ impl<D: PickerDelegate> Render for Picker<D> {
             .rounded_lg()
             .bg(rgb(ELEVATED))
             .border_1()
-            .border_color(rgb(BORDER_MUTED))
-            .shadow_lg()
+            .border_color(rgb(BORDER))
+            .shadow(menu_shadow())
             .overflow_hidden()
             .child(
                 h_flex()
-                    .py_2()
-                    .px(px(10.0))
-                    .gap_2()
+                    .py(rem(10.0))
+                    .px(rem(12.0))
+                    .gap(rem(8.0))
                     .items_center()
+                    .child(svg().path("icons/search.svg").size(rem(15.0)).flex_shrink_0().text_color(rgb(FG_MUTED)))
                     .children(self.delegate.render_prefix(cx))
                     .child(div().flex_grow(1.0).child(self.query.clone()))
                     .when(self.delegate.is_loading(), |el| el.child(spinner("picker-loading", px(14.0), FG_MUTED))),
@@ -235,10 +241,10 @@ impl<D: PickerDelegate> Render for Picker<D> {
                         .track_scroll(&self.scroll)
                         .with_sizing_behavior(ListSizingBehavior::Infer)
                         .flex_grow(1.0)
-                        .px(px(4.0))
-                        .py_1(),
+                        .p(rem(4.0)),
                     ),
                 )
             })
+            .when_some(self.delegate.render_footer(cx), |el, footer| el.child(divider()).child(footer))
     }
 }

@@ -8,6 +8,8 @@ use super::*;
 pub(crate) enum ResizeTarget {
     Sidebar,
     Dock,
+    /// The bottom Tasks dock's top edge (adjusts its height).
+    Tasks,
     /// The divider between the two panes of a split (adjusts the split ratio).
     PaneSplit,
 }

@@ -72,6 +72,9 @@ pub struct Provider {
     pub name: String,
     #[serde(rename = "Description", default)]
     pub description: String,
+    /// Kept for old configs only, like `tardigrade`; not offered for new remotes.
+    #[serde(rename = "Hide", default)]
+    pub hide: bool,
     #[serde(rename = "Options", default)]
     pub options: Vec<RemoteOption>,
 }
@@ -94,8 +97,25 @@ pub struct RemoteOption {
     pub is_password: bool,
     #[serde(rename = "Advanced", default)]
     pub advanced: bool,
+    /// Masked like a password, though stored in clear (keys, client secrets).
+    #[serde(rename = "Sensitive", default)]
+    pub sensitive: bool,
+    /// Only one of `examples` is valid; no free-form value.
+    #[serde(rename = "Exclusive", default)]
+    pub exclusive: bool,
+    /// Visibility bits; [`RemoteOption::HIDE_CONFIGURATOR`] keeps it out of the form.
+    #[serde(rename = "Hide", default)]
+    pub hide: u8,
+    /// Which `provider` values the option applies to: `a,b`, or `!a,b` to exclude.
+    #[serde(rename = "Provider", default)]
+    pub provider: String,
     #[serde(rename = "Examples", default)]
     pub examples: Vec<OptionExample>,
+}
+
+impl RemoteOption {
+    /// rclone's `OptionHideConfigurator`: asked by the config flow, not shown as a field.
+    pub const HIDE_CONFIGURATOR: u8 = 2;
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -104,6 +124,9 @@ pub struct OptionExample {
     pub value: String,
     #[serde(rename = "Help", default)]
     pub help: String,
+    /// Same filter as [`RemoteOption::provider`].
+    #[serde(rename = "Provider", default)]
+    pub provider: String,
 }
 
 /// One step of the interactive config flow (`config/create`/`config/update`).

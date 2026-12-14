@@ -86,6 +86,29 @@ impl Workspace {
         self.groups.len() > 1
     }
 
+    /// Too little width per pane for the full chrome: the smallest window, or a
+    /// split in an ordinary one.
+    pub(crate) fn pane_is_narrow(&self, window: &Window) -> bool {
+        let density = Density::of(window);
+        density == Density::Min || (self.is_split() && density <= Density::Default)
+    }
+
+    /// Width of the panes column (between the sidebar and the preview dock).
+    pub(crate) fn center_width(&self, window: &Window, cx: &App) -> Pixels {
+        let dock = if self.dock.open { self.dock.size } else { px(0.0) };
+        window.viewport_size().width - self.sidebar_shown_width(window, cx) - dock
+    }
+
+    /// The sidebar shows as an icon rail; its chosen width returns with the room.
+    pub(crate) fn sidebar_rail(&self, window: &Window) -> bool {
+        Density::of(window) <= Density::Compact || self.pane_is_narrow(window)
+    }
+
+    /// The sidebar's width on screen (the rail's, or the user's chosen width).
+    pub(crate) fn sidebar_shown_width(&self, window: &Window, cx: &App) -> Pixels {
+        if self.sidebar_rail(window) { px(SIDEBAR_RAIL_W) } else { self.sidebar.read(cx).width() }
+    }
+
     pub(crate) fn comparing(&self) -> bool {
         self.sync.comparing
     }
@@ -254,39 +277,44 @@ impl Workspace {
     /// Translate a divider drag (window x) into a split ratio, accounting for the
     /// sidebar and any open dock so the divider tracks the cursor.
     pub(crate) fn resize_split(&mut self, x: f32, window: &Window, cx: &mut Context<Self>) {
-        let viewport = f32::from(window.viewport_size().width);
-        let sidebar = f32::from(self.sidebar.read(cx).width());
-        let dock = if self.dock.panel.is_some() { f32::from(self.dock.width) } else { 0.0 };
-        let avail = (viewport - sidebar - dock).max(1.0);
+        let sidebar = f32::from(self.sidebar_shown_width(window, cx));
+        let avail = f32::from(self.center_width(window, cx)).max(1.0);
         let ratio = ((x - sidebar) / avail).clamp(SPLIT_MIN, SPLIT_MAX);
         self.set_split_ratio(ratio, cx);
     }
 
     /// One group's column: its tab strip above its active tab's body, made focusable
     /// by a click anywhere within it.
-    pub(crate) fn render_group_column(&self, g: usize, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_group_column(&self, g: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .flex_1()
             .min_w(px(0.0))
             .min_h(px(0.0))
             .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, _, cx| this.focus_group(g, cx)))
-            .child(self.render_tab_strip(g, cx))
-            .child(self.render_pane_column(&self.groups[g].active_tab().pane, cx))
+            .child(self.render_tab_strip(g, window, cx))
+            .child(self.render_pane_column(&self.groups[g].active_tab().pane, g == self.active_group, window, cx))
             .into_any_element()
     }
 
     /// One pane's body: the welcome screen when it has no remote open, else the
-    /// pane entity, which renders its own action bar + explorer.
-    pub(crate) fn render_pane_column(&self, pane: &Entity<Pane>, cx: &mut Context<Self>) -> AnyElement {
+    /// pane entity, which renders its own action bar + explorer. Only the
+    /// active group's Home takes the keyboard.
+    pub(crate) fn render_pane_column(
+        &self,
+        pane: &Entity<Pane>,
+        active: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if pane.read(cx).open_remote.is_none() {
-            return self.render_welcome(cx).into_any_element();
+            return self.render_welcome(active, window, cx).into_any_element();
         }
         pane.clone().into_any_element()
     }
 
     /// A 1px line with a wider invisible grab zone overlapping both panes (Zed-style).
     pub(crate) fn pane_divider(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div().relative().w(px(1.0)).h_full().flex_shrink_0().bg(rgb(BORDER_MUTED)).child(
+        div().relative().w(px(1.0)).h_full().flex_shrink_0().bg(rgb(BORDER)).child(
             div()
                 .id("pane-split-resize")
                 .absolute()

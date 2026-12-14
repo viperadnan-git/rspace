@@ -51,9 +51,9 @@ impl Workspace {
                         } else {
                             this.mounted.remove(&remote);
                         }
-                        ToastBody::Message { message: ok_msg.into(), danger: false }
+                        ToastBody::message(ok_msg, false)
                     }
-                    Err(e) => ToastBody::Message { message: format!("{e}").into(), danger: true },
+                    Err(e) => ToastBody::message(format!("{e}"), true),
                 };
                 this.resolve_toast(pending, body, true, cx);
             })

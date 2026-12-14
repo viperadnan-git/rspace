@@ -14,7 +14,6 @@ impl Explorer {
         anchor: Point<Pixels>,
         current: Point<Pixels>,
         additive: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match &mut self.marquee {
@@ -25,7 +24,6 @@ impl Explorer {
                 }
                 let base = if additive { self.sel.snapshot().clone() } else { HashSet::new() };
                 self.marquee = Some(Marquee { anchor, current, base });
-                self.start_autoscroll(window, cx);
             }
         }
         self.apply_marquee();
@@ -60,26 +58,10 @@ impl Explorer {
         self.sel.set_to(selected);
     }
 
-    /// Edge-scroll loop for a marquee drag; self-terminates once the band ends
-    /// (autoscroll_tick returns false), since gpui only fires drag-move on motion.
-    fn start_autoscroll(&self, window: &Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(16)).await;
-                let alive = cx
-                    .update(|_, app| this.update(app, |this, cx| this.autoscroll_tick(cx)))
-                    .map(|r| r.unwrap_or(false));
-                if !matches!(alive, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    /// One auto-scroll frame: nudge the list when the cursor sits in an edge zone,
-    /// then re-derive the selection. Returns whether the band is still active.
-    fn autoscroll_tick(&mut self, cx: &mut Context<Self>) -> bool {
+    /// One auto-scroll frame: nudge the list while the cursor sits in an edge zone,
+    /// then re-derive the selection. Returns whether it scrolled, i.e. whether
+    /// another frame is wanted (drag-move only fires on motion).
+    pub(crate) fn autoscroll_tick(&mut self) -> bool {
         let Some(cur_y) = self.marquee.as_ref().map(|m| f32::from(m.current.y)) else {
             return false;
         };
@@ -93,16 +75,15 @@ impl Explorer {
         } else if cur_y > top + height - MARQUEE_EDGE && off_y > -max_y {
             -MARQUEE_SCROLL_STEP
         } else {
-            return true;
+            return false;
         };
         let new_y = (off_y + step).clamp(-max_y, 0.0);
         if (new_y - off_y).abs() < 0.5 {
-            return true;
+            return false;
         }
         st.base_handle.set_offset(Point { x: off.x, y: px(new_y) });
         drop(st);
         self.apply_marquee();
-        cx.notify();
         true
     }
 

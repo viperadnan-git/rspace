@@ -125,8 +125,12 @@ pub struct TextInput {
     masked: bool,
     /// No box chrome (bg/border/padding) — for embedding inline (e.g. a list row).
     bare: bool,
-    /// Validation error: red border + message below; cleared on edit.
+    /// Validation error: red border and ring; `form_field` shows the message.
     error: Option<SharedString>,
+    /// Masked text shown in the clear (the eye toggle).
+    revealed: bool,
+    /// Leading icon, e.g. a search glyph.
+    icon: Option<&'static str>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -139,8 +143,6 @@ pub struct TextInput {
     centered: bool,
     /// Show an inline clear (×) button when focused and non-empty (search fields).
     clearable: bool,
-    /// Control scale, shared with `Button` so a field and a button match.
-    size: ControlSize,
 }
 
 mod element;

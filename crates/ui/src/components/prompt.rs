@@ -77,13 +77,13 @@ impl Render for PromptModal {
             .h(rem(ROW_H))
             .bg(rgba(SELECT))
             .shadow(vec![gpui::BoxShadow {
-                color: rgb(ACCENT).into(),
+                color: rgb(ACCENT_TEXT).into(),
                 offset: point(px(0.0), px(0.0)),
                 blur_radius: px(0.0),
                 spread_radius: px(1.0),
                 inset: true,
             }])
-            .when(self.icon_dir, |r| r.child(file_icon(true)))
+            .when(self.icon_dir, |r| r.child(file_icon("", true)))
             .child(div().flex_grow(1.0).min_w(px(0.0)).child(self.input.clone()))
     }
 }

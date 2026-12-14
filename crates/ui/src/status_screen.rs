@@ -4,27 +4,7 @@ use super::*;
 
 actions!(setup, [SetupSubmit]);
 
-const REPO_URL: &str = "https://github.com/viperadnan-git/rspace";
-
-/// Re-exec the app so a freshly-saved rclone path takes effect from a clean
-/// start (avoids transitioning the daemon/window in place).
-pub(crate) fn relaunch() {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(std::env::args_os().skip(1));
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        let _ = cmd.exec(); // replaces this process on success
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = cmd.spawn();
-        std::process::exit(0);
-    }
-}
+pub(crate) const REPO_URL: &str = "https://github.com/viperadnan-git/rspace";
 
 pub(crate) struct StatusScreen {
     rclone: RcloneStatus,
@@ -87,14 +67,14 @@ impl StatusScreen {
             Some(_) => {}
         }
         self.store.update(|s| s.rclone_path = Some(path));
-        relaunch();
+        cx.restart();
     }
 
     fn check_again(&mut self, cx: &mut Context<Self>) {
         let outdated = matches!(self.rclone, RcloneStatus::Outdated { .. });
         self.error = Some(match rspace_rclone_rc::detect() {
             // From "missing", an outdated find still moves on to its own screen.
-            Ok(found) if found.is_supported() || !outdated => return relaunch(),
+            Ok(found) if found.is_supported() || !outdated => return cx.restart(),
             Ok(found) => format!(
                 "{} — update it, or enter a newer rclone's path below.",
                 rspace_rclone_rc::too_old(&found.version)
@@ -112,47 +92,107 @@ impl StatusScreen {
     }
 }
 
-/// A tinted glyph chip leading the card header — accent when rclone is merely
-/// missing, danger when it's present but won't start.
-fn state_badge(icon: &'static str, tint: u32, soft: u32) -> impl IntoElement {
-    h_flex()
-        .flex_shrink_0()
-        .size(rem(34.0))
-        .justify_center()
-        .rounded_lg()
-        .bg(rgba(soft))
-        .child(svg().path(icon).size(rem(18.0)).text_color(rgb(tint)))
+/// How one step of the rspace → rclone → storage diagram is drawn.
+#[derive(Clone, Copy, PartialEq)]
+enum Link {
+    Ok,
+    Missing,
+    Broken,
 }
 
-/// One numbered step in the install track: ordinal chip, title + caption, and
-/// the step's own action. The text column flexes/wraps (Zed `Callout` idiom) so
-/// long captions never push the action past the card edge.
-fn step_row(n: &'static str, title: &'static str, caption: &'static str, action: impl IntoElement) -> impl IntoElement {
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .gap_2p5()
+/// One box of the diagram with its caption. A `Missing` box is hollow and dashed.
+fn node(inner: impl IntoElement, caption: SharedString, state: Link, tint: Option<u32>) -> impl IntoElement {
+    let hollow = state == Link::Missing;
+    v_flex()
+        .w(rem(64.0))
+        .flex_shrink_0()
         .items_center()
+        .gap(rem(8.0))
         .child(
             h_flex()
+                .size(rem(64.0))
+                .justify_center()
+                .rounded(rem(14.0))
+                .map(|el| {
+                    if hollow {
+                        el.border(px(1.5)).border_dashed().border_color(rgb(BORDER_STRONG))
+                    } else {
+                        el.bg(rgb(INSET)).border_1().border_color(rgb(tint.unwrap_or(BORDER)))
+                    }
+                })
+                .child(inner),
+        )
+        // Captions may be wider than the box; they centre under it without
+        // pushing the links apart.
+        .child(
+            div().w(rem(64.0)).flex().justify_center().child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .text_color(rgb(if hollow { FG_SUBTLE } else { FG_MUTED }))
+                    .child(caption),
+            ),
+        )
+}
+
+/// The line between two boxes, level with the boxes' centres; a broken link
+/// carries an × in the middle.
+fn link(state: Link) -> impl IntoElement {
+    let line = div().w_full().map(|el| match state {
+        Link::Ok => el.border_t(px(1.5)).border_color(rgb(BORDER_STRONG)),
+        Link::Missing => el.border_t(px(1.5)).border_dashed().border_color(rgb(BORDER_STRONG)),
+        Link::Broken => el.border_t(px(1.5)).border_dashed().border_color(rgb(DANGER)),
+    });
+    h_flex().relative().flex_1().mx(rem(12.0)).h(rem(64.0)).self_start().items_center().child(line).when(
+        state == Link::Broken,
+        |el| {
+            el.child(
+                h_flex()
+                    .absolute()
+                    .left(relative(0.5))
+                    .ml(rem(-10.0))
+                    .size(rem(20.0))
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgb(CANVAS))
+                    .child(svg().path("icons/x.svg").size(rem(13.0)).text_color(rgb(DANGER))),
+            )
+        },
+    )
+}
+
+/// One numbered step: a ring with the number, the title, and the step's body.
+fn step(n: &'static str, title: impl Into<SharedString>, body: impl IntoElement) -> impl IntoElement {
+    h_flex()
+        .items_start()
+        .gap(rem(12.0))
+        .child(
+            h_flex()
+                .mt(px(1.0))
+                .size(rem(22.0))
                 .flex_shrink_0()
-                .size(rem(20.0))
                 .justify_center()
                 .rounded_full()
-                .bg(rgba(ACCENT_SOFT))
+                .border_1()
+                .border_color(rgb(BORDER_STRONG))
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(ACCENT))
+                .text_color(rgb(FG_MUTED))
                 .child(n),
         )
         .child(
             v_flex()
-                .min_w_0()
                 .flex_1()
-                .child(div().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(FG)).child(title))
-                .child(div().text_xs().text_color(rgb(FG_MUTED)).child(caption)),
+                .min_w(px(0.0))
+                .gap(rem(8.0))
+                .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(FG)).child(title.into()))
+                .child(body),
         )
-        .child(div().flex_shrink_0().child(action))
+}
+
+fn caption(text: impl Into<SharedString>) -> impl IntoElement {
+    div().text_xs().text_color(rgb(FG_MUTED)).child(text.into())
 }
 
 impl StatusScreen {
@@ -162,197 +202,274 @@ impl StatusScreen {
         cx.notify();
     }
 
-    /// The install (or update) → detect track, shown when no usable rclone was found.
-    fn install_track(&self, update: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    /// rspace → rclone → your storage, with the broken link marked.
+    fn diagram(&self) -> impl IntoElement {
+        let mono = |text: &'static str, color: u32| {
+            div()
+                .font_family(MONO_FONT)
+                .text_size(rem(13.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(color))
+                .child(text)
+        };
+        let storage = v_flex()
+            .gap(rem(6.0))
+            .child(
+                h_flex()
+                    .gap(rem(6.0))
+                    .child(svg().path("icons/drive.svg").size(rem(14.0)).text_color(rgb(FG_MUTED)))
+                    .child(svg().path("icons/dropbox.svg").size(rem(14.0)).text_color(rgb(FG_MUTED))),
+            )
+            .child(
+                h_flex()
+                    .gap(rem(6.0))
+                    .child(svg().path("icons/cloud.svg").size(rem(14.0)).text_color(rgb(FG_MUTED)))
+                    .child(svg().path("icons/server.svg").size(rem(14.0)).text_color(rgb(FG_MUTED))),
+            );
+        let (rclone_state, rclone_tint, rclone_caption, first, second, storage_state): (_, _, SharedString, _, _, _) =
+            match &self.rclone {
+                RcloneStatus::Error { .. } => {
+                    (Link::Ok, Some(DANGER), "Won\u{2019}t start".into(), Link::Ok, Link::Broken, Link::Ok)
+                }
+                RcloneStatus::Outdated { version, .. } => (
+                    Link::Ok,
+                    Some(WARNING),
+                    format!("{}, too old", semver(version)).into(),
+                    Link::Ok,
+                    Link::Missing,
+                    Link::Missing,
+                ),
+                _ => (Link::Missing, None, "Not found".into(), Link::Missing, Link::Missing, Link::Missing),
+            };
+        let rclone_color = if rclone_state == Link::Missing { FG_SUBTLE } else { FG };
+        h_flex()
+            .w(rem(560.0))
+            .max_w_full()
+            .items_start()
+            .child(node(svg().path("logo.svg").size(rem(30.0)).text_color(rgb(FG)), "rspace".into(), Link::Ok, None))
+            .child(link(first))
+            .child(node(mono("rclone", rclone_color), rclone_caption, rclone_state, rclone_tint))
+            .child(link(second))
+            .child(node(storage, "Your storage".into(), storage_state, None))
+    }
+
+    /// Install (or update), then check again.
+    fn install_steps(&self, update: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let install_url = rspace_rclone_rc::INSTALL_URL.to_string();
-        let (title, caption, label) = if update {
-            ("Update rclone", "Install the latest release over the current one.", "Update")
+        let (major, minor, patch) = rspace_rclone_rc::MIN_VERSION;
+        let (title, note): (SharedString, &'static str) = if update {
+            ("Update rclone".into(), "Installs the latest release over the old one.")
         } else {
-            ("Install rclone", "Free and open source. Takes about a minute.", "Install")
+            (
+                format!("Install rclone {major}.{minor}.{patch} or newer").into(),
+                "rclone.org/install \u{00b7} about a minute",
+            )
         };
         v_flex()
-            .w_full()
-            .gap_2()
-            .child(step_row(
+            .gap(rem(18.0))
+            .child(step(
                 "1",
                 title,
-                caption,
-                Button::new("setup-install", label, ButtonStyle::Primary)
-                    .icon("icons/external_link.svg")
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&install_url))),
+                h_flex()
+                    .gap(rem(12.0))
+                    .child(
+                        Button::new("setup-install", "Open install guide", ButtonStyle::Primary)
+                            .icon("icons/external_link.svg")
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&install_url))),
+                    )
+                    .child(caption(note)),
             ))
-            .child(step_row(
+            .child(step(
                 "2",
                 "Let rspace find it",
-                "Scans your PATH and the usual install spots.",
-                Button::new("setup-recheck", "Check again", ButtonStyle::Secondary)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_again(cx))),
+                h_flex()
+                    .gap(rem(12.0))
+                    .child(
+                        Button::new("setup-recheck", "Check again", ButtonStyle::Secondary)
+                            .icon("icons/refresh.svg")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_again(cx))),
+                    )
+                    .when(!update, |el| el.child(caption("Looks in your PATH, Homebrew and ~/.local/bin."))),
             ))
     }
 
-    /// The failure block, shown when rclone is present but the daemon won't start.
+    /// rclone's own message and the two ways forward.
     fn error_block(&self, message: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let copy = message.to_string();
         v_flex()
-            .w_full()
-            .gap_3()
+            .gap(rem(18.0))
+            // A red edge on the left (gpui borders take one colour, so it's a bar).
             .child(
-                div()
-                    .w_full()
-                    .p_3()
+                h_flex()
+                    .items_stretch()
                     .rounded_md()
-                    .bg(rgba(DANGER_SOFT))
-                    .text_xs()
-                    .text_color(rgb(FG))
-                    .child(message.to_string()),
+                    .overflow_hidden()
+                    .bg(rgb(INSET))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .child(div().w(px(3.0)).flex_shrink_0().bg(rgb(DANGER)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .px(rem(12.0))
+                            .py(rem(10.0))
+                            .font_family(MONO_FONT)
+                            .text_xs()
+                            .text_color(rgb(FG))
+                            .child(message.to_string()),
+                    ),
             )
             .child(
-                Button::new("setup-retry", "Try again", ButtonStyle::Primary)
-                    .icon("icons/refresh.svg")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_again(cx))),
+                h_flex()
+                    .gap(rem(8.0))
+                    .child(
+                        Button::new("setup-retry", "Try again", ButtonStyle::Primary)
+                            .icon("icons/refresh.svg")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_again(cx))),
+                    )
+                    .child(
+                        Button::new("setup-copy", "Copy error", ButtonStyle::Secondary)
+                            .icon("icons/copy.svg")
+                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                    ),
             )
     }
 
-    /// The manual-path disclosure shared by both states: a quiet link that opens
-    /// an inline path field with Browse.
+    /// "Installed somewhere else?": a quiet link that opens a path field.
     fn manual_path(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .w_full()
-            .gap_2()
-            .child(divider())
-            .when(!self.show_path, |el| {
-                el.child(
-                    text_link(
-                        "setup-reveal-path",
-                        "Already installed? Set the rclone path",
-                        None,
-                        |this, window, cx| {
-                            this.reveal_path(window, cx);
-                        },
-                        cx,
+        v_flex().pt(rem(14.0)).border_t_1().border_color(rgb(SEPARATOR)).map(|el| {
+            if !self.show_path {
+                return el.child(
+                    h_flex().gap(rem(8.0)).child(caption("Installed somewhere else?")).child(
+                        div()
+                            .id("setup-reveal-path")
+                            .text_xs()
+                            .text_color(rgb(ACCENT_TEXT))
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.reveal_path(window, cx)))
+                            .child("Set the rclone path"),
+                    ),
+                );
+            }
+            el.child(form_field(
+                "Path to the rclone binary",
+                "",
+                false,
+                self.error.clone(),
+                h_flex()
+                    .gap(rem(8.0))
+                    .child(div().flex_1().min_w(px(0.0)).child(self.path_input.clone()))
+                    .child(
+                        Button::new("setup-browse", "Browse\u{2026}", ButtonStyle::Secondary)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.browse(cx))),
                     )
-                    .text_xs(),
-                )
-            })
-            .when(self.show_path, |el| {
-                el.child(
-                    v_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(div().text_xs().text_color(rgb(FG_MUTED)).child("Path to the rclone binary"))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .gap_2()
-                                .items_center()
-                                .child(div().flex_1().min_w(px(0.0)).child(self.path_input.clone()))
-                                .child(
-                                    Button::new("setup-browse", "Browse\u{2026}", ButtonStyle::Secondary)
-                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.browse(cx))),
-                                )
-                                .child(
-                                    Button::new("setup-save", "Use", ButtonStyle::Primary)
-                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.do_submit(cx))),
-                                ),
-                        )
-                        .when_some(self.error.clone(), |el, e| {
-                            el.child(div().text_xs().text_color(rgb(DANGER)).child(e))
-                        }),
-                )
-            })
+                    .child(
+                        Button::new("setup-save", "Use", ButtonStyle::Primary)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.do_submit(cx))),
+                    ),
+            ))
+        })
     }
+}
+
+/// "rclone v1.68.2" → "1.68.2".
+fn semver(version: &str) -> &str {
+    version.trim_start_matches("rclone").trim().trim_start_matches('v')
 }
 
 impl Render for StatusScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         focus_once(&mut self.focused, &self.focus_handle, window, cx);
-
-        let (badge, heading, sub): (_, SharedString, SharedString) = match &self.rclone {
+        let (major, minor, patch) = rspace_rclone_rc::MIN_VERSION;
+        let (heading, sub): (SharedString, SharedString) = match &self.rclone {
             RcloneStatus::Error { .. } => (
-                state_badge("icons/alert.svg", DANGER, DANGER_SOFT),
-                "rclone won't start".into(),
-                "It's installed, but the background service failed to launch.".into(),
+                "rclone won\u{2019}t start".into(),
+                "rclone is installed, but its background service quit while starting. rclone said:".into(),
             ),
             RcloneStatus::Outdated { path, version } => (
-                state_badge("icons/alert.svg", DANGER, DANGER_SOFT),
                 "rclone is out of date".into(),
-                format!("{} ({path}).", rspace_rclone_rc::too_old(version)).into(),
+                format!(
+                    "rspace found rclone {} at {path}. It needs {major}.{minor}.{patch} or newer.",
+                    semver(version)
+                )
+                .into(),
             ),
             _ => (
-                state_badge("icons/rclone.svg", ACCENT, ACCENT_SOFT),
-                "Connect rclone".into(),
-                "Point rspace at rclone once — then your remotes show up here.".into(),
+                "rspace needs rclone".into(),
+                "rclone is the free, open-source tool that talks to your storage. Install it once and rspace drives it for you."
+                    .into(),
             ),
         };
-
-        let card_header = h_flex().w_full().min_w_0().gap_3().items_center().child(badge).child(
-            v_flex()
-                .min_w_0()
-                .flex_1()
-                .child(
-                    div()
-                        .text_size(rem(17.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(FG))
-                        .child(heading),
-                )
-                .child(div().text_xs().text_color(rgb(FG_MUTED)).child(sub)),
-        );
-
         let body = match &self.rclone {
             RcloneStatus::Error { message } => self.error_block(message, cx).into_any_element(),
-            RcloneStatus::Outdated { .. } => self.install_track(true, cx).into_any_element(),
-            _ => self.install_track(false, cx).into_any_element(),
+            RcloneStatus::Outdated { .. } => self.install_steps(true, cx).into_any_element(),
+            _ => self.install_steps(false, cx).into_any_element(),
         };
-
-        let card = v_flex()
-            .w_full()
-            .max_w(rem(460.0))
-            .min_w_0()
-            .gap_2p5()
-            .p_3()
-            .rounded_lg()
-            .bg(rgb(ELEVATED))
-            .border_1()
-            .border_color(rgb(BORDER_MUTED))
-            .shadow_lg()
-            .overflow_x_hidden()
-            .child(card_header)
-            .child(body)
-            .child(self.manual_path(cx));
-
-        let footer = h_flex().w_full().justify_center().pb_8().child(
-            text_link(
-                "gh-link",
-                "viperadnan-git/rspace",
-                Some("icons/github.svg"),
-                |_, _, cx| cx.open_url(REPO_URL),
-                cx,
-            )
-            .tooltip(tooltip_text(REPO_URL))
-            .text_xs(),
-        );
-
+        let lead = if window.is_fullscreen() { 12.0 } else { TITLE_BAR_LEAD };
+        let title_bar = h_flex()
+            .h(px(TITLE_BAR_H))
+            .flex_shrink_0()
+            .pl(px(lead))
+            .gap(rem(6.0))
+            .bg(rgb(INSET))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(svg().path("logo.svg").size(rem(15.0)).text_color(rgb(FG)))
+            .child(div().text_sm().font_weight(gpui::FontWeight::BOLD).text_color(rgb(FG)).child("rspace"));
         v_flex()
             .size_full()
-            .bg(rgb(INSET))
+            .bg(rgb(CANVAS))
             .text_color(rgb(FG))
             .key_context("Setup")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::submit))
+            .child(title_bar)
             .child(
                 v_flex()
                     .id("setup-scroll")
                     .flex_1()
                     .min_h(px(0.0))
+                    .overflow_y_scroll()
                     .items_center()
-                    .justify_center()
-                    .gap_4()
-                    .p_5()
-                    .pt_2()
-                    .overflow_y_scroll() // ponytail: justify_center clips top when content > viewport, but onboarding fits; scroll is the backstop
-                    .child(brand_mark())
-                    .child(card),
+                    .px(rem(32.0))
+                    .pt(rem(40.0))
+                    .pb(rem(20.0))
+                    .gap(rem(28.0))
+                    .child(self.diagram())
+                    .child(
+                        v_flex()
+                            .w(rem(560.0))
+                            .max_w_full()
+                            .gap(rem(22.0))
+                            .child(
+                                v_flex()
+                                    .gap(rem(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(rem(22.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(rgb(FG))
+                                            .child(heading),
+                                    )
+                                    .child(div().text_sm().line_height(rem(21.0)).text_color(rgb(FG_MUTED)).child(sub)),
+                            )
+                            .child(body)
+                            .child(self.manual_path(cx)),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("gh-link")
+                            .text_xs()
+                            .text_color(rgb(FG_SUBTLE))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(rgb(FG_MUTED)))
+                            .tip(REPO_URL)
+                            .on_click(|_, _, cx| cx.open_url(REPO_URL))
+                            .child("viperadnan-git/rspace"),
+                    ),
             )
-            .child(footer)
     }
 }

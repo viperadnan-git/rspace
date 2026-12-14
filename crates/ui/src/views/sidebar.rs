@@ -4,16 +4,18 @@
 use super::*;
 
 impl Workspace {
-    pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .relative()
-            .w(self.sidebar.read(cx).width())
+            .w(self.sidebar_shown_width(window, cx))
             .flex_shrink_0()
             .overflow_hidden()
             .bg(rgb(INSET))
             .border_r_1()
-            .border_color(rgb(BORDER_MUTED))
-            .child(self.resize_handle("sidebar-resize", ResizeTarget::Sidebar, cx))
+            .border_color(rgb(BORDER))
+            .when(!self.sidebar_rail(window), |el| {
+                el.child(self.resize_handle("sidebar-resize", ResizeTarget::Sidebar, cx))
+            })
             .child(self.sidebar.clone())
     }
 }

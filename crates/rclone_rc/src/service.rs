@@ -145,6 +145,11 @@ impl Service {
         rx.await.map_err(|_| ServiceError::Cancelled)?
     }
 
+    /// [`Self::shutdown`] from a thread outside the runtime (the UI's quit hook).
+    pub fn shutdown_blocking(&self) {
+        self.handle.block_on(self.shutdown());
+    }
+
     /// Bounded like the signal path: a hung unmount (dead NFS server) or a
     /// daemon that won't exit must not stall quit indefinitely.
     pub async fn shutdown(&self) {

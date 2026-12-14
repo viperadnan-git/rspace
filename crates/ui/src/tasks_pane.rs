@@ -4,7 +4,7 @@
 //! [`Workspace`]; this reaches them through the weak handle. It reads the shared
 //! [`Jobs`] entity and re-renders when it changes.
 
-use gpui::{Entity, WeakEntity};
+use gpui::{Entity, PathBuilder, WeakEntity, canvas};
 
 use super::*;
 
@@ -31,9 +31,12 @@ impl TasksPane {
 
     // --- selection ------------------------------------------------------------
 
-    /// Job ids in render order (newest first), for shift-range and select-all.
+    /// Job ids in render order (running, then finished; newest first in each),
+    /// for shift-range and select-all.
     fn ordered_ids(&self, cx: &App) -> Vec<usize> {
-        self.jobs.read(cx).items().iter().rev().map(|j| j.id).collect()
+        let (running, finished): (Vec<&Job>, Vec<&Job>) =
+            self.jobs.read(cx).items().iter().rev().partition(|j| !j.done);
+        running.into_iter().chain(finished).map(|j| j.id).collect()
     }
 
     fn select_only(&mut self, id: usize, cx: &mut Context<Self>) {
@@ -67,33 +70,41 @@ impl TasksPane {
 
     // --- rendering ------------------------------------------------------------
 
-    fn target_chip(
-        &self,
-        el_id: SharedString,
-        target: JobTarget,
-        label: impl Into<SharedString>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let full_path = format!("{}:{}", target.remote, target.path);
+    fn target_chip(&self, el_id: SharedString, target: JobTarget, cx: &mut Context<Self>) -> Stateful<Div> {
+        let full_path = target.location();
+        let label = target.name.clone();
+        // The negative margin keeps the text on the route line's edge; the padding is only the hover pill.
         div()
             .id(el_id)
             .min_w(px(0.0))
+            .ml(px(-4.0))
             .px_1()
             .rounded_md()
-            .truncate()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            // Middle, so a long file name keeps its extension.
+            .text_ellipsis_middle()
             .cursor_pointer()
             .hover(|s| s.bg(rgba(OVERLAY)))
-            .tooltip(tooltip_text(full_path))
+            .tip(full_path)
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 let target = target.clone();
                 this.workspace.update(cx, |ws, cx| ws.reveal_target(target, window, cx)).ok();
             }))
-            .child(label.into())
+            .child(label)
     }
 
-    fn job_row(&self, job: &Job, selected: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// One task: a fixed-height row of aligned columns — status, name over route,
+    /// progress, amount, rate, action. `narrow` folds amount and rate into the
+    /// progress column.
+    fn job_row(&self, job: &Job, selected: bool, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let id = job.id;
+        let key = SharedString::from(format!("job-{id}"));
+        let (bytes, total) = (job.bytes, job.total);
+        let pct = (total > 0).then(|| (bytes as f64 / total as f64).clamp(0.0, 1.0) as f32);
+        let time = human_duration(job.elapsed_ms);
+        let size = |b: u64| human_size(b as i64);
         let status = if job.cancelled {
             TaskStatus::Cancelled
         } else if let Some(err) = &job.error {
@@ -103,183 +114,189 @@ impl TasksPane {
         } else {
             TaskStatus::Running
         };
-        let (can_retry, can_remove) = (job.done && job.error.is_some(), job.done);
-        let action_button = move |suffix: &str, svg_icon: &'static str, tip: &'static str| {
-            icon_button(SharedString::from(format!("{suffix}-{id}")), svg_icon, tip).tooltip(tooltip_text(tip))
-        };
-        // Cancel lives in the row's right-click menu, not as an inline button.
-        // Inner controls swallow the left press so they don't also change selection.
-        let actions = h_flex()
-            .flex_shrink_0()
-            .gap_0p5()
-            .items_center()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
-            .when(can_retry, |el| {
-                el.child(action_button("retry", "icons/refresh.svg", "Retry").on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        this.workspace.update(cx, |ws, cx| ws.retry_job(id, cx)).ok();
-                    },
-                )))
-            })
-            .when(can_remove, |el| {
-                el.child(action_button("clear", "icons/trash.svg", "Remove").on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        this.workspace.update(cx, |ws, cx| ws.clear_job(id, cx)).ok();
-                    },
-                )))
-            })
-            .into_any_element();
-        let data = RowData {
-            key: SharedString::from(format!("job-{id}")),
-            verb: job.verb.clone(),
-            targets: job.targets.clone(),
-            status,
-            bytes: job.bytes,
-            total: job.total,
-            speed: job.speed,
-            transfers: job.transfers,
-            total_transfers: job.total_transfers,
-            removed: job.removed,
-            elapsed_ms: job.elapsed_ms,
-            failed_files: job.failed_files.clone(),
-            id,
-            selected,
-        };
-        self.task_row(data, actions, cx)
-    }
-
-    fn task_row(&self, d: RowData, actions: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        let RowData {
-            key,
-            verb,
-            targets,
-            status,
-            bytes,
-            total,
-            speed,
-            transfers,
-            total_transfers,
-            removed,
-            elapsed_ms,
-            failed_files,
-            id,
-            selected,
-        } = d;
-        let pct = if total > 0 { (bytes as f64 / total as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
-        let time = human_duration(elapsed_ms);
-        let head = targets.last();
-        let name = head.map(|t| t.name.clone()).unwrap_or_default();
 
         let icon: AnyElement = match &status {
-            TaskStatus::Running => {
-                spinner(SharedString::from(format!("{key}-spin")), px(15.0), ACCENT).into_any_element()
-            }
-            TaskStatus::Done => {
-                svg().path("icons/check.svg").size(rem(15.0)).text_color(rgb(SUCCESS)).into_any_element()
-            }
-            TaskStatus::Cancelled => {
-                svg().path("icons/x.svg").size(rem(15.0)).text_color(rgb(FG_MUTED)).into_any_element()
-            }
-            TaskStatus::Failed(_) => {
-                svg().path("icons/alert.svg").size(rem(15.0)).text_color(rgb(DANGER)).into_any_element()
-            }
+            TaskStatus::Running => progress_ring(pct).into_any_element(),
+            TaskStatus::Done => status_icon("icons/circle_check.svg", SUCCESS),
+            TaskStatus::Failed(_) => status_icon("icons/circle_alert.svg", DANGER),
+            TaskStatus::Cancelled => status_icon("icons/ban.svg", FG_SUBTLE),
         };
 
-        let (primary, primary_color, secondary): (SharedString, u32, String) = match &status {
-            TaskStatus::Running if total > 0 => {
-                let speed_s =
-                    if speed > 0.0 { format!(" · {}/s", human_size(speed as i64)) } else { Default::default() };
-                let eta = if speed > 0.0 && total > bytes {
-                    format!(" · {} left", human_duration(((total - bytes) as f64 / speed * 1000.0) as u64))
-                } else {
-                    Default::default()
-                };
-                let files = if total_transfers > 1 {
-                    format!(" · {transfers}/{total_transfers} files")
-                } else {
-                    Default::default()
-                };
-                (
-                    format!("{}%", (pct * 100.0).round() as u32).into(),
-                    FG,
-                    format!(
-                        "{verb} · {} of {}{speed_s}{eta}{files}",
-                        human_size(bytes as i64),
-                        human_size(total as i64)
-                    ),
-                )
-            }
-            TaskStatus::Running if bytes == 0 && removed > 0 => {
-                (format!("{removed} removed").into(), FG, format!("{verb} · running…"))
-            }
-            TaskStatus::Running if bytes == 0 => ("…".into(), FG, format!("{verb} · starting…")),
-            TaskStatus::Running => (human_size(bytes as i64).into(), FG, format!("{verb} · starting…")),
-            TaskStatus::Done if total_transfers > 1 => (
-                format!("{total_transfers} files").into(),
-                FG_SUBTLE,
-                format!("{verb} · {} · {time}", human_size(total as i64)),
-            ),
-            TaskStatus::Done if total > 0 => (human_size(total as i64).into(), FG_SUBTLE, format!("{verb} · {time}")),
-            TaskStatus::Done if removed > 0 => {
-                (format!("{removed} removed").into(), FG_SUBTLE, format!("{verb} · {time}"))
-            }
-            TaskStatus::Done => ("Done".into(), FG_SUBTLE, format!("{verb} · {time}")),
-            TaskStatus::Cancelled if total > 0 => (
-                "Cancelled".into(),
-                FG_MUTED,
-                format!("{verb} · {} of {} · {time}", human_size(bytes as i64), human_size(total as i64)),
-            ),
-            TaskStatus::Cancelled => ("Cancelled".into(), FG_MUTED, format!("{verb} · cancelled · {time}")),
-            TaskStatus::Failed(_) => ("Failed".into(), DANGER, String::new()),
+        // Line 2: the route, or for a failure the end of rclone's message — it
+        // leads with paths and ends with the cause. Full text and failing files on hover.
+        let files = if !job.done && job.total_transfers > 1 {
+            format!(" \u{b7} {} of {} files", job.transfers, job.total_transfers)
+        } else {
+            String::new()
         };
-
-        let wash = match &status {
-            TaskStatus::Failed(_) => Some((DANGER_SOFT, 1.0_f32)),
-            TaskStatus::Running if total > 0 => Some((ACCENT_SOFT, pct)),
-            TaskStatus::Cancelled if total > 0 => Some((OVERLAY, pct)),
-            _ => None,
-        };
-
-        let secondary_line: AnyElement = match &status {
+        let line2: AnyElement = match &status {
             TaskStatus::Failed(msg) => {
-                // rclone's summary, then the first few failing files.
-                const SHOWN: usize = 3;
-                let more = failed_files.len().saturating_sub(SHOWN);
-                v_flex()
-                    .w_full()
+                let mut tip = msg.to_string();
+                for f in job.failed_files.iter().filter(|f| f.name.as_str() != msg.as_str()) {
+                    tip.push_str(&format!("\n{}: {}", f.name, f.error));
+                }
+                div()
+                    .id(SharedString::from(format!("{key}-err")))
                     .min_w(px(0.0))
-                    .text_xs()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_start()
                     .text_color(rgb(DANGER))
+                    .tip(tip)
                     .child(msg.clone())
-                    .children(failed_files.iter().take(SHOWN).map(|f| {
-                        div()
-                            .w_full()
-                            .min_w(px(0.0))
-                            .truncate()
-                            .text_color(rgb(FG_MUTED))
-                            .child(format!("{}: {}", f.name, f.error))
-                    }))
-                    .when(more > 0, |el| el.child(div().text_color(rgb(FG_SUBTLE)).child(format!("and {more} more"))))
                     .into_any_element()
             }
             _ => div()
-                .w_full()
                 .min_w(px(0.0))
                 .truncate()
-                .text_xs()
                 .text_color(rgb(FG_SUBTLE))
-                .child(secondary)
+                .child(format!("{}{files}", route(&job.verb, &job.targets)))
                 .into_any_element(),
         };
 
-        v_flex()
-            .relative()
+        // The status word (when there's no bar) and its colour, then the amount and
+        // rate columns, each a (top, bottom) pair.
+        let left = (job.speed > 0.0 && total > bytes).then(|| eta((total - bytes) as f64 / job.speed));
+        let speed = if job.speed > 0.0 { format!("{}/s", size(job.speed as u64)) } else { String::new() };
+        let none = || (String::new(), String::new());
+        let ((word, word_color), amount, rate) = match &status {
+            TaskStatus::Running if pct.is_some() => {
+                ((String::new(), FG), (size(bytes), format!("of {}", size(total))), (speed, left.unwrap_or_default()))
+            }
+            TaskStatus::Running if bytes == 0 && job.removed > 0 => {
+                ((format!("{} removed", job.removed), FG_MUTED), none(), none())
+            }
+            TaskStatus::Running if bytes == 0 => (("Starting\u{2026}".into(), FG_SUBTLE), none(), none()),
+            TaskStatus::Running => ((size(bytes), FG_MUTED), none(), (speed, String::new())),
+            TaskStatus::Done => {
+                let n = job.total_transfers;
+                let amount = if total > 0 {
+                    (size(total), if n > 1 { format!("{n} files") } else { String::new() })
+                } else if job.removed > 0 {
+                    (format!("{} removed", job.removed), String::new())
+                } else {
+                    // rclone counts nothing when it moves a whole folder in one
+                    // server-side step, or when a copy finds nothing to send.
+                    match job.verb.as_ref() {
+                        "Move" if job.total_transfers == 0 => ("Moved in place".into(), String::new()),
+                        "Copy" if job.total_transfers == 0 => ("Nothing to copy".into(), String::new()),
+                        _ => none(),
+                    }
+                };
+                ((String::new(), FG_SUBTLE), amount, (String::new(), format!("took {time}")))
+            }
+            TaskStatus::Cancelled => {
+                let word = pct.map_or("Cancelled".into(), |p| format!("Cancelled at {}%", (p * 100.0).round() as u32));
+                let amount = if total > 0 { (size(bytes), format!("of {}", size(total))) } else { none() };
+                ((word, FG_MUTED), amount, (String::new(), format!("after {time}")))
+            }
+            TaskStatus::Failed(_) => {
+                let n = job.failed_files.len();
+                ((if n > 1 { format!("{n} failed") } else { "Failed".into() }, DANGER), none(), none())
+            }
+        };
+
+        let progress = match (matches!(status, TaskStatus::Running), pct) {
+            (true, Some(p)) => h_flex()
+                .w_full()
+                .gap(rem(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .h(rem(4.0))
+                        .rounded_full()
+                        .bg(rgb(SEPARATOR_ELEVATED))
+                        .child(div().h_full().w(relative(p)).rounded_full().bg(rgb(ACCENT_TEXT))),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .min_w(rem(32.0))
+                        .text_right()
+                        .text_color(rgb(FG))
+                        .child(format!("{}%", (p * 100.0).round() as u32)),
+                )
+                .into_any_element(),
+            _ => div().truncate().text_color(rgb(word_color)).child(word).into_any_element(),
+        };
+        let pair = |w: f32, (top, bottom): (String, String)| {
+            v_flex()
+                .w(rem(w))
+                .flex_shrink_0()
+                .gap(px(2.0))
+                .items_end()
+                .child(div().text_color(rgb(FG_MUTED)).child(top))
+                .child(div().text_color(rgb(FG_SUBTLE)).child(bottom))
+        };
+        // Narrow: the rate (running) or amount (finished) moves under the progress.
+        let folded = {
+            let parts = if matches!(status, TaskStatus::Running) {
+                [rate.0.clone(), rate.1.clone()]
+            } else {
+                [amount.0.clone(), rate.1.clone()]
+            };
+            parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")
+        };
+
+        let action = |suffix: &str, icon: &'static str, tip: &'static str| {
+            icon_button(SharedString::from(format!("{suffix}-{id}")), icon, tip).tip(tip)
+        };
+        let target = job.targets.last().cloned();
+        let actions = h_flex()
+            .w(rem(48.0))
+            .flex_shrink_0()
+            .justify_end()
+            // Inner controls swallow the left press so they don't also change selection.
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
+            .map(|el| match &status {
+                TaskStatus::Running => el.child(action("cancel", "icons/x.svg", "Cancel").on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.workspace.update(cx, |ws, cx| ws.request_cancel_job(id, cx)).ok();
+                    },
+                ))),
+                TaskStatus::Failed(_) => el.child(action("retry", "icons/rotate_ccw.svg", "Retry").on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.workspace.update(cx, |ws, cx| ws.retry_job(id, cx)).ok();
+                    }),
+                )),
+                _ => el.when_some(target.clone(), |el, t| {
+                    let tip = if t.is_local() { crate::SHOW_IN_FILE_MANAGER } else { "Show in rspace" };
+                    el.child(action("reveal", "icons/folder_open.svg", tip).on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            let t = t.clone();
+                            this.workspace.update(cx, |ws, cx| ws.reveal_target(t, window, cx)).ok();
+                        },
+                    )))
+                }),
+            });
+
+        let failed = matches!(status, TaskStatus::Failed(_));
+        h_flex()
+            .id(key.clone())
             .w_full()
-            .px_3()
-            .py_2()
-            .gap_0p5()
-            .when(selected, |el| el.bg(rgba(SELECT_MUTED)))
-            // stop propagation so the outer empty-space handler doesn't clear selection
+            .h(rem(TASK_ROW_H))
+            .border_b_1()
+            .border_color(rgb(SEPARATOR))
+            .flex_shrink_0()
+            .pl(rem(12.0))
+            .pr(rem(8.0))
+            .gap(rem(16.0))
+            .items_center()
+            .text_xs()
+            // Tight leading, inherited by every column, so both lines sit evenly
+            // between the separators.
+            .line_height(relative(1.2))
+            .font_features(tabular_nums())
+            .map(|el| {
+                if selected {
+                    el.bg(rgba(SELECT))
+                } else if failed {
+                    el.bg(rgba(DANGER_SOFT))
+                } else {
+                    el.hover(|s| s.bg(rgba(OVERLAY)))
+                }
+            })
+            // Stop propagation so the list's empty-space handler doesn't clear selection.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -312,72 +329,165 @@ impl TasksPane {
                     cx.notify();
                 }),
             )
-            .when_some(wash, |el, (color, frac)| {
-                el.child(div().absolute().top_0().bottom_0().left_0().w(relative(frac)).bg(rgba(color)))
-            })
+            .child(h_flex().w(rem(16.0)).flex_shrink_0().justify_center().child(icon))
             .child(
-                h_flex()
-                    .relative()
-                    .w_full()
-                    .gap_1p5()
-                    .items_center()
-                    .child(div().flex_shrink_0().child(icon))
-                    .child(h_flex().flex_1().min_w(px(0.0)).text_color(rgb(FG)).children(
-                        head.map(|t| self.target_chip(SharedString::from(format!("{key}-name")), t.clone(), name, cx)),
-                    ))
-                    .child(div().flex_shrink_0().text_xs().text_color(rgb(primary_color)).child(primary))
-                    .child(actions),
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(2.0))
+                    .child(
+                        h_flex().min_w(px(0.0)).text_sm().text_color(rgb(FG)).children(
+                            target.map(|t| self.target_chip(SharedString::from(format!("{key}-name")), t, cx)),
+                        ),
+                    )
+                    .child(line2),
             )
-            .child(secondary_line)
+            .child(
+                v_flex()
+                    .w(rem(168.0))
+                    .flex_shrink_0()
+                    .gap(px(2.0))
+                    .child(progress)
+                    .when(narrow && !folded.is_empty(), |el| {
+                        el.child(div().truncate().text_color(rgb(FG_SUBTLE)).child(folded))
+                    }),
+            )
+            .when(!narrow, |el| el.child(pair(104.0, amount)).child(pair(92.0, rate)))
+            .child(actions)
             .into_any_element()
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let jobs = self.jobs.read(cx);
+        let running: Vec<&Job> = jobs.items().iter().filter(|j| !j.done).collect();
+        let speed: f64 = running.iter().map(|j| j.speed).sum();
+        let remaining: u64 = running.iter().map(|j| j.total.saturating_sub(j.bytes)).sum();
+        let summary = match running.len() {
+            0 => String::new(),
+            n if speed > 0.0 && remaining > 0 => {
+                format!("{n} running, {}/s, about {}", human_size(speed as i64), eta(remaining as f64 / speed))
+            }
+            n => format!("{n} running"),
+        };
+        let has_finished = jobs.has_finished();
+        h_flex()
+            .w_full()
+            .flex_shrink_0()
+            .h(px(PANE_HEADER_H))
+            .gap(rem(12.0))
+            .items_center()
+            .pl(rem(12.0))
+            .pr(rem(8.0))
+            .border_b_1()
+            .border_color(rgb(SEPARATOR))
+            .text_xs()
+            .child(div().text_color(rgb(FG_MUTED)).font_weight(gpui::FontWeight::MEDIUM).child("Tasks"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .font_features(tabular_nums())
+                    .text_color(rgb(FG_SUBTLE))
+                    .child(summary),
+            )
+            .when(has_finished, |el| {
+                el.child(
+                    icon_button("clear-finished", "icons/trash.svg", "Clear finished").tip("Clear finished").on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.workspace.update(cx, |ws, cx| ws.request_clear_finished(cx)).ok();
+                        }),
+                    ),
+                )
+            })
+            .child(icon_button("tasks-close", "icons/x.svg", "Close").tip("Close").on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.workspace.update(cx, |ws, cx| ws.show_tasks(false, cx)).ok();
+                },
+            )))
     }
 }
 
 impl Render for TasksPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Self-heal the selection: drop ids whose jobs are gone (cleared/retried).
         let live: HashSet<usize> = self.jobs.read(cx).items().iter().map(|j| j.id).collect();
         self.sel.retain(|id| live.contains(id));
 
-        let n = self.jobs.read(cx).items().len();
-        if n == 0 {
-            return centered("No tasks", FG_SUBTLE).into_any_element();
+        // Combined progress of the running tasks, drawn on the dock's top edge.
+        let (bytes, total) = self
+            .jobs
+            .read(cx)
+            .items()
+            .iter()
+            .filter(|j| !j.done)
+            .fold((0u64, 0u64), |(b, t), j| (b + j.bytes, t + j.total));
+        let share = (total > 0).then(|| (bytes as f32 / total as f32).clamp(0.0, 1.0));
+        let narrow =
+            self.workspace.upgrade().is_some_and(|ws| f32::from(ws.read(cx).center_width(window, cx)) < TASKS_WIDE_MIN);
+
+        // Newest first, running above finished, each under its own label.
+        let jobs: Vec<Job> = self.jobs.read(cx).items().iter().rev().cloned().collect();
+        let (running, finished): (Vec<&Job>, Vec<&Job>) = jobs.iter().partition(|j| !j.done);
+        let label = |text: &'static str| {
+            h_flex()
+                .h(rem(28.0))
+                .flex_shrink_0()
+                .items_end()
+                .px(rem(12.0))
+                .pb(rem(6.0))
+                .text_xs()
+                .border_b_1()
+                .border_color(rgb(SEPARATOR))
+                .text_color(rgb(FG_SUBTLE))
+                .child(text)
+                .into_any_element()
+        };
+        let mut rows: Vec<AnyElement> = Vec::with_capacity(jobs.len() + 2);
+        if !running.is_empty() {
+            rows.push(label("Running"));
+            rows.extend(running.iter().map(|j| self.job_row(j, self.sel.contains(&j.id), narrow, cx)));
         }
-        // Clone per row to avoid holding the borrow across the loop body.
-        let rows: Vec<AnyElement> = (0..n)
-            .rev()
-            .map(|i| {
-                let job = self.jobs.read(cx).items()[i].clone();
-                let selected = self.sel.contains(&job.id);
-                div()
-                    .border_b_1()
-                    .border_color(rgb(BORDER_MUTED))
-                    .child(self.job_row(&job, selected, cx))
-                    .into_any_element()
-            })
-            .collect();
+        if !finished.is_empty() {
+            rows.push(label("Finished"));
+            rows.extend(finished.iter().map(|j| self.job_row(j, self.sel.contains(&j.id), narrow, cx)));
+        }
+        let body = if jobs.is_empty() {
+            centered("No tasks", FG_SUBTLE).into_any_element()
+        } else {
+            v_flex()
+                .id("tasks")
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
+                // Row handlers stop propagation, so this only sees empty space.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.clear(cx);
+                    }),
+                )
+                .children(rows)
+                .into_any_element()
+        };
         v_flex()
-            .id("tasks")
+            .relative()
+            .flex_1()
+            .min_h(px(0.0))
             .track_focus(&self.focus)
             .key_context("Tasks")
             .on_action(cx.listener(Self::select_all))
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_y_scroll()
-            // focus so Select-all routes here; row handlers stop propagation so clicks there skip this
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    this.focus.focus(window, cx);
-                    this.clear(cx);
-                }),
-            )
-            .children(rows)
-            .into_any_element()
+            .child(self.header(cx))
+            .child(body)
+            .when_some(share, |el, share| {
+                el.child(
+                    div().absolute().top(px(-1.0)).left(px(0.0)).h(px(2.0)).w(relative(share)).bg(rgb(ACCENT_TEXT)),
+                )
+            })
     }
 }
 
-/// Status of a task row.
 enum TaskStatus {
     Running,
     Done,
@@ -385,20 +495,90 @@ enum TaskStatus {
     Failed(SharedString),
 }
 
-struct RowData {
-    key: SharedString,
-    /// Operation name shown as a badge on line 2 (Copy, Move, Delete…).
-    verb: SharedString,
-    targets: Vec<JobTarget>,
-    status: TaskStatus,
-    bytes: u64,
-    total: u64,
-    speed: f64,
-    transfers: u64,
-    total_transfers: u64,
-    removed: u64,
-    elapsed_ms: u64,
-    failed_files: std::rc::Rc<[rspace_rclone_rc::Transfer]>,
-    id: usize,
-    selected: bool,
+fn status_icon(path: &'static str, color: u32) -> AnyElement {
+    svg().path(path).size(rem(16.0)).flex_shrink_0().text_color(rgb(color)).into_any_element()
+}
+
+/// A 16px ring that fills clockwise with `frac`; a short grey arc before rclone
+/// reports a size.
+fn progress_ring(frac: Option<f32>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let side = f32::from(bounds.size.width.min(bounds.size.height));
+            let (r, stroke) = (side * 6.5 / 16.0, side * 2.0 / 16.0);
+            let c = bounds.center();
+            let at = |turn: f32| {
+                let a = turn * std::f32::consts::TAU;
+                point(c.x + px(r * a.sin()), c.y - px(r * a.cos()))
+            };
+            let radii = point(px(r), px(r));
+            let mut arc = |from: f32, to: f32, color: u32| {
+                let mut b = PathBuilder::stroke(px(stroke));
+                b.move_to(at(from));
+                // Two halves, so a full turn is still two well-defined arcs.
+                let mid = from + (to - from) / 2.0;
+                b.arc_to(radii, px(0.0), false, true, at(mid));
+                b.arc_to(radii, px(0.0), false, true, at(to));
+                if let Ok(path) = b.build() {
+                    window.paint_path(path, rgb(color));
+                }
+            };
+            arc(0.0, 0.999, SEPARATOR_ELEVATED);
+            match frac {
+                Some(f) if f > 0.0 => arc(0.0, f.min(0.999), ACCENT_TEXT),
+                Some(_) => {}
+                None => arc(0.0, 0.25, FG_SUBTLE),
+            }
+        },
+    )
+    .size(rem(16.0))
+    .flex_shrink_0()
+}
+
+/// Coarse time remaining; seconds only near the end.
+fn eta(secs: f64) -> String {
+    let s = secs.ceil() as u64;
+    match s {
+        0..60 => format!("{s}s left"),
+        60..3600 => format!("{} min left", s.div_ceil(60)),
+        _ => format!("{}h {}m left", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// "Copy gdrive → nas" across remotes, "Delete in nas" within one.
+fn route(verb: &str, targets: &[JobTarget]) -> String {
+    match targets {
+        [src, dst, ..] if src.remote != dst.remote => format!("{verb} {} \u{2192} {}", src.place(), dst.place()),
+        [t, ..] => format!("{verb} in {}", t.remote),
+        [] => verb.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eta_is_coarse() {
+        assert_eq!(eta(4.2), "5s left");
+        assert_eq!(eta(61.0), "2 min left");
+        assert_eq!(eta(3600.0 * 2.0 + 300.0), "2h 5m left");
+    }
+
+    #[test]
+    fn route_names_both_remotes_only_across_remotes() {
+        let t = |remote: &str| JobTarget::new("a", remote.into(), "a".into(), false);
+        assert_eq!(route("Copy", &[t("gdrive"), t("nas")]), "Copy gdrive \u{2192} nas");
+        assert_eq!(route("Move", &[t("nas"), t("nas")]), "Move in nas");
+        assert_eq!(route("Delete", &[t("nas")]), "Delete in nas");
+    }
+
+    #[test]
+    fn download_routes_to_its_local_folder() {
+        let src = JobTarget::new("a.jpg", "gdrive".into(), "photos/a.jpg".into(), false);
+        let dst = JobTarget::local("a.jpg", "/Users/me/Downloads/a.jpg".into(), false);
+        assert_eq!(route("Download", &[src, dst.clone()]), "Download gdrive \u{2192} Downloads");
+        assert_eq!(dst.location(), "/Users/me/Downloads/a.jpg");
+    }
 }

@@ -6,9 +6,23 @@ use crate::theme::*;
 
 use super::rem;
 
-pub fn file_icon(is_dir: bool) -> impl IntoElement {
-    let path = if is_dir { "icons/folder.svg" } else { "icons/file.svg" };
-    svg().path(path).size(rem(15.0)).flex_shrink_0().text_color(rgb(FG_MUTED))
+/// Folders in accent, files in muted gray with a glyph for their kind.
+pub fn file_icon(name: &str, is_dir: bool) -> impl IntoElement {
+    let (path, color) = if is_dir { ("icons/folder.svg", ACCENT_TEXT) } else { (kind_icon(name), FG_MUTED) };
+    svg().path(path).size(rem(15.0)).flex_shrink_0().text_color(rgb(color))
+}
+
+fn kind_icon(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "avif" | "bmp" | "tif" | "tiff" | "svg" | "dng"
+        | "raw" | "cr2" | "cr3" | "nef" | "arw" => "icons/image.svg",
+        "mp4" | "mov" | "m4v" | "mkv" | "avi" | "webm" | "wmv" | "mts" => "icons/video.svg",
+        "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar" | "dmg" | "iso" => "icons/file_archive.svg",
+        "txt" | "md" | "markdown" | "rtf" | "pdf" | "doc" | "docx" | "csv" | "json" | "xml" | "yaml" | "yml"
+        | "toml" | "log" | "gpx" | "html" | "srt" => "icons/file_text.svg",
+        _ => "icons/file.svg",
+    }
 }
 
 /// Glyph for an rclone backend type, keyed by `RemoteInfo::kind`. Brand icons
@@ -55,5 +69,19 @@ pub fn remote_icon(kind: &str) -> &'static str {
         "alias" => "icons/alias.svg",
 
         _ => "icons/cloud.svg",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kind_icon;
+
+    #[test]
+    fn kind_icon_by_extension() {
+        assert_eq!(kind_icon("DSC_0412.JPG"), "icons/image.svg");
+        assert_eq!(kind_icon("aurora.mp4"), "icons/video.svg");
+        assert_eq!(kind_icon("edits.tar.gz"), "icons/file_archive.svg");
+        assert_eq!(kind_icon("notes.md"), "icons/file_text.svg");
+        assert_eq!(kind_icon("Makefile"), "icons/file.svg");
     }
 }

@@ -81,7 +81,6 @@ fn main() -> Result<()> {
                 store,
                 db: db.clone(),
             });
-            runtime.block_on(service.shutdown());
         }
         Err(e) => {
             tracing::error!(error = %e, "rcd failed to start");

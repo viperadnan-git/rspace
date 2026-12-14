@@ -36,11 +36,12 @@ impl Focusable for MountOptionsModal {
 
 impl MountOptionsModal {
     pub(crate) fn new(remote: impl Into<SharedString>, config: MountConfig, cx: &mut Context<Self>) -> Self {
-        let cache_size = cx.new(|cx| TextInput::new(cx, "e.g. 10G \u{2014} empty for unlimited"));
+        let cache_size = cx.new(|cx| TextInput::new(cx, "No limit"));
         if !config.cache_max_size.is_empty() {
             cache_size.update(cx, |i, cx| i.set_text(config.cache_max_size.clone(), cx));
         }
-        let cache_age = cx.new(|cx| TextInput::new(cx, "e.g. 1h \u{2014} empty for default"));
+        // rclone's own default for --vfs-cache-max-age.
+        let cache_age = cx.new(|cx| TextInput::new(cx, "1h"));
         if !config.cache_max_age.is_empty() {
             cache_age.update(cx, |i, cx| i.set_text(config.cache_max_age.clone(), cx));
         }
@@ -77,13 +78,52 @@ impl MountOptionsModal {
         cx.emit(MountOptionsEvent::Dismiss);
     }
 
-    fn mode_chip(&self, mode: CacheMode, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
-        chip(SharedString::from(format!("cm-{}", mode.as_arg())), label, self.cache_mode == mode).on_click(cx.listener(
-            move |this, _: &ClickEvent, _, cx| {
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        let defaults = MountConfig::default();
+        self.cache_mode = defaults.cache_mode;
+        self.read_only = defaults.read_only;
+        self.cache_size.update(cx, |i, cx| i.set_text(defaults.cache_max_size, cx));
+        self.cache_age.update(cx, |i, cx| i.set_text(defaults.cache_max_age, cx));
+        cx.notify();
+    }
+
+    fn mode_row(
+        &self,
+        mode: CacheMode,
+        title: &'static str,
+        desc: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let on = self.cache_mode == mode;
+        h_flex()
+            .id(SharedString::from(format!("cm-{}", mode.as_arg())))
+            .items_start()
+            .gap(rem(10.0))
+            // The 1px border is always there (transparent when off) so rows
+            // don't shift when selected.
+            .px(rem(11.0))
+            .py(rem(9.0))
+            .rounded_md()
+            .border_1()
+            .cursor_pointer()
+            .map(|el| {
+                if on {
+                    el.border_color(rgb(ACCENT_TEXT)).bg(gpui::Hsla::from(rgb(ACCENT_TEXT)).opacity(0.08))
+                } else {
+                    el.border_color(gpui::transparent_black()).hover(|s| s.bg(rgba(OVERLAY)))
+                }
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.cache_mode = mode;
                 cx.notify();
-            },
-        ))
+            }))
+            .child(div().mt(px(1.0)).child(radio(on)))
+            .child(
+                v_flex()
+                    .gap(px(2.0))
+                    .child(div().text_size(rem(13.0)).text_color(rgb(FG)).child(title))
+                    .child(div().text_xs().text_color(rgb(FG_MUTED)).child(desc)),
+            )
     }
 }
 
@@ -114,42 +154,103 @@ impl Render for MountOptionsModal {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::cancel))
-            .w(rem(420.0))
-            .gap_4()
-            .child(div().text_lg().text_color(rgb(FG)).child(format!("Mount options \u{2014} {}", self.remote)))
-            .child(form_field(
-                "Cache mode",
-                "Streaming suits media (reads stream); Full suits editing (caches reads).",
-                false,
+            .w(rem(520.0))
+            .gap(rem(16.0))
+            .child(
                 h_flex()
-                    .gap_2()
-                    .child(self.mode_chip(CacheMode::Off, "Off", cx))
-                    .child(self.mode_chip(CacheMode::Minimal, "Minimal", cx))
-                    .child(self.mode_chip(CacheMode::Writes, "Streaming", cx))
-                    .child(self.mode_chip(CacheMode::Full, "Full", cx)),
-            ))
+                    .items_start()
+                    .gap(rem(12.0))
+                    .child(dialog_head(
+                        None,
+                        format!("Mount options for {}", self.remote),
+                        Some(
+                            format!(
+                                "Appears as a folder at {}. Changes apply the next time you mount.",
+                                mount_path(&self.remote)
+                            )
+                            .into(),
+                        ),
+                    ))
+                    .child(
+                        icon_button("mo-close", "icons/x.svg", "Close")
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(MountOptionsEvent::Dismiss))),
+                    ),
+            )
             .child(form_field(
-                "Read-only",
-                "Reject writes through the mount.",
+                "File cache",
+                "",
                 false,
-                switch(
-                    "mo-readonly",
-                    self.read_only,
-                    Some(&self.ro_focus),
-                    |this, cx| {
+                None,
+                v_flex()
+                    .p(px(1.0))
+                    .rounded(rem(8.0))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .child(self.mode_row(
+                        CacheMode::Off,
+                        "Off",
+                        "No local copies. Some apps can\u{2019}t save or seek inside files.",
+                        cx,
+                    ))
+                    .child(self.mode_row(
+                        CacheMode::Minimal,
+                        "Minimal",
+                        "Caches only files opened to read and write at once.",
+                        cx,
+                    ))
+                    .child(self.mode_row(
+                        CacheMode::Writes,
+                        "Writes",
+                        "Caches files while they\u{2019}re written. Works with most apps.",
+                        cx,
+                    ))
+                    .child(self.mode_row(
+                        CacheMode::Full,
+                        "Full",
+                        "Caches everything read or written. Best for editing; uses the most disk.",
+                        cx,
+                    )),
+            ))
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap(rem(12.0))
+                    .child(div().flex_1().min_w(px(0.0)).child(form_field(
+                        "Cache size limit",
+                        "For example 10G or 500M.",
+                        false,
+                        None,
+                        self.cache_size.clone(),
+                    )))
+                    .child(div().flex_1().min_w(px(0.0)).child(form_field(
+                        "Keep cached files for",
+                        "For example 30m or 12h.",
+                        false,
+                        None,
+                        self.cache_age.clone(),
+                    ))),
+            )
+            .child(
+                Checkbox::new("mo-readonly", self.read_only)
+                    .label("Read-only")
+                    .description("Block changes made through the mount.")
+                    .focus(&self.ro_focus)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.read_only = !this.read_only;
                         cx.notify();
-                    },
-                    cx,
-                ),
-            ))
-            .child(form_field("Cache size limit", "", false, self.cache_size.clone()))
-            .child(form_field("Cache max age", "", false, self.cache_age.clone()))
+                    })),
+            )
             .child(
                 h_flex()
                     .w_full()
-                    .justify_end()
-                    .gap_2()
+                    .pt(rem(4.0))
+                    .gap(rem(8.0))
+                    .child(
+                        Button::new("mo-reset", "Reset to defaults", ButtonStyle::Ghost)
+                            .tight()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reset(cx))),
+                    )
+                    .child(div().flex_1())
                     .child(
                         Button::new("mo-cancel", "Cancel", ButtonStyle::Ghost)
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(MountOptionsEvent::Dismiss))),
@@ -159,5 +260,16 @@ impl Render for MountOptionsModal {
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.emit_save(cx))),
                     ),
             )
+    }
+}
+
+/// Where `remote` mounts, with the home folder shortened to `~`.
+pub(crate) fn mount_path(remote: &str) -> String {
+    let Some(path) = rspace_core::paths::mount_root().map(|r| r.join(remote)) else {
+        return remote.to_string();
+    };
+    match std::env::home_dir().and_then(|h| path.strip_prefix(h).ok().map(|p| p.to_path_buf())) {
+        Some(rel) if !cfg!(windows) => format!("~/{}", rel.display()),
+        _ => path.display().to_string(),
     }
 }

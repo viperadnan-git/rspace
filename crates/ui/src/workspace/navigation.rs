@@ -68,7 +68,12 @@ impl Workspace {
     /// growing the guard with another special case. The search field is listed
     /// explicitly because it lives on the action bar, outside the explorer subtree.
     pub(crate) fn any_pane_focused(&self, window: &Window, cx: &App) -> bool {
-        let mut handles = vec![self.sidebar.focus_handle(cx), self.tasks.focus_handle(cx), self.focus.clone()];
+        let mut handles = vec![
+            self.sidebar.focus_handle(cx),
+            self.tasks.focus_handle(cx),
+            self.focus.clone(),
+            self.home_focus.clone(),
+        ];
         // Either group's visible pane can own the keyboard, plus its search and
         // path fields (which live on the action bar, outside the explorer subtree).
         for group in &self.groups {
@@ -95,6 +100,15 @@ impl Workspace {
         self.sidebar.focus_handle(cx).focus(window, cx);
     }
 
+    /// Focus Home's recent list; the sidebar when there is nothing to pick.
+    pub(crate) fn focus_home(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.recent_folders.is_empty() {
+            self.focus_sidebar_pane(window, cx);
+        } else {
+            self.home_focus.focus(window, cx);
+        }
+    }
+
     pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_remote(cx).is_none() {
             return;
@@ -108,17 +122,18 @@ impl Workspace {
         });
         self.prompt = None;
         self.menu = None;
-        self.focus_sidebar_pane(window, cx);
+        // Refresh "N min ago" labels, which are computed at query time.
+        self.recent_folders = self.app.db.recent_folders(RECENT_FOLDERS_FETCH);
+        self.home_sel = 0;
+        self.focus_home(window, cx);
         cx.notify();
     }
 
     /// Push a new location onto the active tab's history, selecting `want` (by
     /// name) on arrival. Saves the current row first so going back restores it.
     pub(crate) fn navigate(&mut self, remote: String, path: String, want: Option<String>, cx: &mut Context<Self>) {
-        if self.open_remote(cx).as_deref() != Some(remote.as_str()) {
-            self.app.db.record_remote(&remote);
-            self.frequent_remotes = self.app.db.frequent_remotes(FREQUENT_REMOTES_FETCH);
-        }
+        self.app.db.record_folder(&remote, &path);
+        self.recent_folders = self.app.db.recent_folders(RECENT_FOLDERS_FETCH);
         // Keep the sidebar highlight on the remote being shown. Every open path
         // routes through navigate(), so syncing here covers all of them.
         self.select_remote(Some(&remote), cx);
@@ -138,14 +153,20 @@ impl Workspace {
     pub(crate) fn reveal_target(&mut self, target: JobTarget, window: &mut Window, cx: &mut Context<Self>) {
         // The Tasks dock sits beside the explorer, so revealing a target can
         // navigate without closing it.
+        let local = target.is_local();
         self.reveal_target_in_explorer(target, cx);
-        self.focus_explorer_pane(window, cx);
+        if !local {
+            self.focus_explorer_pane(window, cx);
+        }
     }
 
-    /// Navigate the explorer to a job endpoint (no focus change — for menu actions
-    /// that lack a `Window`).
+    /// Show a job endpoint (no focus change — for menu actions that lack a
+    /// `Window`): a remote one in the explorer, a local one selected in the OS
+    /// file manager.
     pub(crate) fn reveal_target_in_explorer(&mut self, target: JobTarget, cx: &mut Context<Self>) {
-        if target.is_dir {
+        if target.is_local() {
+            cx.reveal_path(std::path::Path::new(&target.path));
+        } else if target.is_dir {
             self.navigate(target.remote, target.path, None, cx);
         } else {
             let containing_dir = parent_of(&target.path).to_string();

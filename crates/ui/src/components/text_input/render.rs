@@ -1,25 +1,30 @@
 //! `Render` for the text field (box chrome, caret line, clear button).
 
 use super::*;
-use crate::widgets::rem;
+use crate::widgets::{icon_button, rem};
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
-        let (_, py_v, gap, text, glyph) = self.size.metrics();
-        // Inputs take less horizontal padding than buttons (Zed uses px_2); the
-        // caret line and clear button track the text size.
-        let line_h = text + rem(4.0);
-        let box_px = py_v + py_v;
-        let border = if self.error.is_some() && !self.bare {
-            DANGER
+        // Same height as a medium `Button`, so a field and its button line up.
+        let (_, height, gap, text, glyph) = ControlSize::Medium.metrics();
+        // A bare field sits in a row that sets the size (palette, rename): body text.
+        let text = if self.bare { rem(14.0) } else { text };
+        let line_h = text + rem(5.0);
+        let pad_x = rem(8.0);
+        let errored = self.error.is_some() && !self.bare;
+        // Quiet tint, no outline at rest (like the title-bar search); focus and
+        // error add a 1px edge. The border is always there, so nothing shifts.
+        let (fill, border): (u32, gpui::Hsla) = if errored {
+            (DANGER_SOFT, rgba(DANGER_BORDER).into())
         } else if focused {
-            ACCENT
+            (OVERLAY, rgb(ACCENT_TEXT).into())
         } else {
-            BORDER_MUTED
+            (OVERLAY, gpui::transparent_black())
         };
         let show_clear = self.clearable && !self.bare && focused && !self.content.is_empty();
-        let input_box = div()
+        let show_eye = self.masked && !self.bare;
+        div()
             .track_focus(&self.focus_handle)
             .key_context("TextInput")
             .on_action(cx.listener(Self::left))
@@ -64,13 +69,17 @@ impl Render for TextInput {
             // A min-height keeps the field a stable, vertically-centred box (Zed
             // uses `min_h_8`), independent of the line metrics.
             .when(!self.bare, |el| {
-                el.min_h(line_h + py_v + py_v)
-                    .py(py_v)
-                    .px(box_px)
+                el.h(height)
+                    .pl(pad_x)
+                    .pr(if show_eye { rem(3.0) } else { pad_x })
                     .rounded_md()
-                    .bg(rgb(ELEVATED))
+                    .bg(rgba(fill))
                     .border_1()
-                    .border_color(rgb(border))
+                    .border_color(border)
+                    .when(!focused && !errored, |el| el.hover(|s| s.bg(rgba(SELECT))))
+            })
+            .when_some(self.icon.filter(|_| !self.bare), |el, icon| {
+                el.child(svg().path(icon).size(glyph).flex_shrink_0().text_color(rgb(FG_SUBTLE)))
             })
             // Clip the single line so long text scrolls within the field rather
             // than overflowing it; the clear button sits outside the clip.
@@ -80,11 +89,12 @@ impl Render for TextInput {
                     div()
                         .id("ti-clear")
                         .flex_none()
-                        .size(line_h)
+                        .size(rem(16.0))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded_md()
+                        .rounded_full()
+                        .bg(rgba(SELECT))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgba(OVERLAY)))
                         // Don't let the clear click also reposition the caret.
@@ -93,16 +103,23 @@ impl Render for TextInput {
                             cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear(window, cx)))
-                        .child(svg().path("icons/x.svg").size(glyph - rem(3.0)).text_color(rgb(FG_MUTED))),
+                        .child(svg().path("icons/x.svg").size(rem(10.0)).text_color(rgb(FG_MUTED))),
                 )
-            });
-        let error = self.error.clone().filter(|_| !self.bare);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .w_full()
-            .child(input_box)
-            .when_some(error, |el, msg| el.child(div().text_xs().text_color(rgb(DANGER)).child(msg)))
+            })
+            .when(show_eye, |el| {
+                let (icon, label) =
+                    if self.revealed { ("icons/eye_off.svg", "Hide") } else { ("icons/eye.svg", "Show") };
+                el.child(
+                    icon_button("ti-reveal", icon, label)
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.revealed = !this.revealed;
+                            cx.notify();
+                        })),
+                )
+            })
     }
 }

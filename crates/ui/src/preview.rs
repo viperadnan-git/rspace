@@ -391,73 +391,130 @@ impl PreviewPane {
             .child(svg().path(icon).size(rem(64.0)).text_color(rgb(FG_SUBTLE)))
     }
 
-    /// Metadata footer: name, size · type, modified, and (for dirs) an on-demand
-    /// size row.
+    /// Metadata footer: name, a label/value grid, and the subject's actions.
     fn info(&self, entry: &Entry, cx: &mut Context<Self>) -> impl IntoElement {
         let kind = match (entry.is_dir, entry.path.is_empty()) {
             (true, true) => match self.open_remote_kind(cx) {
                 k if k.is_empty() => "Remote".to_string(),
-                k => format!("Remote · {k}"),
+                k => format!("Remote \u{b7} {k}"),
             },
             (true, false) => "Folder".to_string(),
             (false, _) => file_kind(&entry.name),
         };
-        let size = if entry.is_dir { String::new() } else { human_size(entry.size) };
-        let meta = match (size.is_empty(), human_date(&entry.mod_time)) {
-            (true, date) => date,
-            (false, date) if date.is_empty() => size,
-            (false, date) => format!("{size} · {date}"),
+        let detail = self.current.as_ref().map(|p| p.detail.clone()).unwrap_or(Detail::Idle);
+        let size = match (&detail, entry.is_dir) {
+            (Detail::Done(text, None), true) => Some(text.clone()),
+            (_, true) => None,
+            (_, false) => Some(human_size(entry.size)),
+        };
+        let checksum = match (&detail, entry.is_dir) {
+            (Detail::Done(text, Some(copy)), false) => Some((text.clone(), copy.clone())),
+            _ => None,
+        };
+        let date = human_date(&entry.mod_time);
+        let parent = rspace_rclone_rc::split_parent(&entry.path).0;
+        let label = |text: &'static str| div().w(rem(72.0)).flex_shrink_0().text_color(rgb(FG_SUBTLE)).child(text);
+        let fact = |name: &'static str, value: String| {
+            h_flex()
+                .items_start()
+                .child(label(name))
+                .child(div().flex_1().min_w(px(0.0)).truncate().text_color(rgb(FG_MUTED)).child(value))
         };
         v_flex()
             .flex_shrink_0()
-            .gap_1()
-            .p_3()
+            .gap(rem(10.0))
+            .p(rem(12.0))
             .border_t_1()
-            .border_color(rgb(BORDER_MUTED))
-            .child(div().text_color(rgb(FG)).child(entry.name.clone()))
-            .child(div().text_xs().text_color(rgb(FG_MUTED)).child(kind))
-            .when(!meta.is_empty(), |el| el.child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(meta)))
-            .children(self.detail_row(entry, cx))
+            .border_color(rgb(SEPARATOR))
+            .child(
+                div().truncate().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(FG)).child(entry.name.clone()),
+            )
+            .child(
+                v_flex()
+                    .gap(rem(4.0))
+                    .text_xs()
+                    .font_features(tabular_nums())
+                    .child(fact("Kind", kind))
+                    .when_some(size, |el, size| el.child(fact("Size", size)))
+                    .when(!date.is_empty(), |el| el.child(fact("Modified", date)))
+                    .when(!parent.is_empty(), |el| el.child(fact("Path", parent)))
+                    .when_some(checksum, |el, (text, copy)| {
+                        el.child(
+                            h_flex()
+                                .id("checksum")
+                                .items_start()
+                                .cursor_pointer()
+                                .tip("Copy checksum")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                                })
+                                .child(label("Checksum"))
+                                .child(div().flex_1().min_w(px(0.0)).truncate().text_color(rgb(FG_MUTED)).child(text)),
+                        )
+                    }),
+            )
+            .children(self.actions(entry, &detail, cx))
     }
 
-    /// The on-demand affordance: "Calculate size" (dirs) or "Show checksum"
-    /// (files on a backend with a native hash), a spinner, or the result.
-    fn detail_row(&self, entry: &Entry, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let preview = self.current.as_ref()?;
-        Some(match &preview.detail {
-            // A checksum is copyable: it's usually wanted for comparing elsewhere.
-            Detail::Done(text, copy) => div()
-                .id("detail")
+    /// Quick Look and Show checksum for a file; Calculate size for a folder.
+    fn actions(&self, entry: &Entry, detail: &Detail, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let loading = matches!(detail, Detail::Loading);
+        let idle = matches!(detail, Detail::Idle);
+        let action = |id: &'static str, icon: &'static str, label: &'static str| {
+            h_flex()
+                .id(id)
+                .flex_1()
+                .h(rem(26.0))
+                .justify_center()
+                .gap(rem(6.0))
+                .rounded_md()
+                .bg(rgba(SELECT))
+                .hover(|s| s.bg(rgba(SELECT_HOVER)))
+                .cursor_pointer()
                 .text_xs()
-                .text_color(rgb(FG_SUBTLE))
-                .when_some(copy.clone(), |el, copy| {
-                    el.cursor_pointer()
-                        .tooltip(tooltip_text("Copy checksum"))
-                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))
-                })
-                .child(text.clone())
-                .into_any_element(),
-            Detail::Loading => h_flex()
-                .gap_2()
-                .child(spinner("detail-spin", px(12.0), FG_MUTED))
-                .child(div().text_xs().text_color(rgb(FG_SUBTLE)).child("Calculating\u{2026}"))
-                .into_any_element(),
-            Detail::Idle if entry.is_dir => {
-                text_link("calc-size", "Calculate size", None, |this, _, cx| this.calculate_dir_size(cx), cx)
-                    .into_any_element()
-            }
-            Detail::Idle => {
-                let hash = self.service.fs_info(&preview.remote)?.hashes.first()?.clone();
-                text_link(
-                    "calc-hash",
-                    "Show checksum",
-                    None,
-                    move |this, _, cx| this.calculate_checksum(hash.clone(), cx),
-                    cx,
+                .text_color(rgb(FG))
+                .child(svg().path(icon).size(rem(13.0)).flex_shrink_0().text_color(rgb(FG)))
+                .child(label)
+        };
+        if entry.is_dir {
+            return (idle || loading).then(|| {
+                action(
+                    "calc-size",
+                    "icons/hard_drive.svg",
+                    if loading { "Calculating\u{2026}" } else { "Calculate size" },
                 )
+                .when(idle, |el| el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.calculate_dir_size(cx))))
                 .into_any_element()
-            }
-        })
+            });
+        }
+        let hash = self.current.as_ref().and_then(|p| self.service.fs_info(&p.remote)?.hashes.first().cloned());
+        let shortcut = if cfg!(target_os = "macos") { "\u{21e7}Space" } else { "Shift Space" };
+        Some(
+            h_flex()
+                .gap(rem(6.0))
+                .child(
+                    action("quick-look", "icons/eye.svg", "Quick Look")
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(QuickLook), cx))
+                        .child(div().text_color(rgb(FG_MUTED)).child(shortcut)),
+                )
+                .when_some(hash.filter(|_| idle || loading), |el, hash| {
+                    el.child(
+                        action(
+                            "calc-hash",
+                            "icons/hash.svg",
+                            if loading { "Hashing\u{2026}" } else { "Show checksum" },
+                        )
+                        .when(idle, |el| {
+                            el.on_click(
+                                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.calculate_checksum(hash.clone(), cx)
+                                }),
+                            )
+                        }),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 }
 
@@ -519,7 +576,7 @@ impl Render for PreviewPane {
 
 impl Workspace {
     pub(crate) fn toggle_preview(&mut self, _: &TogglePreview, _: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_panel(Panel::Preview, cx);
+        self.show_preview(!self.dock.open, cx);
     }
 
     /// The OS preview (macOS Quick Look) of the file under the cursor. A
@@ -562,6 +619,6 @@ impl Workspace {
 
     /// Open the preview panel and show the current entry.
     pub(crate) fn open_preview(&mut self, cx: &mut Context<Self>) {
-        self.show_panel(Some(Panel::Preview), cx);
+        self.show_preview(true, cx);
     }
 }

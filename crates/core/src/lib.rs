@@ -8,7 +8,7 @@ pub mod sort;
 pub mod uninstall;
 
 pub use cache::{Lookup, QueryCache};
-pub use db::{Db, UiState, WindowGeometry};
+pub use db::{Db, Opened, RecentFolder, UiState, WindowGeometry};
 pub use paths::{Paths, dir_size, mount_root, mounted_path};
 pub use settings::{Settings, SettingsStore};
 pub use sort::{SortField, SortOrder};

@@ -55,7 +55,7 @@ impl Element for TextElement {
 
         let (display, color): (SharedString, _) = if input.content.is_empty() {
             (input.placeholder.clone(), rgb(FG_SUBTLE).into())
-        } else if input.masked {
+        } else if input.hides_text() {
             ("•".repeat(input.content.chars().count()).into(), style.color)
         } else {
             (input.content.clone(), style.color)
@@ -73,7 +73,7 @@ impl Element for TextElement {
         let line = window.text_system().shape_line(display, font_size, &[run], None);
 
         // Map a content byte offset onto the (possibly masked) shaped line.
-        let masked = input.masked && !input.content.is_empty();
+        let masked = input.hides_text() && !input.content.is_empty();
         let shaped_index = |offset: usize| -> usize {
             if masked { input.content[..offset].chars().count() * "•".len() } else { offset }
         };
@@ -99,7 +99,7 @@ impl Element for TextElement {
             (
                 Some(fill(
                     Bounds::new(point(origin + caret_x, bounds.top()), size(px(1.5), bounds.bottom() - bounds.top())),
-                    rgb(ACCENT),
+                    rgb(ACCENT_TEXT),
                 )),
                 None,
             )
@@ -111,7 +111,7 @@ impl Element for TextElement {
                         point(origin + line.x_for_index(shaped_index(selected.start)), bounds.top()),
                         point(origin + line.x_for_index(shaped_index(selected.end)), bounds.bottom()),
                     ),
-                    rgba(SELECT),
+                    rgba(TEXT_SELECT),
                 )),
             )
         };

@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::theme::*;
 
-use super::{focus_ring, h_flex, rem, spinner, tooltip_text};
+use super::{Tip, focus_ring, h_flex, rem, spinner, v_flex};
 
 /// `Primary` = accent fill; `Secondary` = muted fill; `Ghost` = transparent
 /// (hover only); `Danger` = red.
@@ -16,32 +16,29 @@ pub enum ButtonStyle {
     Primary,
     Secondary,
     Ghost,
+    /// Quiet but bordered: a secondary action inside a card.
+    Outline,
     Danger,
+    /// A destructive action that isn't the dialog's main one: red text and outline.
+    DangerOutline,
 }
 
-/// Shared control scale for buttons and text inputs; `Medium` is the original
-/// button size. A given size yields matching dimensions across both — including
-/// the icon, which chaining styles after `build` can't reach.
-#[derive(Clone, Copy, Default)]
-#[allow(dead_code)] // full scale offered; not every step is in use yet
+/// Shared control scale for buttons and text inputs: one size yields matching
+/// dimensions across both, including the icon.
+#[derive(Clone, Copy, Default, PartialEq)]
 pub enum ControlSize {
-    XSmall,
     Small,
     #[default]
     Medium,
-    Large,
-    XLarge,
 }
 
 impl ControlSize {
-    /// `(px, py, gap, text, icon)` in zoom-aware rems.
+    /// `(px, height, gap, text, icon)` in zoom-aware rems; a field and a button
+    /// of one size share a height so they line up in a row.
     pub fn metrics(self) -> (Rems, Rems, Rems, Rems, Rems) {
         match self {
-            ControlSize::XSmall => (rem(6.0), rem(1.0), rem(3.0), rem(11.0), rem(11.0)),
-            ControlSize::Small => (rem(8.0), rem(2.0), rem(4.0), rem(12.0), rem(12.0)),
-            ControlSize::Medium => (rem(12.0), rem(4.0), rem(6.0), rem(14.0), rem(14.0)),
-            ControlSize::Large => (rem(16.0), rem(6.0), rem(8.0), rem(16.0), rem(16.0)),
-            ControlSize::XLarge => (rem(20.0), rem(8.0), rem(10.0), rem(18.0), rem(18.0)),
+            ControlSize::Small => (rem(10.0), rem(24.0), rem(4.0), rem(12.0), rem(12.0)),
+            ControlSize::Medium => (rem(12.0), rem(28.0), rem(6.0), rem(13.0), rem(14.0)),
         }
     }
 }
@@ -57,6 +54,7 @@ pub struct Button {
     icon: Option<&'static str>,
     disabled: bool,
     loading: bool,
+    tight: bool,
     tooltip: Option<SharedString>,
     focus: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
@@ -72,6 +70,7 @@ impl Button {
             icon: None,
             disabled: false,
             loading: false,
+            tight: false,
             tooltip: None,
             focus: None,
             on_click: None,
@@ -101,6 +100,13 @@ impl Button {
         self
     }
 
+    /// Narrow side padding, for a ghost button that starts a dialog's footer so
+    /// its label lines up with the content above.
+    pub fn tight(mut self) -> Self {
+        self.tight = true;
+        self
+    }
+
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
         self.tooltip = Some(text.into());
         self
@@ -126,11 +132,13 @@ impl RenderOnce for Button {
             FG_SUBTLE
         } else {
             match self.style {
-                ButtonStyle::Primary | ButtonStyle::Danger => 0xffffff,
-                _ => FG,
+                ButtonStyle::Primary | ButtonStyle::Danger => ON_ACCENT,
+                ButtonStyle::DangerOutline => DANGER,
+                ButtonStyle::Ghost => FG_MUTED,
+                ButtonStyle::Secondary | ButtonStyle::Outline => FG,
             }
         };
-        let (px_h, py_v, gap, text, icon_sz) = self.size.metrics();
+        let (px_h, height, gap, text, icon_sz) = self.size.metrics();
         let base = h_flex()
             .id(self.id)
             .role(gpui::Role::Button)
@@ -138,8 +146,8 @@ impl RenderOnce for Button {
             .flex_shrink_0()
             .gap(gap)
             .items_center()
-            .px(px_h)
-            .py(py_v)
+            .px(if self.tight { rem(8.0) } else { px_h })
+            .h(height)
             .rounded_md()
             .text_size(text)
             .font_weight(FontWeight::MEDIUM)
@@ -159,12 +167,16 @@ impl RenderOnce for Button {
         } else {
             match self.style {
                 ButtonStyle::Primary => base.bg(rgb(ACCENT)).hover(|s| s.bg(rgb(ACCENT_HOVER))),
-                ButtonStyle::Secondary => base.bg(rgba(OVERLAY)).hover(|s| s.bg(rgba(SELECT_MUTED))),
-                ButtonStyle::Ghost => base.hover(|s| s.bg(rgba(OVERLAY))),
-                ButtonStyle::Danger => base.bg(rgb(DANGER)),
+                ButtonStyle::Secondary => base.bg(rgba(SELECT)).hover(|s| s.bg(rgba(SELECT_HOVER))),
+                ButtonStyle::Ghost => base.hover(|s| s.bg(rgba(OVERLAY)).text_color(rgb(FG))),
+                ButtonStyle::Outline => base.border_1().border_color(rgb(BORDER_STRONG)).hover(|s| s.bg(rgba(OVERLAY))),
+                ButtonStyle::Danger => base.bg(rgb(DANGER_SOLID)).hover(|s| s.bg(rgb(DANGER_SOLID_HOVER))),
+                ButtonStyle::DangerOutline => {
+                    base.border_1().border_color(rgba(DANGER_BORDER)).hover(|s| s.bg(rgba(DANGER_SOFT)))
+                }
             }
         };
-        let base = base.when_some(self.tooltip, |b, t| b.tooltip(tooltip_text(t)));
+        let base = base.when_some(self.tooltip, |b, t| b.tip(t));
         match self.focus {
             Some(focus) => focus_ring(base).track_focus(&focus).tab_index(0),
             None => base,
@@ -178,6 +190,8 @@ impl RenderOnce for Button {
 pub struct Checkbox {
     id: &'static str,
     label: Option<SharedString>,
+    description: Option<SharedString>,
+    focus: Option<FocusHandle>,
     checked: bool,
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
@@ -185,11 +199,23 @@ pub struct Checkbox {
 
 impl Checkbox {
     pub fn new(id: &'static str, checked: bool) -> Self {
-        Self { id, label: None, checked, tooltip: None, on_click: None }
+        Self { id, label: None, description: None, focus: None, checked, tooltip: None, on_click: None }
     }
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// A muted line under the label.
+    pub fn description(mut self, text: impl Into<SharedString>) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+
+    /// Make it keyboard-focusable (Tab order + focus ring).
+    pub fn focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
         self
     }
 
@@ -208,26 +234,50 @@ impl RenderOnce for Checkbox {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let checked = self.checked;
         let box_el =
-            h_flex().size(rem(15.0)).flex_shrink_0().justify_center().items_center().rounded_sm().border_1().map(|d| {
-                if checked {
-                    d.bg(rgb(ACCENT))
-                        .border_color(rgb(ACCENT))
-                        .child(svg().path("icons/check.svg").size(rem(11.0)).text_color(rgb(0xffff_ffff)))
-                } else {
-                    d.border_color(rgb(BORDER_MUTED))
-                }
-            });
-        h_flex()
-            .id(self.id)
-            .gap_1p5()
-            .items_center()
-            .cursor_pointer()
-            .text_color(rgb(if checked { FG } else { FG_MUTED }))
-            .when_some(self.on_click, |el, handler| el.on_click(move |ev, window, cx| handler(ev, window, cx)))
-            .when_some(self.tooltip, |el, t| el.tooltip(tooltip_text(t)))
-            .child(box_el)
-            .when_some(self.label, |el, label| el.child(label))
+            h_flex().size(rem(15.0)).flex_shrink_0().justify_center().items_center().rounded(rem(4.0)).border_1().map(
+                |d| {
+                    if checked {
+                        d.bg(rgb(ACCENT))
+                            .border_color(rgb(ACCENT))
+                            .child(svg().path("icons/check.svg").size(rem(11.0)).text_color(rgb(ON_ACCENT)))
+                    } else {
+                        d.border_color(rgb(BORDER_STRONG))
+                    }
+                },
+            );
+        let el =
+            h_flex()
+                .id(self.id)
+                .gap(rem(8.0))
+                .items_start()
+                .cursor_pointer()
+                .text_size(rem(13.0))
+                .text_color(rgb(FG))
+                .when_some(self.on_click, |el, handler| el.on_click(move |ev, window, cx| handler(ev, window, cx)))
+                .when_some(self.tooltip, |el, t| el.tip(t))
+                // Nudged so the box centres on the label's first line.
+                .child(div().mt(px(1.0)).child(box_el))
+                .when_some(self.label, |el, label| {
+                    el.child(v_flex().gap(px(2.0)).child(label).when_some(self.description, |el, d| {
+                        el.child(div().text_xs().text_color(rgb(FG_MUTED)).child(d))
+                    }))
+                });
+        match self.focus {
+            Some(focus) => focus_ring(el).track_focus(&focus).tab_index(0),
+            None => el,
+        }
     }
+}
+
+/// A radio dot: filled accent ring around a white centre when on.
+pub fn radio(on: bool) -> impl IntoElement {
+    div().size(rem(15.0)).flex_shrink_0().rounded_full().map(|d| {
+        if on {
+            d.border(px(4.5)).border_color(rgb(ACCENT)).bg(rgb(ON_ACCENT))
+        } else {
+            d.border_1().border_color(rgb(BORDER_STRONG))
+        }
+    })
 }
 
 /// A switch toggle matching Zed's settings switch: a rounded track (accent when
@@ -272,13 +322,12 @@ impl RenderOnce for Toggle {
             .cursor_pointer()
             .bg(rgb(if on { ACCENT } else { INSET }))
             .border_1()
-            .border_color(rgb(if on { ACCENT } else { BORDER_MUTED }))
+            .border_color(rgb(if on { ACCENT } else { BORDER_STRONG }))
             .when(on, |el| el.justify_end())
             .when_some(self.on_click, |el, handler| el.on_click(move |ev, window, cx| handler(ev, window, cx)))
-            // Zed's thumb is the text color, full opacity on / dimmed off.
-            .child(div().size(rem(12.0)).rounded_full().bg(rgba(if on { 0xffff_ffff } else { 0xffff_ff80 })));
+            .child(div().size(rem(12.0)).rounded_full().bg(rgb(if on { ON_ACCENT } else { FG_MUTED })));
         match self.focus {
-            Some(focus) => track.track_focus(&focus).tab_index(0).focus_visible(|s| s.border_color(rgb(ACCENT))),
+            Some(focus) => track.track_focus(&focus).tab_index(0).focus_visible(|s| s.border_color(rgb(ACCENT_TEXT))),
             None => track,
         }
     }

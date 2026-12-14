@@ -1,7 +1,7 @@
 <svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
   <defs>
     <linearGradient id="bg" x1="512" y1="32" x2="512" y2="992" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#2b3543"/><stop offset="1" stop-color="#10151d"/>
+      <stop offset="0" stop-color="#2d2e30"/><stop offset="1" stop-color="#161719"/>
     </linearGradient>
     <radialGradient id="gloss" cx="512" cy="20" r="700" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#ffffff" stop-opacity="0.12"/><stop offset="0.55" stop-color="#ffffff" stop-opacity="0"/>

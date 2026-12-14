@@ -3,14 +3,14 @@
 //! `config/create`/`config/update` state machine — no per-backend code, so any
 //! current or future backend works.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{ClickEvent, Entity, EventEmitter, Focusable};
 use serde_json::{Map, Value};
 
 use super::*;
 
-actions!(remote_config, [ConfigNext, ConfigPrev, ConfigConfirm, FocusNext, FocusPrev]);
+actions!(remote_config, [ConfigNext, ConfigPrev, ConfigConfirm, ConfigCancel, FocusNext, FocusPrev]);
 use crate::text_input::TextInput;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -26,6 +26,16 @@ enum Phase {
     /// A question rclone raised mid-flow (OAuth / conditional branch).
     Question,
     Busy,
+}
+
+/// Backend types shown as tiles above the full list (ids only; names come from rclone).
+const POPULAR: [&str; 6] = ["drive", "dropbox", "onedrive", "s3", "sftp", "webdav"];
+
+#[derive(Clone)]
+struct Backend {
+    kind: String,
+    /// rclone's description, first line.
+    title: SharedString,
 }
 
 /// Signals to the owning [`Workspace`].
@@ -46,9 +56,10 @@ pub(crate) struct RemoteConfigModal {
     providers: Vec<Provider>,
     kind: String,
     options: Vec<RemoteOption>,
-    /// Bool fields (text-ish fields live in `fields` as inputs).
-    bools: Map<String, Value>,
+    /// Every option's value, bools as `true`/`false`; empty means rclone's default.
     fields: HashMap<String, Entity<TextInput>>,
+    /// Each field's text when the form opened; only changes are sent.
+    initial: HashMap<String, String>,
     search: Entity<TextInput>,
     name: Entity<TextInput>,
     answer: Entity<TextInput>,
@@ -58,9 +69,11 @@ pub(crate) struct RemoteConfigModal {
     error: Option<String>,
     /// Focus the phase's primary input on the next render.
     autofocus: bool,
+    /// Backend to open straight away once the list loads (Home's quick picks).
+    preselect: Option<String>,
     /// Highlighted backend in the picker (keyboard navigation).
     picker_sel: usize,
-    picker_scroll: UniformListScrollHandle,
+    picker_scroll: gpui::ScrollHandle,
     /// In-flight config step; dropped on close to abort the rclone request
     /// (and any pending OAuth callback server).
     pending: Option<gpui::Task<()>>,
@@ -72,9 +85,23 @@ pub(crate) struct RemoteConfigModal {
     /// Focus handles for the non-input controls, so Tab reaches them too.
     primary_focus: gpui::FocusHandle,
     cancel_focus: gpui::FocusHandle,
+    back_focus: gpui::FocusHandle,
+    /// The sign-in link was just copied.
+    copied: bool,
     advanced_focus: gpui::FocusHandle,
     close_focus: gpui::FocusHandle,
-    bool_focus: HashMap<String, gpui::FocusHandle>,
+    /// Switches, choice groups and lists: controls that aren't a text input.
+    control_focus: HashMap<String, gpui::FocusHandle>,
+    /// Options whose full help is open ("More").
+    expanded_help: HashSet<String>,
+    /// Choice groups set to a custom value ("Other value").
+    other: HashSet<String>,
+    /// The option whose list is open, its search, and the highlighted match.
+    combo: Option<String>,
+    combo_query: Entity<TextInput>,
+    combo_sel: usize,
+    combo_scroll: gpui::ScrollHandle,
+    body_scroll: gpui::ScrollHandle,
 }
 
 impl EventEmitter<RemoteConfigEvent> for RemoteConfigModal {}
@@ -106,9 +133,9 @@ impl RemoteConfigModal {
             providers: Vec::new(),
             kind: String::new(),
             options: Vec::new(),
-            bools: Map::new(),
             fields: HashMap::new(),
-            search: cx.new(|cx| TextInput::new(cx, "Search backends…").clearable()),
+            initial: HashMap::new(),
+            search: cx.new(|cx| TextInput::new(cx, "Search storage types").icon("icons/search.svg").clearable()),
             name,
             answer: cx.new(|cx| TextInput::new(cx, "")),
             show_advanced: false,
@@ -116,16 +143,26 @@ impl RemoteConfigModal {
             state: String::new(),
             error: None,
             autofocus: true,
+            preselect: None,
             picker_sel: 0,
-            picker_scroll: UniformListScrollHandle::new(),
+            picker_scroll: gpui::ScrollHandle::new(),
             pending: None,
             auth_url: None,
             auth_poll: None,
             primary_focus: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
+            back_focus: cx.focus_handle(),
+            copied: false,
             advanced_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),
-            bool_focus: HashMap::new(),
+            control_focus: HashMap::new(),
+            expanded_help: HashSet::new(),
+            other: HashSet::new(),
+            combo: None,
+            combo_query: cx.new(|cx| TextInput::new(cx, "Search").icon("icons/search.svg")),
+            combo_sel: 0,
+            combo_scroll: gpui::ScrollHandle::new(),
+            body_scroll: gpui::ScrollHandle::new(),
         }
     }
 
@@ -139,10 +176,14 @@ impl RemoteConfigModal {
                 this.update(cx, |this, cx| {
                     match result {
                         Ok(mut providers) => {
-                            providers.sort_by(|a, b| a.name.cmp(&b.name));
+                            providers.retain(|p| !p.hide);
+                            providers.sort_by_key(|p| p.description.to_lowercase());
                             this.providers = providers;
                             this.phase = Phase::PickType;
                             this.autofocus = true;
+                            if let Some(kind) = this.preselect.take() {
+                                this.pick_backend(kind, cx);
+                            }
                         }
                         Err(e) => this.error = Some(e.to_string()),
                     }
@@ -171,18 +212,108 @@ impl RemoteConfigModal {
         }));
     }
 
-    /// Backends matching the picker's search box, as `(name, description)`.
-    fn filtered_backends(&self, cx: &App) -> Vec<(String, String)> {
+    /// The picker's `(tiles, list)`: with no search, the popular tiles over every
+    /// type; with one, only the matching types.
+    fn filtered_backends(&self, cx: &App) -> (Vec<Backend>, Vec<Backend>) {
         let query = self.search.read(cx).text().to_lowercase();
+        let entry = |p: &Provider| Backend {
+            kind: p.name.clone(),
+            title: p.description.lines().next().unwrap_or(&p.name).to_string().into(),
+        };
+        if query.is_empty() {
+            let tiles = POPULAR.iter().filter_map(|k| self.providers.iter().find(|p| p.name == *k).map(entry));
+            return (tiles.collect(), self.providers.iter().map(entry).collect());
+        }
+        let matches = self
+            .providers
+            .iter()
+            .map(entry)
+            .filter(|b| b.kind.to_lowercase().contains(&query) || b.title.to_lowercase().contains(&query));
+        (Vec::new(), matches.collect())
+    }
+
+    /// The backend's name as rclone describes it.
+    fn kind_title(&self) -> SharedString {
         self.providers
             .iter()
-            .filter(|p| {
-                query.is_empty()
-                    || p.name.to_lowercase().contains(&query)
-                    || p.description.to_lowercase().contains(&query)
-            })
-            .map(|p| (p.name.clone(), p.description.clone()))
+            .find(|p| p.name == self.kind)
+            .and_then(|p| p.description.lines().next())
+            .unwrap_or(&self.kind)
+            .to_string()
+            .into()
+    }
+
+    /// The chosen `provider` (S3 and other multi-vendor backends), which filters
+    /// the other options and their examples.
+    fn provider(&self, cx: &App) -> Option<String> {
+        let opt = self.options.iter().find(|o| o.name == "provider")?;
+        let value = self.value(opt, cx);
+        (!value.is_empty()).then_some(value)
+    }
+
+    /// An option's value: what's typed, else rclone's default.
+    fn value(&self, opt: &RemoteOption, cx: &App) -> String {
+        let typed = self.input(&opt.name).map(|i| i.read(cx).text().to_string()).unwrap_or_default();
+        if typed.is_empty() { opt.default.clone() } else { typed }
+    }
+
+    /// The input holding an option's value; a mid-flow question uses `answer`.
+    fn input(&self, name: &str) -> Option<&Entity<TextInput>> {
+        match &self.question {
+            Some(q) if self.phase == Phase::Question && q.name == name => Some(&self.answer),
+            _ => self.fields.get(name),
+        }
+    }
+
+    /// The options the form shows for the current provider, basic or advanced.
+    fn shown_options(&self, advanced: bool, cx: &App) -> Vec<RemoteOption> {
+        let provider = self.provider(cx);
+        self.options
+            .iter()
+            .filter(|o| o.advanced == advanced && schema::shown(o, provider.as_deref()))
+            .cloned()
             .collect()
+    }
+
+    fn set_value(&mut self, name: &str, value: String, cx: &mut Context<Self>) {
+        if let Some(input) = self.input(name).cloned() {
+            input.update(cx, |i, cx| i.set_text(value, cx));
+        }
+        cx.notify();
+    }
+
+    /// Whether finishing the form opens a browser sign-in (an OAuth backend).
+    fn signs_in(&self) -> bool {
+        self.options.iter().any(|o| o.name == "token")
+    }
+
+    fn back_to_types(&mut self, cx: &mut Context<Self>) {
+        // Nothing is chosen any more: the steps go back to Storage › Settings.
+        self.kind.clear();
+        self.options.clear();
+        self.phase = Phase::PickType;
+        self.error = None;
+        self.show_advanced = false;
+        self.combo = None;
+        self.autofocus = true;
+        cx.notify();
+    }
+
+    /// Leave a sign-in that's waiting on the browser: abort the step, stop
+    /// rclone's callback server, and return to the settings.
+    fn back_from_sign_in(&mut self, cx: &mut Context<Self>) {
+        self.pending = None;
+        self.auth_poll = None;
+        self.auth_url = None;
+        self.question = None;
+        self.phase = Phase::Form;
+        self.autofocus = true;
+        let service = self.service.clone();
+        cx.spawn(async move |_, _| {
+            let _ = service.config_oauth_stop().await;
+        })
+        .detach();
+        cx.notify();
     }
 
     fn pick_backend(&mut self, kind: String, cx: &mut Context<Self>) {
@@ -202,30 +333,34 @@ impl RemoteConfigModal {
         cx: &mut Context<Self>,
     ) {
         let mut fields = HashMap::new();
-        let mut bools = Map::new();
-        let mut bool_focus = HashMap::new();
+        let mut initial_text = HashMap::new();
+        let mut control_focus = HashMap::new();
         for opt in &options {
             let stored_val = stored.get(&opt.name).and_then(Value::as_str).unwrap_or_default();
-            if opt.kind == "bool" {
-                let v = if stored_val.is_empty() { opt.default.clone() } else { stored_val.to_string() };
-                bools.insert(opt.name.clone(), Value::String(v));
-                bool_focus.insert(opt.name.clone(), cx.focus_handle());
-            } else {
-                // Don't prefill secrets (config/get returns them obscured).
-                let initial = if opt.is_password { "" } else { stored_val };
-                let input = cx.new(|cx| TextInput::new(cx, opt.default.clone()).masked(opt.is_password));
-                if !initial.is_empty() {
-                    input.update(cx, |i, cx| i.set_text(initial.to_string(), cx));
-                }
-                fields.insert(opt.name.clone(), input);
+            // Don't prefill passwords: config/get returns them obscured.
+            let initial = match opt.kind.as_str() {
+                "bool" if stored_val.is_empty() => opt.default.as_str(),
+                _ if opt.is_password => "",
+                _ => stored_val,
+            };
+            let input = cx.new(|cx| TextInput::new(cx, opt.default.clone()).masked(schema::masked(opt)));
+            if !initial.is_empty() {
+                input.update(cx, |i, cx| i.set_text(initial.to_string(), cx));
             }
+            fields.insert(opt.name.clone(), input);
+            initial_text.insert(opt.name.clone(), initial.to_string());
+            control_focus.insert(opt.name.clone(), cx.focus_handle());
         }
         self.kind = kind;
         self.options = options;
         self.providers = providers;
         self.fields = fields;
-        self.bools = bools;
-        self.bool_focus = bool_focus;
+        self.initial = initial_text;
+        self.control_focus = control_focus;
+        self.expanded_help.clear();
+        self.other.clear();
+        self.combo = None;
+        self.body_scroll.set_offset(gpui::Point::default());
         self.phase = Phase::Form;
         self.autofocus = true;
         cx.notify();
@@ -243,12 +378,13 @@ impl RemoteConfigModal {
             None
         };
 
-        // (entity, error, advanced) for every text field — clears stale errors too.
+        // (entity, error, advanced) for every shown field — clears stale errors too.
+        let provider = self.provider(cx);
         let mut fields: Vec<(Entity<TextInput>, Option<SharedString>, bool)> = Vec::new();
-        for opt in self.options.iter().filter(|o| o.kind != "bool") {
+        for opt in self.options.iter().filter(|o| schema::shown(o, provider.as_deref())) {
             if let Some(input) = self.fields.get(&opt.name) {
-                let err = (opt.required && input.read(cx).text().trim().is_empty())
-                    .then(|| SharedString::from("This field is required"));
+                let err =
+                    (opt.required && self.value(opt, cx).trim().is_empty()).then(|| SharedString::from("Required"));
                 fields.push((input.clone(), err, opt.advanced));
             }
         }
@@ -267,18 +403,17 @@ impl RemoteConfigModal {
 
     fn submit_config(&mut self, cx: &mut Context<Self>) {
         if !self.validate_config(cx) {
+            self.scroll_to_first_error(cx);
             cx.notify();
             return;
         }
         let name = self.name.read(cx).text().trim().to_string();
+        let provider = self.provider(cx);
         let mut params = Map::new();
-        for opt in &self.options {
-            let value = if opt.kind == "bool" {
-                self.bools.get(&opt.name).and_then(Value::as_str).unwrap_or_default().to_string()
-            } else {
-                self.fields.get(&opt.name).map(|i| i.read(cx).text().to_string()).unwrap_or_default()
-            };
-            if !value.is_empty() {
+        // Only what the form shows: a value typed under another provider doesn't apply.
+        for opt in self.options.iter().filter(|o| schema::shown(o, provider.as_deref())) {
+            let value = self.fields.get(&opt.name).map(|i| i.read(cx).text().to_string()).unwrap_or_default();
+            if self.initial.get(&opt.name) != Some(&value) {
                 params.insert(opt.name.clone(), Value::String(value));
             }
         }
@@ -287,6 +422,27 @@ impl RemoteConfigModal {
         self.error = None;
         let opt = serde_json::json!({ "nonInteractive": true, "obscure": true });
         self.run_config_step(mode, name, kind, Value::Object(params), opt, cx);
+    }
+
+    /// Bring the first field with an error into view. The form's scroll children
+    /// are [Remote heading, name row,] Options heading, a row per basic option
+    /// (or a "nothing to set" line), the advanced toggle, then advanced rows.
+    fn scroll_to_first_error(&self, cx: &App) {
+        let adding = self.mode == ConfigMode::Add;
+        let failed = |name: &str| self.fields.get(name).is_some_and(|i| i.read(cx).error().is_some());
+        let base = if adding { 3 } else { 1 };
+        let basic = self.shown_options(false, cx);
+        let item = if adding && self.name.read(cx).error().is_some() {
+            Some(1)
+        } else if let Some(i) = basic.iter().position(|o| failed(&o.name)) {
+            Some(base + i)
+        } else {
+            let advanced = self.shown_options(true, cx);
+            advanced.iter().position(|o| failed(&o.name)).map(|j| base + basic.len().max(1) + 1 + j)
+        };
+        if let Some(item) = item {
+            self.body_scroll.scroll_to_item(item);
+        }
     }
 
     fn answer_question(&mut self, cx: &mut Context<Self>) {
@@ -346,6 +502,7 @@ impl RemoteConfigModal {
                     .update(cx, |this, cx| {
                         if found {
                             this.auth_url = url;
+                            this.copied = false;
                             cx.notify();
                         }
                         this.is_busy()
@@ -362,6 +519,9 @@ impl RemoteConfigModal {
         if !step.state.is_empty() {
             if let Some(question) = step.option {
                 let default = question.default.clone();
+                self.control_focus.entry(question.name.clone()).or_insert_with(|| cx.focus_handle());
+                self.other.remove(&question.name);
+                self.combo = None;
                 self.question = Some(question);
                 self.state = step.state;
                 self.phase = Phase::Question;
@@ -393,13 +553,57 @@ impl RemoteConfigModal {
         cx.notify();
     }
 
-    fn set_bool(&mut self, name: String, on: bool, cx: &mut Context<Self>) {
-        self.bools.insert(name, Value::String(if on { "true" } else { "false" }.into()));
+    fn toggle_help(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.expanded_help.remove(name) {
+            self.expanded_help.insert(name.to_string());
+        }
+        cx.notify();
+    }
+
+    /// Pick one of a choice group's values, leaving "Other value".
+    fn choose(&mut self, name: &str, value: String, cx: &mut Context<Self>) {
+        self.other.remove(name);
+        self.combo = None;
+        self.set_value(name, value, cx);
+    }
+
+    /// Switch a choice group to a typed value, starting from empty.
+    fn choose_other(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.other.insert(name.to_string());
+        if let Some(input) = self.input(name).cloned() {
+            input.update(cx, |i, cx| i.set_text("", cx));
+            input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_combo(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.combo.as_deref() == Some(name) {
+            self.combo = None;
+        } else {
+            self.combo = Some(name.to_string());
+            self.combo_sel = 0;
+            self.combo_query.update(cx, |i, cx| i.set_text("", cx));
+            self.combo_query.read(cx).focus_handle(cx).focus(window, cx);
+        }
         cx.notify();
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         cx.emit(RemoteConfigEvent::Dismiss);
+    }
+
+    /// Esc closes an open list first, back on its field; otherwise the dialog.
+    fn config_cancel(&mut self, _: &ConfigCancel, window: &mut Window, cx: &mut Context<Self>) {
+        match self.combo.take() {
+            Some(name) => {
+                if let Some(focus) = self.control_focus.get(&name) {
+                    focus.focus(window, cx);
+                }
+                cx.notify();
+            }
+            None => self.dismiss(cx),
+        }
     }
 
     /// In flight: an OAuth backend may have its auth webserver up (stop it on close).
@@ -415,6 +619,8 @@ impl RemoteConfigModal {
         self.autofocus = false;
         let input = match self.phase {
             Phase::PickType => Some(self.search.clone()),
+            // A yes/no question has no text to type; its switch takes Tab.
+            Phase::Question if self.question.as_ref().is_some_and(|q| q.kind == "bool") => None,
             Phase::Question => Some(self.answer.clone()),
             Phase::Form if self.mode == ConfigMode::Add => Some(self.name.clone()),
             _ => None,
@@ -430,10 +636,16 @@ impl RemoteConfigModal {
 
 impl Workspace {
     pub(crate) fn begin_add_remote(&mut self, cx: &mut Context<Self>) {
+        self.begin_add_remote_of(None, cx);
+    }
+
+    /// Add a remote, skipping the type list when `kind` names the backend.
+    pub(crate) fn begin_add_remote_of(&mut self, kind: Option<String>, cx: &mut Context<Self>) {
         let names = self.remotes.iter().map(|r| r.name.clone()).collect();
         let service = self.app.service.clone();
         let modal = cx.new(|cx| {
             let mut m = RemoteConfigModal::new(ConfigMode::Add, None, service, names, cx);
+            m.preselect = kind;
             m.start(None, cx);
             m
         });
@@ -475,5 +687,7 @@ impl Workspace {
     }
 }
 
+mod form;
 mod nav;
+mod schema;
 mod view;

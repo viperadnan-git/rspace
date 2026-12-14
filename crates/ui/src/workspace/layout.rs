@@ -4,21 +4,27 @@ use super::*;
 
 impl Workspace {
     /// Snapshot the panes' current widths into `ui` and persist (on resize-end).
-    /// The panes own the live widths; this is the persistence buffer. The dock
-    /// width is stored as `preview_width` (one width shared by all dock panels).
+    /// The panes own the live widths; this is the persistence buffer.
     pub(crate) fn persist_pane_widths(&mut self, _: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let sidebar = f32::from(self.sidebar.read(cx).width());
-        let dock = f32::from(self.dock.width);
+        let dock = f32::from(self.dock.size);
+        let tasks = f32::from(self.tasks_dock.size);
         let (date, size) = {
             let e = self.explorer();
             let e = e.read(cx);
             (f32::from(e.col_date_width()), f32::from(e.col_size_width()))
         };
-        let unchanged = (self.ui.sidebar_width, self.ui.preview_width, self.ui.col_date_width, self.ui.col_size_width)
-            == (Some(sidebar), Some(dock), Some(date), Some(size));
+        let unchanged = (
+            self.ui.sidebar_width,
+            self.ui.preview_width,
+            self.ui.tasks_height,
+            self.ui.col_date_width,
+            self.ui.col_size_width,
+        ) == (Some(sidebar), Some(dock), Some(tasks), Some(date), Some(size));
         if !unchanged {
             self.ui.sidebar_width = Some(sidebar);
             self.ui.preview_width = Some(dock);
+            self.ui.tasks_height = Some(tasks);
             self.ui.col_date_width = Some(date);
             self.ui.col_size_width = Some(size);
             self.save_ui();
@@ -70,10 +76,12 @@ impl Workspace {
     }
 
     pub(crate) fn toggle_pane(&mut self, _: &TogglePane, window: &mut Window, cx: &mut Context<Self>) {
-        if self.explorer_focused(window, cx) {
+        if self.explorer_focused(window, cx) || self.home_focus.contains_focused(window, cx) {
             self.focus_sidebar_pane(window, cx);
         } else if self.open_remote(cx).is_some() {
             self.enter_explorer(window, cx);
+        } else {
+            self.focus_home(window, cx);
         }
     }
 
@@ -84,6 +92,8 @@ impl Workspace {
     pub(crate) fn focus_explorer(&mut self, _: &FocusExplorer, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_remote(cx).is_some() {
             self.enter_explorer(window, cx);
+        } else {
+            self.focus_home(window, cx);
         }
     }
 

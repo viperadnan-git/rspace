@@ -6,11 +6,11 @@
 use super::*;
 
 impl Workspace {
-    /// A tab's strip label: the open folder, the remote at its root, or "New Tab".
+    /// A tab's strip label: the open folder, the remote at its root, or "Home".
     pub(crate) fn tab_title(&self, tab: &Tab, cx: &App) -> String {
         let pane = tab.pane.read(cx);
         match &pane.open_remote {
-            None => "New Tab".to_string(),
+            None => "Home".to_string(),
             Some(remote) if pane.path.is_empty() => remote.clone(),
             Some(_) if pane.path == "/" => "/".to_string(),
             Some(_) => pane.path.rsplit('/').next().unwrap_or_default().to_string(),
@@ -193,12 +193,12 @@ impl Workspace {
     }
 
     /// Route focus to the focused tab's natural pane: the explorer when a remote is
-    /// open, otherwise the sidebar (welcome screen).
+    /// open, otherwise Home.
     pub(crate) fn focus_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_remote(cx).is_some() {
             self.focus_explorer_pane(window, cx);
         } else {
-            self.focus_sidebar_pane(window, cx);
+            self.focus_home(window, cx);
         }
     }
 

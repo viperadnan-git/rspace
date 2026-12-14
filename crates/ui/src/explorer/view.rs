@@ -45,7 +45,7 @@ impl Explorer {
             .id(label)
             .gap_1()
             .cursor_pointer()
-            .text_color(rgb(FG_SUBTLE))
+            .text_color(rgb(if active { FG_MUTED } else { FG_SUBTLE }))
             .hover(|s| s.text_color(rgb(FG_MUTED)))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.choose_sort(field, cx)))
             .when(right, |x| x.justify_end())
@@ -85,7 +85,7 @@ impl Explorer {
                         this.reset_column(col, cx);
                     }
                 }))
-                .child(div().w(px(1.0)).h(px(13.0)).bg(rgb(BORDER_MUTED))),
+                .child(div().w(px(1.0)).h(px(13.0)).bg(rgb(BORDER))),
         )
     }
 
@@ -93,17 +93,15 @@ impl Explorer {
         h_flex()
             .w_full()
             .flex_shrink_0()
+            .h(rem(26.0))
             .px_3()
-            .py_1()
             .text_xs()
             .text_color(rgb(FG_SUBTLE))
-            // Lifted off the chrome-toned list area so the header reads as a band.
-            .bg(rgb(CANVAS))
             .border_b_1()
-            .border_color(rgb(BORDER_MUTED))
+            .border_color(rgb(SEPARATOR))
             .child(self.col_head(SortField::Name, "Name", None, false, None, cx))
             .child(self.col_head(SortField::Size, "Size", Some(size_w), true, Some(Column::Size), cx))
-            .child(self.col_head(SortField::Modified, "Date Modified", Some(date_w), false, Some(Column::Date), cx))
+            .child(self.col_head(SortField::Modified, "Modified", Some(date_w), false, Some(Column::Date), cx))
     }
 
     fn render_error(&self, message: String, cx: &mut Context<Self>) -> impl IntoElement {
@@ -127,27 +125,28 @@ impl Explorer {
                         .rounded_md()
                         .bg(rgb(INSET))
                         .border_1()
-                        .border_color(rgb(BORDER_MUTED))
+                        .border_color(rgb(BORDER))
                         .text_xs()
                         .text_color(rgb(FG_MUTED))
                         .child(message),
                 )
-                .child(
-                    h_flex().w_full().justify_end().child(
-                        copy_button("copy-error", copied)
-                            .tooltip(tooltip_text(if copied { "Copied" } else { "Copy error" }))
-                            .on_click(move |_, _, cx| {
-                                let copy = copy.clone();
-                                ws.update(cx, |ws, cx| ws.copy_with_feedback(CopySource::Error, copy, cx)).ok();
-                            }),
+                .child(h_flex().w_full().justify_end().child(
+                    copy_button("copy-error", copied).tip(if copied { "Copied" } else { "Copy error" }).on_click(
+                        move |_, _, cx| {
+                            let copy = copy.clone();
+                            ws.update(cx, |ws, cx| ws.copy_with_feedback(CopySource::Error, copy, cx)).ok();
+                        },
                     ),
-                ),
+                )),
         )
     }
 }
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.autoscroll_tick() {
+            window.request_animation_frame();
+        }
         self.rebuild_search_view();
         self.resolve_selection();
 
@@ -193,10 +192,17 @@ impl Render for Explorer {
                                 return prompt.as_ref().unwrap().clone().into_any_element();
                             }
                             let selected = this.sel.contains(&entry.path);
+                            // With several rows selected, outline the one the
+                            // keyboard acts on.
+                            let cursor = focused && this.sel.len() > 1 && this.entry_sel == Some(ix);
                             let is_dir = entry.is_dir;
                             let diff = this.entry_diff(&entry);
-                            let size_label = if is_dir { "--".to_string() } else { human_size(entry.size) };
-                            let date_label = human_date(&entry.mod_time);
+                            let size_label = if is_dir { "\u{2014}".to_string() } else { human_size(entry.size) };
+                            let mut date_label = human_date(&entry.mod_time);
+                            // A narrow column keeps the date and drops the time.
+                            if f32::from(this.col_date_width) < 128.0 {
+                                date_label.truncate(date_label.find("  ").unwrap_or(date_label.len()));
+                            }
                             let name = entry.name.clone();
                             let label = if this.recursive_showing() { entry.path.clone() } else { name.clone() };
                             let ctx_entry = entry.clone();
@@ -213,14 +219,32 @@ impl Render for Explorer {
                             let drag = DraggedEntry { remote: this.remote.clone().unwrap_or_default(), items };
                             let drop_path = entry.path.clone();
                             list_item(ix, label.clone(), selected, focused)
+                                .relative()
                                 .h(rem(ROW_H))
                                 .py(px(0.0))
                                 .gap_0()
-                                .border_b_1()
-                                .border_color(rgb(SEPARATOR))
-                                // Compare result: a soft background tint per state
-                                // (selection highlight takes over when selected).
-                                .when(!selected, |row| row.when_some(diff, |row, state| row.bg(rgba(diff_tint(state)))))
+                                // Always bordered (transparent unless cursor) so
+                                // the outline doesn't shift the row's content.
+                                .px(rem(11.0))
+                                .border_1()
+                                .border_color(if cursor {
+                                    rgb(BORDER_STRONG).into()
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                // Compare result: an edge bar plus a soft tint
+                                // (selection highlight takes over the tint).
+                                .when_some(diff.filter(|d| *d != DiffState::Match), |row, state| {
+                                    row.when(!selected, |row| row.bg(rgba(diff_tint(state)))).child(
+                                        div()
+                                            .absolute()
+                                            .left(px(-1.0))
+                                            .top(px(-1.0))
+                                            .bottom(px(-1.0))
+                                            .w(px(3.0))
+                                            .bg(rgb(diff_color(state))),
+                                    )
+                                })
                                 .on_drag(drag, |d, offset, _, app| {
                                     let text: SharedString = match d.items.as_slice() {
                                         [one] => one.name.clone().into(),
@@ -284,13 +308,23 @@ impl Render for Explorer {
                                         .flex_1()
                                         .min_w(px(0.0))
                                         .pr_2()
-                                        .tooltip(tooltip_text(label.clone()))
-                                        .when(is_dir, |r| r.child(file_icon(true)))
+                                        .tip(label.clone())
+                                        .child(file_icon(&name, is_dir))
                                         .child(if matcher.is_empty() {
-                                            div().flex_1().min_w(px(0.0)).truncate().child(label).into_any_element()
+                                            div().min_w(px(0.0)).truncate().child(label).into_any_element()
                                         } else {
-                                            highlighted_label(&label, &matcher.positions(&label), FG, ACCENT)
+                                            highlighted_label(&label, &matcher.positions(&label), FG, ACCENT_TEXT)
                                                 .into_any_element()
+                                        })
+                                        .when_some(diff.and_then(diff_mark), |r, (mark, color)| {
+                                            r.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_size(rem(11.0))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(color))
+                                                    .child(mark),
+                                            )
                                         }),
                                 )
                                 .child(
@@ -302,7 +336,8 @@ impl Render for Explorer {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .text_xs()
-                                        .text_color(rgb(FG_MUTED))
+                                        .font_features(tabular_nums())
+                                        .text_color(rgb(if is_dir { FG_SUBTLE } else { FG_MUTED }))
                                         .child(size_label),
                                 )
                                 .child(
@@ -312,6 +347,7 @@ impl Render for Explorer {
                                         .px_2()
                                         .truncate()
                                         .text_xs()
+                                        .font_features(tabular_nums())
                                         .text_color(rgb(FG_MUTED))
                                         .child(date_label),
                                 )
@@ -347,7 +383,7 @@ impl Render for Explorer {
                 }
                 let m = window.modifiers();
                 let additive = m.secondary(cx) || m.shift;
-                this.drag_marquee(this.marquee_anchor, e.event.position, additive, window, cx);
+                this.drag_marquee(this.marquee_anchor, e.event.position, additive, cx);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_marquee(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_marquee(cx)))
@@ -377,7 +413,7 @@ impl Render for Explorer {
                                 .h(h)
                                 .bg(rgba(ACCENT_SOFT))
                                 .border_1()
-                                .border_color(rgb(ACCENT)),
+                                .border_color(rgb(ACCENT_TEXT)),
                         )
                     }),
             )
@@ -427,13 +463,31 @@ impl Render for Explorer {
     }
 }
 
-/// Soft background tint marking a row's compare state (green = only on this side,
-/// red = only on the other / extra, blue = differs).
+/// Edge-bar colour for a row's compare state.
+fn diff_color(state: DiffState) -> u32 {
+    match state {
+        DiffState::SrcOnly => DIFF_ADD,
+        DiffState::DstOnly | DiffState::Error => DIFF_DEL,
+        DiffState::Differ | DiffState::Match => DIFF_MOD,
+    }
+}
+
+/// The glyph after the name: + only here, − only on the other side, ≠ differs.
+fn diff_mark(state: DiffState) -> Option<(&'static str, u32)> {
+    match state {
+        DiffState::SrcOnly => Some(("+", DIFF_ADD)),
+        DiffState::DstOnly | DiffState::Error => Some(("\u{2212}", DIFF_DEL)),
+        DiffState::Differ => Some(("\u{2260}", DIFF_MOD)),
+        DiffState::Match => None,
+    }
+}
+
+/// Soft background tint marking a row's compare state.
 fn diff_tint(state: DiffState) -> u32 {
     match state {
-        DiffState::SrcOnly => SUCCESS_SOFT,
-        DiffState::DstOnly | DiffState::Error => DANGER_SOFT,
-        DiffState::Differ => ACCENT_SOFT,
+        DiffState::SrcOnly => DIFF_ADD_SOFT,
+        DiffState::DstOnly | DiffState::Error => DIFF_DEL_SOFT,
+        DiffState::Differ => DIFF_MOD_SOFT,
         DiffState::Match => 0x0000_0000,
     }
 }

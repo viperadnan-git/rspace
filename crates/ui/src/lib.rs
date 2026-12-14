@@ -59,7 +59,7 @@ use rspace_rclone_rc::{
 
 use action_bar::ActionBar;
 use command_palette::CommandPaletteDelegate;
-use confirm::ConfirmModal;
+use confirm::{ConfirmItem, ConfirmModal};
 use context_menu::{ContextMenu, MenuHeader, MenuSpec};
 use daemon::{DaemonStatus, RcHealth};
 use explorer::{Explorer, ExplorerEvent};
@@ -76,17 +76,25 @@ use sync_pane::SyncPane;
 use tasks_pane::TasksPane;
 use text_input::TextInput;
 use theme::*;
-use toast::{ToastBody, Toasts};
+use toast::{ToastAction, ToastBody, Toasts};
 use transfers::{Job, JobTarget, Jobs, JobsEvent};
 use widgets::*;
 use workspace::modal::ActiveModal;
 use workspace::pane::{Pane, PaneGroup};
 
-/// Frecency-ranked remotes fetched from the cache; the welcome screen filters
-/// these against the live config and shows the first few, so over-fetch to
-/// survive remotes that were since deleted.
-const FREQUENT_REMOTES_FETCH: usize = 20;
-const FREQUENT_REMOTES_SHOWN: usize = 5;
+/// Recent folders fetched from history; Home drops those on since-deleted
+/// remotes and shows the first few, so over-fetch.
+const RECENT_FOLDERS_FETCH: usize = 20;
+const RECENT_FOLDERS_SHOWN: usize = 4;
+
+/// Opening a local item in the OS file manager, named as the OS names it.
+pub(crate) const SHOW_IN_FILE_MANAGER: &str = if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else if cfg!(windows) {
+    "Show in File Explorer"
+} else {
+    "Show in file manager"
+};
 
 /// App version — the shared workspace version (`cargo release` bumps it, the
 /// `vX.Y.Z` tag matches it).
@@ -149,7 +157,7 @@ actions!(
 pub struct ActivateTab(pub usize);
 
 pub use bootstrap::{RcloneStatus, Startup, run};
-pub(crate) use status_screen::{StatusScreen, relaunch};
+pub(crate) use status_screen::StatusScreen;
 
 #[derive(PartialEq, Clone, Copy)]
 enum CopySource {
@@ -171,6 +179,38 @@ impl RcloneField {
     }
 }
 
+/// A page of the settings modal, picked from its sidebar.
+#[derive(Clone, Copy, PartialEq)]
+enum SettingsSection {
+    General,
+    Rclone,
+    Storage,
+    About,
+}
+
+impl SettingsSection {
+    const ALL: [SettingsSection; 4] =
+        [SettingsSection::General, SettingsSection::Rclone, SettingsSection::Storage, SettingsSection::About];
+
+    fn title(self) -> &'static str {
+        match self {
+            SettingsSection::General => "General",
+            SettingsSection::Rclone => "rclone",
+            SettingsSection::Storage => "Storage",
+            SettingsSection::About => "About",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            SettingsSection::General => "icons/settings.svg",
+            SettingsSection::Rclone => "icons/rclone.svg",
+            SettingsSection::Storage => "icons/hard_drive.svg",
+            SettingsSection::About => "icons/info.svg",
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Location {
     remote: String,
@@ -184,6 +224,7 @@ struct Location {
 /// Rendered by `panels::settings`, orchestrated by `workspace::settings`.
 struct SettingsView {
     open: bool,
+    section: SettingsSection,
     /// The rclone binary path in use (fetched, shown in the rclone setting).
     rclone_bin: String,
     /// In-progress rclone binary/config override edit (field + input).
@@ -222,10 +263,11 @@ struct Clipboard {
     mode: TransferMode,
 }
 
-/// The right dock: which panel is shown (if any) and its shared, persisted width.
+/// A dock: whether it shows and its persisted size along its free axis (the
+/// right preview dock's width, the bottom Tasks dock's height).
 struct Dock {
-    panel: Option<Panel>,
-    width: Pixels,
+    open: bool,
+    size: Pixels,
 }
 
 /// Split-view compare/sync state — only meaningful with two panes open.
@@ -264,16 +306,6 @@ struct Tab {
     /// Workspace-side subscription to the pane's explorer events; tied to the
     /// tab's lifetime so it drops when the tab closes.
     _explorer_sub: gpui::Subscription,
-}
-
-/// A panel that can occupy the right dock. At most one shows at a time; toggling
-/// one replaces the other. Extensible: add a variant, give it `title`/`icon` and
-/// a body arm in `dock.rs`, and a toggle. The panel's own state lives in its own
-/// entity (`PreviewPane`, `Jobs`), never duplicated on the workspace.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Panel {
-    Preview,
-    Tasks,
 }
 
 struct Workspace {
@@ -320,9 +352,12 @@ struct Workspace {
     /// from `store`'s preferences; mirrored to `db` on change via [`Self::save_ui`].
     ui: UiState,
     pinned: Vec<String>,
-    /// Recently-opened remote names (newest first); refreshed on navigate, read
-    /// by the welcome screen — kept out of the render path.
-    frequent_remotes: Vec<String>,
+    /// Recently-opened folders (newest first); refreshed on navigate and on
+    /// going Home, read by Home — kept out of the render path.
+    recent_folders: Vec<rspace_core::RecentFolder>,
+    /// Home's keyboard focus and its cursor in the recent list.
+    home_focus: FocusHandle,
+    home_sel: usize,
     /// Names of mounted remotes; refreshed after a mount/unmount, read by the
     /// sidebar and remote menu — kept out of the render path.
     mounted: HashSet<String>,
@@ -333,8 +368,9 @@ struct Workspace {
     prompt_sub: Option<gpui::Subscription>,
     toasts: Entity<Toasts>,
     jobs: Entity<Jobs>,
-    /// The right dock: shown panel (exclusive: preview xor tasks) + its width.
+    /// The right dock (preview) and the bottom dock (tasks), independent.
     dock: Dock,
+    tasks_dock: Dock,
     /// The preview panel (owns its subject, fetch, and cache). Workspace-level
     /// and re-targeted onto the focused pane's explorer on switch.
     preview: Entity<PreviewPane>,
@@ -366,7 +402,7 @@ impl Workspace {
         let focus = cx.focus_handle();
         let ui = db.load_ui();
         let pinned = db.load_pinned();
-        let frequent_remotes = db.frequent_remotes(FREQUENT_REMOTES_FETCH);
+        let recent_folders = db.recent_folders(RECENT_FOLDERS_FETCH);
         let mount_configs = db
             .load_mount_configs()
             .into_iter()
@@ -376,19 +412,18 @@ impl Workspace {
         let preview_width = clamped_width(ui.preview_width, PREVIEW_W, PREVIEW_MIN, PREVIEW_MAX);
         let col_date_width = clamped_width(ui.col_date_width, COL_DATE, COL_MIN, COL_MAX);
         let col_size_width = clamped_width(ui.col_size_width, COL_SIZE, COL_MIN, COL_MAX);
-        // The dock shares one resizable width across panels (persisted as
-        // `preview_width`); it always starts closed (no panel auto-opens).
-        let dock_width = preview_width;
+        // Docks always start closed; only their sizes persist.
+        let tasks_height = px(ui.tasks_height.unwrap_or(TASKS_H).max(TASKS_MIN));
         let jobs = cx.new(|_| Jobs::new(service.clone()));
         jobs.update(cx, |jobs, cx| jobs.start_polling(cx));
-        let refresh_field = cx.new(|cx| NumberField::new(store.get().refresh_secs, 1, 120, 1, cx));
+        let refresh_field = cx.new(|cx| NumberField::new(store.get().refresh_secs, 1, 120, 1, "sec", cx));
         cx.subscribe(&refresh_field, |this, _, ev, cx| {
             let NumberFieldEvent::Changed(secs) = ev;
             this.set_refresh(*secs, cx);
         })
         .detach();
         let font_px = store.get().ui_font_size.round() as u64;
-        let ui_font_field = cx.new(|cx| NumberField::new(font_px, UI_FONT_MIN as u64, UI_FONT_MAX as u64, 1, cx));
+        let ui_font_field = cx.new(|cx| NumberField::new(font_px, UI_FONT_MIN as u64, UI_FONT_MAX as u64, 1, "px", cx));
         cx.subscribe(&ui_font_field, |this, _, ev, cx| {
             let NumberFieldEvent::Changed(px) = ev;
             this.store.update(|s| s.ui_font_size = (*px as f32).clamp(UI_FONT_MIN, UI_FONT_MAX));
@@ -399,7 +434,12 @@ impl Workspace {
         let weak = cx.entity().downgrade();
         let settings = store.get();
         let sidebar = cx.new(|cx| Sidebar::new(weak.clone(), sidebar_width, cx));
-        sidebar.focus_handle(cx).focus(window, cx);
+        let home_focus = cx.focus_handle();
+        if recent_folders.is_empty() {
+            sidebar.focus_handle(cx).focus(window, cx);
+        } else {
+            home_focus.focus(window, cx);
+        }
         let sidebar_sub = cx.subscribe(&sidebar, Self::on_sidebar_event);
         let tab = Self::build_tab(0, &weak, &service, settings, (col_date_width, col_size_width), window, cx);
         let (first_explorer, first_action_bar) = {
@@ -449,8 +489,13 @@ impl Workspace {
         })
         .detach();
         // Track frontmost state to gate OS notifications (see `window_active`).
-        cx.observe_window_activation(window, |this, window, _| {
+        cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
+            // Home's "N min ago" labels are computed per query.
+            if this.window_active {
+                this.recent_folders = this.app.db.recent_folders(RECENT_FOLDERS_FETCH);
+                cx.notify();
+            }
         })
         .detach();
         // Clicking a transfer notification brings the app forward.
@@ -461,22 +506,36 @@ impl Workspace {
         });
         cx.subscribe(&jobs, |this, _, event, cx| match event {
             JobsEvent::Invalidate(dirs) => this.invalidate_dirs(dirs, cx),
-            JobsEvent::Finished { verb, label, ok, error } => {
-                if *ok {
+            JobsEvent::Finished { verb, label, ok, error, dst } => {
+                let ws = cx.entity().downgrade();
+                let body = if *ok {
                     // A completed bisync establishes the baseline; consume the one-shot
                     // resync so the next run reconciles instead of resyncing again.
                     if verb.as_ref() == SyncMode::Bisync.label() {
                         this.sync.bisync_resync = false;
                     }
-                    this.toast(label.clone(), false, cx);
+                    let show = dst.clone().map(|t| ToastAction {
+                        label: "Show".into(),
+                        run: std::rc::Rc::new(move |_, cx| {
+                            ws.update(cx, |ws, cx| ws.reveal_target_in_explorer(t.clone(), cx)).ok();
+                        }),
+                    });
+                    ToastBody::Message { message: label.clone(), detail: None, danger: false, action: show }
                 } else {
                     // Surface rclone's own reason, not just "failed".
-                    let msg = match error {
-                        Some(e) => format!("{label} failed \u{2014} {e}"),
-                        None => format!("{label} failed"),
-                    };
-                    this.toast_sticky(msg, true, cx);
-                }
+                    ToastBody::Message {
+                        message: format!("{label} failed").into(),
+                        detail: error.clone(),
+                        danger: true,
+                        action: Some(ToastAction {
+                            label: "Details".into(),
+                            run: std::rc::Rc::new(move |_, cx| {
+                                ws.update(cx, |ws, cx| ws.show_tasks(true, cx)).ok();
+                            }),
+                        }),
+                    }
+                };
+                this.toasts.update(cx, |t, cx| t.toast_body(body, cx));
                 this.notify_transfer(label, *ok, error.as_ref(), cx);
                 cx.notify();
             }
@@ -493,6 +552,7 @@ impl Workspace {
             menu: None,
             settings: SettingsView {
                 open: false,
+                section: SettingsSection::General,
                 rclone_bin,
                 rclone_edit: None,
                 rclone_edit_focus: false,
@@ -515,14 +575,17 @@ impl Workspace {
             store,
             ui,
             pinned,
-            frequent_remotes,
+            recent_folders,
+            home_focus,
+            home_sel: 0,
             mounted: HashSet::new(),
             modal: None,
             prompt: None,
             prompt_sub: None,
             toasts,
             jobs,
-            dock: Dock { panel: None, width: dock_width },
+            dock: Dock { open: false, size: preview_width },
+            tasks_dock: Dock { open: false, size: tasks_height },
             preview,
             daemon,
             clipboard: None,

@@ -14,10 +14,12 @@ use rspace_rclone_rc::{JobStatus, Stats, Transfer};
 use super::*;
 
 /// A navigable endpoint of a job (a source or destination): shown by name,
-/// clicked to reveal it in the explorer.
+/// clicked to reveal it — in the explorer, or for a local one (a download's
+/// destination) in the OS file manager.
 #[derive(Clone)]
 pub(crate) struct JobTarget {
     pub(crate) name: SharedString,
+    /// Empty for a local path.
     pub(crate) remote: String,
     pub(crate) path: String,
     pub(crate) is_dir: bool,
@@ -26,6 +28,30 @@ pub(crate) struct JobTarget {
 impl JobTarget {
     pub(crate) fn new(name: impl Into<SharedString>, remote: String, path: String, is_dir: bool) -> Self {
         Self { name: name.into(), remote, path, is_dir }
+    }
+
+    /// An item on this computer; `path` is absolute.
+    pub(crate) fn local(name: impl Into<SharedString>, path: String, is_dir: bool) -> Self {
+        Self::new(name, String::new(), path, is_dir)
+    }
+
+    pub(crate) fn is_local(&self) -> bool {
+        self.remote.is_empty()
+    }
+
+    /// Where it lives, for a route: the remote, or a local item's folder name.
+    pub(crate) fn place(&self) -> String {
+        if self.is_local() {
+            let parent = std::path::Path::new(&self.path).parent();
+            parent.and_then(|p| p.file_name()).map_or_else(|| self.path.clone(), |n| n.to_string_lossy().into_owned())
+        } else {
+            self.remote.clone()
+        }
+    }
+
+    /// Copyable location: `remote:path`, or the local path.
+    pub(crate) fn location(&self) -> String {
+        if self.is_local() { self.path.clone() } else { format!("{}:{}", self.remote, self.path) }
     }
 }
 
@@ -68,10 +94,16 @@ pub(crate) struct Job {
 }
 
 impl Job {
-    /// Plain-text summary for logs, e.g. `Copy report.pdf → archive`.
+    /// Plain-text summary for toasts and logs: `Copy report.pdf to nas`, or
+    /// `Rename a.txt → b.txt` when the name changes.
     pub(crate) fn label(&self) -> String {
-        let names: Vec<&str> = self.targets.iter().map(|t| t.name.as_ref()).collect();
-        format!("{} {}", self.verb, names.join(" → "))
+        match self.targets.as_slice() {
+            [src, dst] if src.name == dst.name => format!("{} {} to {}", self.verb, src.name, dst.place()),
+            targets => {
+                let names: Vec<&str> = targets.iter().map(|t| t.name.as_ref()).collect();
+                format!("{} {}", self.verb, names.join(" \u{2192} "))
+            }
+        }
     }
 
     /// `(remote, dir)` listings this job may have changed: each target's parent
@@ -85,7 +117,7 @@ impl Job {
                 dirs.push(key);
             }
         };
-        for t in &self.targets {
+        for t in self.targets.iter().filter(|t| !t.is_local()) {
             push(&t.remote, rspace_rclone_rc::split_parent(&t.path).0);
             if t.is_dir {
                 push(&t.remote, t.path.clone());
@@ -101,7 +133,15 @@ pub(crate) enum JobsEvent {
     Invalidate(Vec<(String, String)>),
     /// A job finished: notify (success toasts auto-dismiss; failures stay until
     /// dismissed, showing rclone's error).
-    Finished { verb: SharedString, label: SharedString, ok: bool, error: Option<SharedString> },
+    /// `dst` is where a transfer's results landed (`remote`, folder), for "Show".
+    Finished {
+        verb: SharedString,
+        label: SharedString,
+        ok: bool,
+        error: Option<SharedString>,
+        /// The destination, for the toast's Show.
+        dst: Option<JobTarget>,
+    },
 }
 
 pub(crate) struct Jobs {
@@ -194,7 +234,7 @@ impl Jobs {
             j.done = true;
             j.error = Some(msg.clone());
             let (verb, label) = (j.verb.clone(), j.label().into());
-            cx.emit(JobsEvent::Finished { verb, label, ok: false, error: Some(msg.into()) });
+            cx.emit(JobsEvent::Finished { verb, label, ok: false, error: Some(msg.into()), dst: None });
             cx.notify();
             return;
         }
@@ -230,8 +270,10 @@ impl Jobs {
             j.error = Some(msg);
         }
         let (verb, label, error) = (j.verb.clone(), j.label().into(), j.error.clone().map(Into::into));
+        // A transfer's last target is its destination.
+        let dst = (j.targets.len() > 1).then(|| j.targets.last().cloned()).flatten();
         let group = j.group.clone();
-        cx.emit(JobsEvent::Finished { verb, label, ok: st.success, error });
+        cx.emit(JobsEvent::Finished { verb, label, ok: st.success, error, dst });
         if !invalidate.is_empty() {
             cx.emit(JobsEvent::Invalidate(invalidate));
         }
@@ -343,7 +385,7 @@ impl Jobs {
             }
         }
         if let Some((verb, label, err)) = failed {
-            cx.emit(JobsEvent::Finished { verb, label, ok: false, error: Some(err) });
+            cx.emit(JobsEvent::Finished { verb, label, ok: false, error: Some(err), dst: None });
         }
         cx.notify();
     }

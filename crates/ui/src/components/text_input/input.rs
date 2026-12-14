@@ -11,6 +11,8 @@ impl TextInput {
             masked: false,
             bare: false,
             error: None,
+            revealed: false,
+            icon: None,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -19,7 +21,6 @@ impl TextInput {
             scroll_offset: px(0.0),
             centered: false,
             clearable: false,
-            size: ControlSize::default(),
         }
     }
 
@@ -28,9 +29,18 @@ impl TextInput {
         self
     }
 
-    pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = size;
+    pub fn icon(mut self, icon: &'static str) -> Self {
+        self.icon = Some(icon);
         self
+    }
+
+    /// Masked and not revealed by the eye toggle.
+    pub(super) fn hides_text(&self) -> bool {
+        self.masked && !self.revealed
+    }
+
+    pub fn error(&self) -> Option<SharedString> {
+        self.error.clone()
     }
 
     pub fn centered(mut self) -> Self {

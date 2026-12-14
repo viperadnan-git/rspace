@@ -9,6 +9,7 @@ use std::rc::Rc;
 use gpui::{DismissEvent, EventEmitter, FocusHandle, Focusable};
 
 use super::*;
+use crate::keybindings::binding_label;
 
 actions!(menu, [MenuNext, MenuPrev, MenuConfirm, MenuCancel]);
 
@@ -16,8 +17,24 @@ actions!(menu, [MenuNext, MenuPrev, MenuConfirm, MenuCancel]);
 pub(crate) type MenuAction = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 pub(crate) enum MenuRow {
-    Item { id: gpui::ElementId, label: SharedString, icon: &'static str, danger: bool, action: MenuAction },
+    Item {
+        id: gpui::ElementId,
+        label: SharedString,
+        /// An icon, or `Radio(on)` for one choice of a set.
+        mark: MenuMark,
+        danger: bool,
+        /// Shown with the key it's bound to, looked up when the menu renders.
+        shortcut: Option<Box<dyn gpui::Action>>,
+        action: MenuAction,
+    },
+    /// A small heading over the rows that follow.
+    Label(SharedString),
     Separator,
+}
+
+pub(crate) enum MenuMark {
+    Icon(&'static str),
+    Radio(bool),
 }
 
 impl MenuRow {
@@ -26,10 +43,10 @@ impl MenuRow {
     }
 }
 
-/// A non-selectable block above the rows: status for the daemon popover.
+/// A non-selectable block above the rows: what the menu acts on, or the
+/// daemon's status (with a coloured dot).
 pub(crate) struct MenuHeader {
-    pub(crate) icon: &'static str,
-    pub(crate) tint: u32,
+    pub(crate) dot: Option<u32>,
     pub(crate) title: SharedString,
     pub(crate) subtitle: SharedString,
     pub(crate) error: Option<SharedString>,
@@ -57,7 +74,46 @@ impl MenuSpec {
         danger: bool,
         action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Self {
-        self.rows.push(MenuRow::Item { id: id.into(), label: label.into(), icon, danger, action: Rc::new(action) });
+        self.rows.push(MenuRow::Item {
+            id: id.into(),
+            label: label.into(),
+            mark: MenuMark::Icon(icon),
+            danger,
+            shortcut: None,
+            action: Rc::new(action),
+        });
+        self
+    }
+
+    /// One choice of a set, shown with a radio dot.
+    pub(crate) fn radio(
+        mut self,
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+        on: bool,
+        action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) -> Self {
+        self.rows.push(MenuRow::Item {
+            id: id.into(),
+            label: label.into(),
+            mark: MenuMark::Radio(on),
+            danger: false,
+            shortcut: None,
+            action: Rc::new(action),
+        });
+        self
+    }
+
+    /// Show the key bound to `action` beside the last row.
+    pub(crate) fn keyed(mut self, action: impl gpui::Action) -> Self {
+        if let Some(MenuRow::Item { shortcut, .. }) = self.rows.last_mut() {
+            *shortcut = Some(Box::new(action));
+        }
+        self
+    }
+
+    pub(crate) fn label(mut self, text: impl Into<SharedString>) -> Self {
+        self.rows.push(MenuRow::Label(text.into()));
         self
     }
 
@@ -200,30 +256,86 @@ impl Render for ContextMenu {
             items.push(
                 v_flex()
                     .w_full()
-                    .px_2()
-                    .py_1()
+                    .px(rem(8.0))
+                    .pt(rem(6.0))
+                    .pb(rem(8.0))
+                    .mb(rem(4.0))
                     .gap(px(2.0))
+                    .border_b_1()
+                    .border_color(rgb(SEPARATOR_ELEVATED))
                     .child(
                         h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(svg().path(h.icon).size(rem(14.0)).flex_shrink_0().text_color(rgb(h.tint)))
-                            .child(div().text_color(rgb(FG)).child(h.title.clone())),
+                            .gap(rem(8.0))
+                            .min_w(px(0.0))
+                            .when_some(h.dot, |el, c| {
+                                el.child(div().size(rem(6.0)).flex_shrink_0().rounded_full().bg(rgb(c)))
+                            })
+                            .child(
+                                div()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    // Middle, so a long file name keeps its extension.
+                                    .text_ellipsis_middle()
+                                    .text_color(rgb(FG))
+                                    .child(h.title.clone()),
+                            ),
                     )
-                    .child(div().text_xs().text_color(rgb(FG_MUTED)).child(h.subtitle.clone()))
+                    .when(!h.subtitle.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .when(h.dot.is_some(), |el| el.pl(rem(14.0)))
+                                .text_xs()
+                                .text_color(rgb(FG_SUBTLE))
+                                .child(h.subtitle.clone()),
+                        )
+                    })
                     .when_some(h.error.clone(), |el, e| el.child(div().text_xs().text_color(rgb(DANGER)).child(e)))
                     .into_any_element(),
             );
         }
-        let mut pending_divider = self.header.is_some();
+        let os = cx.platform_info().os;
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        let divider = || div().my(rem(4.0)).h(px(1.0)).bg(rgb(BORDER)).into_any_element();
+        // A separator draws only between rows (never first, last, or doubled).
+        let (mut any_row, mut pending_divider) = (false, false);
         for (index, row) in self.rows.iter().enumerate() {
             match row {
-                MenuRow::Separator => pending_divider = !items.is_empty(),
-                MenuRow::Item { id, label, icon, danger, action } => {
+                MenuRow::Separator => pending_divider = any_row,
+                MenuRow::Label(text) => {
                     if std::mem::take(&mut pending_divider) {
-                        items.push(div().my_1().h(px(1.0)).bg(rgb(BORDER_MUTED)).into_any_element());
+                        items.push(divider());
                     }
+                    items.push(
+                        div()
+                            .px(rem(8.0))
+                            .pt(rem(4.0))
+                            .pb(rem(2.0))
+                            .text_xs()
+                            .text_color(rgb(FG_SUBTLE))
+                            .child(text.clone())
+                            .into_any_element(),
+                    );
+                }
+                MenuRow::Item { id, label, mark, danger, shortcut, action } => {
+                    if std::mem::take(&mut pending_divider) {
+                        items.push(divider());
+                    }
+                    any_row = true;
                     let (text, icon_color) = if *danger { (DANGER, DANGER) } else { (FG, FG_MUTED) };
+                    let keys = shortcut
+                        .as_ref()
+                        .and_then(|a| keymap.bindings_for_action(a.as_ref()).last().map(|b| binding_label(b, os)));
+                    let mark: AnyElement = match mark {
+                        MenuMark::Icon(icon) => svg()
+                            .path(*icon)
+                            .size(rem(15.0))
+                            .flex_shrink_0()
+                            .text_color(rgb(icon_color))
+                            .into_any_element(),
+                        MenuMark::Radio(on) => radio(*on).into_any_element(),
+                    };
                     let action = action.clone();
                     items.push(
                         h_flex()
@@ -231,9 +343,9 @@ impl Render for ContextMenu {
                             .role(gpui::Role::MenuItem)
                             .aria_label(label.clone())
                             .w_full()
-                            .gap_2()
-                            .px_2()
-                            .py_1()
+                            .h(rem(26.0))
+                            .gap(rem(8.0))
+                            .px(rem(8.0))
                             .rounded_md()
                             .cursor_pointer()
                             .text_color(rgb(text))
@@ -249,13 +361,24 @@ impl Render for ContextMenu {
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.run(action.clone(), window, cx);
                             }))
-                            .child(svg().path(*icon).size(rem(15.0)).flex_shrink_0().text_color(rgb(icon_color)))
-                            .child(label.clone())
+                            .child(mark)
+                            .child(div().flex_1().min_w(px(0.0)).truncate().child(label.clone()))
+                            .when_some(keys, |el, k| {
+                                el.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(rgb(if *danger { DANGER } else { FG_SUBTLE }))
+                                        .when(*danger, |d| d.opacity(0.7))
+                                        .child(k),
+                                )
+                            })
                             .into_any_element(),
                     );
                 }
             }
         }
+        drop(keymap);
 
         v_flex()
             .key_context("Menu")
@@ -265,13 +388,15 @@ impl Render for ContextMenu {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
             .occlude()
-            .min_w(rem(180.0))
-            .p_1()
-            .rounded_md()
+            .min_w(rem(220.0))
+            // A long name in the header truncates instead of widening the menu.
+            .max_w(rem(300.0))
+            .p(rem(4.0))
+            .rounded_lg()
             .bg(rgb(ELEVATED))
             .border_1()
-            .border_color(rgb(BORDER_MUTED))
-            .shadow_lg()
+            .border_color(rgb(BORDER))
+            .shadow(menu_shadow())
             .text_color(rgb(FG))
             .on_mouse_down_out(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(DismissEvent)))
             .children(items)

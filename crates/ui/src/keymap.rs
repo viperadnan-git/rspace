@@ -12,7 +12,7 @@ use crate::keybindings::DismissKeybindings;
 use crate::mount_options::{MountCancel, MountSave};
 use crate::number_field::NumberCommit;
 use crate::prompt::{PromptCancel, PromptSubmit};
-use crate::remotes::{ConfigConfirm, ConfigNext, ConfigPrev, FocusNext, FocusPrev};
+use crate::remotes::{ConfigCancel, ConfigConfirm, ConfigNext, ConfigPrev, FocusNext, FocusPrev};
 use crate::status_screen::SetupSubmit;
 use crate::unlock::{UnlockCancel, UnlockSubmit};
 use crate::*;
@@ -159,6 +159,7 @@ pub(crate) fn commands(cx: &App) -> Vec<Command> {
         cmd(Category::Dialogs, "Next item", &["down", "ctrl-n"], ConfigNext, Some("RemoteConfig"), false, cx),
         cmd(Category::Dialogs, "Previous item", &["up", "ctrl-p"], ConfigPrev, Some("RemoteConfig"), false, cx),
         cmd(Category::Dialogs, "Confirm step", &["enter"], ConfigConfirm, Some("RemoteConfig"), false, cx),
+        cmd(Category::Dialogs, "Close list or dialog", &["escape"], ConfigCancel, Some("RemoteConfig"), false, cx),
         cmd(Category::Dialogs, "Next field", &["tab"], FocusNext, Some("RemoteConfig"), false, cx),
         cmd(Category::Dialogs, "Previous field", &["shift-tab"], FocusPrev, Some("RemoteConfig"), false, cx),
         cmd(Category::Dialogs, "Accept", &["enter"], ConfirmAccept, Some("Confirm"), false, cx),

@@ -88,39 +88,34 @@ impl Render for UnlockModal {
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::cancel))
             .w(rem(400.0))
-            .gap_4()
-            .child(div().text_lg().text_color(rgb(FG)).child("Unlock rclone config"))
+            .gap(rem(16.0))
+            .child(dialog_head(
+                Some(("icons/lock.svg", ACCENT_TEXT)),
+                "Unlock rclone config",
+                Some("Your config file is encrypted. Enter its password to load your remotes.".into()),
+            ))
+            .child(form_field("Config password", "", false, self.input.read(cx).error(), self.input.clone()))
             .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(FG_MUTED))
-                    .child("Your rclone config is encrypted. Enter its password to load your remotes."),
-            )
-            .child(self.input.clone())
-            .child(form_field(
-                "Remember password",
-                "Store it in the system keychain.",
-                false,
-                switch(
-                    "unlock-remember",
-                    self.remember,
-                    Some(&self.remember_focus),
-                    |this, cx| {
+                Checkbox::new("unlock-remember", self.remember)
+                    .label(if cfg!(target_os = "macos") { "Remember in Keychain" } else { "Remember password" })
+                    .description("Unlocks automatically next time.")
+                    .focus(&self.remember_focus)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.remember = !this.remember;
                         cx.notify();
-                    },
-                    cx,
-                ),
-            ))
+                    })),
+            )
             .child(
                 h_flex()
                     .w_full()
-                    .justify_end()
-                    .gap_2()
+                    .pt(rem(4.0))
+                    .gap(rem(8.0))
                     .child(
-                        Button::new("unlock-cancel", "Cancel", ButtonStyle::Ghost)
+                        Button::new("unlock-cancel", "Continue without remotes", ButtonStyle::Ghost)
+                            .tight()
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(UnlockEvent::Dismiss))),
                     )
+                    .child(div().flex_1())
                     .child(
                         Button::new("unlock-submit", "Unlock", ButtonStyle::Primary)
                             .disabled(self.busy)
@@ -200,7 +195,7 @@ impl Workspace {
                 cx.notify();
             }
         });
-        self.show_modal(ActiveModal::new(modal).deferred().subscribe(sub), cx);
+        self.show_modal(ActiveModal::new(modal).subscribe(sub), cx);
     }
 
     fn on_config_unlocked(&mut self, cx: &mut Context<Self>) {

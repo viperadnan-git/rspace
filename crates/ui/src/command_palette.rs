@@ -430,7 +430,7 @@ fn badge(text: impl Into<SharedString>, accent: bool) -> impl IntoElement {
         .rounded_md()
         .text_xs()
         .bg(rgba(if accent { ACCENT_SOFT } else { OVERLAY }))
-        .text_color(rgb(if accent { ACCENT } else { FG }))
+        .text_color(rgb(if accent { ACCENT_TEXT } else { FG }))
         .child(text.into())
 }
 
@@ -494,6 +494,27 @@ impl PickerDelegate for CommandPaletteDelegate {
         Some(row.into_any_element())
     }
 
+    fn render_footer(&self, _: &mut Context<Picker<Self>>) -> Option<AnyElement> {
+        if !matches!(self.mode, Mode::Commands) {
+            return None;
+        }
+        let hint = |key: &'static str, what: &'static str| h_flex().gap(rem(6.0)).child(key_binding(key)).child(what);
+        Some(
+            h_flex()
+                .px(rem(12.0))
+                .py(rem(8.0))
+                .gap(rem(14.0))
+                .text_xs()
+                .text_color(rgb(FG_SUBTLE))
+                .child(hint("@", "remote"))
+                .child(hint("/", "folder"))
+                .child(div().flex_1())
+                .child(hint("\u{2191}\u{2193}", "move"))
+                .child(hint("\u{21b5}", "open"))
+                .into_any_element(),
+        )
+    }
+
     fn render_match(&self, ix: usize, selected: bool, _: &mut Context<Picker<Self>>) -> AnyElement {
         let Some(row) = self.rows.get(ix) else {
             return div().into_any_element();
@@ -506,7 +527,7 @@ impl PickerDelegate for CommandPaletteDelegate {
                     Item::Action { keystroke, .. } if !keystroke.is_empty() => Some(keystroke.clone()),
                     _ => None,
                 };
-                item.child(highlighted_label(cmd.label(), &row.positions, FG, ACCENT))
+                item.child(highlighted_label(cmd.label(), &row.positions, FG, ACCENT_TEXT))
                     .when_some(keystroke, |el, k| el.child(key_binding(k)))
                     .into_any_element()
             }
@@ -515,18 +536,20 @@ impl PickerDelegate for CommandPaletteDelegate {
             | Candidate::GotoRemote { name, kind } => item
                 .child(icon_row(
                     glyph(remote_icon(kind), FG_MUTED),
-                    highlighted_label(name, &row.positions, FG, ACCENT),
+                    highlighted_label(name, &row.positions, FG, ACCENT_TEXT),
                 ))
                 .into_any_element(),
-            Candidate::Entry { name, is_dir, .. } => item
-                .child(icon_row(file_icon(*is_dir), highlighted_label(name, &row.positions, FG, ACCENT)))
+            Candidate::Entry { name, is_dir, remote, path } => item
+                .child(icon_row(file_icon(name, *is_dir), highlighted_label(name, &row.positions, FG, ACCENT_TEXT)))
+                .child(location(remote, path))
                 .into_any_element(),
-            Candidate::GotoPath { name, .. } => item
-                .child(icon_row(file_icon(true), highlighted_label(name, &row.positions, FG, ACCENT)))
+            Candidate::GotoPath { name, remote, path } => item
+                .child(icon_row(file_icon(name, true), highlighted_label(name, &row.positions, FG, ACCENT_TEXT)))
+                .child(location(remote, path))
                 .into_any_element(),
             Candidate::UseFolder { remote, dir } => item
                 .child(icon_row(
-                    glyph("icons/check.svg", ACCENT),
+                    glyph("icons/check.svg", ACCENT_TEXT),
                     h_flex()
                         .gap_2()
                         .min_w(px(0.0))
@@ -543,7 +566,7 @@ impl PickerDelegate for CommandPaletteDelegate {
                 .into_any_element(),
             Candidate::UseName(name) => item
                 .child(icon_row(
-                    glyph("icons/check.svg", ACCENT),
+                    glyph("icons/check.svg", ACCENT_TEXT),
                     div()
                         .flex_1()
                         .min_w(px(0.0))
@@ -614,4 +637,16 @@ impl PickerDelegate for CommandPaletteDelegate {
             }
         }
     }
+}
+
+/// Where a palette result lives: `remote:parent/dir`.
+fn location(remote: &str, path: &str) -> impl IntoElement {
+    let parent = rspace_rclone_rc::split_parent(path).0;
+    div()
+        .flex_shrink_0()
+        .max_w(rem(200.0))
+        .truncate()
+        .text_xs()
+        .text_color(rgb(FG_SUBTLE))
+        .child(format!("{remote}:{parent}"))
 }

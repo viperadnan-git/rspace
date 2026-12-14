@@ -2,18 +2,22 @@
 
 use super::*;
 
-const TAB_MIN_W: f32 = 90.0;
 const TAB_MAX_W: f32 = 200.0;
 
 impl Workspace {
-    pub(crate) fn render_tab_strip(&self, g: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_tab_strip(&self, g: usize, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let min_w = match Density::of(window) {
+            Density::Min => 96.0,
+            Density::Compact => 110.0,
+            _ => 150.0,
+        };
         let group = &self.groups[g];
         let active = group.active();
         // Zed-style: the right-hand controls (split / preview) live only on the last strip.
         let is_last = g + 1 == self.groups.len();
         let mut tab_els = Vec::with_capacity(group.tabs.len());
         for (ix, tab) in group.tabs.iter().enumerate() {
-            tab_els.push(self.render_tab(g, ix, tab, ix == active, cx));
+            tab_els.push(self.render_tab(ix, tab, ix == active, min_w, cx));
         }
         let tabs = h_flex()
             .id(SharedString::from(format!("tabs-{g}")))
@@ -26,7 +30,7 @@ impl Workspace {
                 icon_button(SharedString::from(format!("new-tab-{g}")), "icons/plus.svg", "New tab")
                     .flex_none()
                     .ml_1()
-                    .tooltip(tooltip_text("New tab"))
+                    .tip("New tab")
                     .on_click(
                         cx.listener(move |this, _: &ClickEvent, window, cx| this.new_tab_in_group(g, window, cx)),
                     ),
@@ -53,7 +57,7 @@ impl Workspace {
                             this.drop_tab_in_group(d.id, g, window, cx)
                         }),
                     )
-                    .child(div().absolute().bottom_0().left_0().w_full().h(px(1.0)).bg(rgb(BORDER_MUTED)))
+                    .child(div().absolute().bottom_0().left_0().w_full().h(px(1.0)).bg(rgb(BORDER)))
                     .child(tabs),
             )
             .when(is_last, |bar| {
@@ -63,7 +67,7 @@ impl Workspace {
                         .h_full()
                         .items_center()
                         .border_b_1()
-                        .border_color(rgb(BORDER_MUTED))
+                        .border_color(rgb(BORDER))
                         .child(v_divider())
                         .child(
                             h_flex()
@@ -73,15 +77,15 @@ impl Workspace {
                                 .child(
                                     icon_button("toggle-split", "icons/split.svg", "Split editor")
                                         .when(self.is_split(), |b| b.bg(rgba(SELECT_MUTED)))
-                                        .tooltip(tooltip_text("Split editor"))
+                                        .tip("Split editor")
                                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                             this.toggle_split(&ToggleSplit, window, cx)
                                         })),
                                 )
                                 .child(
                                     icon_button("toggle-preview", "icons/sidebar_right.svg", "Toggle preview")
-                                        .when(self.dock_is(Panel::Preview), |b| b.bg(rgba(SELECT_MUTED)))
-                                        .tooltip(tooltip_text("Preview (Space)"))
+                                        .when(self.dock.open, |b| b.bg(rgba(SELECT_MUTED)))
+                                        .tip("Preview (Space)")
                                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                             this.toggle_preview(&TogglePreview, window, cx)
                                         })),
@@ -91,7 +95,7 @@ impl Workspace {
             })
     }
 
-    fn render_tab(&self, _g: usize, _ix: usize, tab: &Tab, active: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tab(&self, _ix: usize, tab: &Tab, active: bool, min_w: f32, cx: &mut Context<Self>) -> AnyElement {
         let title = self.tab_title(tab, cx);
         let id = tab.id;
         let pinned = tab.pinned;
@@ -108,13 +112,14 @@ impl Workspace {
             .flex_none()
             .h_full()
             // Pinned tabs are compact (no close button).
-            .min_w(px(if pinned { TAB_MIN_W * 0.6 } else { TAB_MIN_W }))
+            .group(SharedString::from(format!("tab-{id}")))
+            .min_w(px(if pinned { min_w * 0.6 } else { min_w }))
             .max_w(px(TAB_MAX_W))
             .px_2()
             .gap_1p5()
             .items_center()
             .border_r_1()
-            .border_color(rgb(BORDER_MUTED))
+            .border_color(rgb(BORDER))
             .cursor_pointer()
             .map(|el| {
                 if active {
@@ -179,6 +184,10 @@ impl Workspace {
                         .justify_center()
                         .rounded_md()
                         .hover(|s| s.bg(rgba(OVERLAY)))
+                        // Only the active tab shows its close button; others on hover.
+                        .when(!active, |d| {
+                            d.opacity(0.0).group_hover(SharedString::from(format!("tab-{id}")), |s| s.opacity(1.0))
+                        })
                         // Swallow the press so closing doesn't also select the tab.
                         .on_mouse_down(
                             MouseButton::Left,

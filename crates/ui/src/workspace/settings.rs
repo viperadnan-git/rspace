@@ -24,7 +24,7 @@ impl Workspace {
             Picker::new(delegate, window, cx)
         });
         let sub = cx.subscribe(&palette, |this, _, _: &DismissEvent, cx| this.close_modal(cx));
-        self.show_modal(ActiveModal::new(palette).align_top().deferred().subscribe(sub), cx);
+        self.show_modal(ActiveModal::new(palette).align_top().subscribe(sub), cx);
     }
 
     pub(crate) fn action_add_remote(&mut self, _: &AddRemote, _: &mut Window, cx: &mut Context<Self>) {
@@ -119,15 +119,40 @@ impl Workspace {
         if running == 0 {
             return true;
         }
-        let what = if running == 1 { "1 task is".to_string() } else { format!("{running} tasks are") };
-        self.ask_confirm(
-            "Quit rspace?",
-            format!("{what} still running. Quitting stops them, and they won't resume."),
-            "Quit",
-            true,
-            |_, cx| cx.quit(),
-            cx,
-        );
+        let title = if running == 1 {
+            "Quit while a task is running?".to_string()
+        } else {
+            format!("Quit while {running} tasks are running?")
+        };
+        let items = self
+            .jobs
+            .read(cx)
+            .items()
+            .iter()
+            .filter(|j| !j.done)
+            .map(|j| {
+                let share = if j.total > 0 { j.bytes as f32 / j.total as f32 } else { 0.0 };
+                ConfirmItem {
+                    icon: None,
+                    name: j.label().into(),
+                    meta: format!("{}%", (share * 100.0).round() as u32).into(),
+                    progress: Some(share),
+                }
+            })
+            .collect();
+        let modal = cx.new(|cx| {
+            ConfirmModal::new(
+                title,
+                "Quitting stops them. They won\u{2019}t resume when you reopen rspace.",
+                "Quit",
+                true,
+                cx,
+            )
+            .badge("icons/alert.svg", WARNING)
+            .items(items)
+            .keep("Keep running")
+        });
+        self.show_confirm(modal, |_, cx| cx.quit(), cx);
         false
     }
 
@@ -139,14 +164,14 @@ impl Workspace {
             true,
             |this, cx| {
                 rspace_core::uninstall::run(&this.app.paths);
-                cx.quit(); // triggers the daemon shutdown in main's quit path
+                cx.quit(); // the quit hook stops mounts and the daemon
             },
             cx,
         );
     }
 
     pub(crate) fn action_toggle_tasks(&mut self, _: &ToggleTasks, _: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_panel(Panel::Tasks, cx);
+        self.show_tasks(!self.tasks_dock.open, cx);
     }
 
     pub(crate) fn ask_confirm(
@@ -178,7 +203,7 @@ impl Workspace {
         self.show_confirm(modal, action, cx);
     }
 
-    fn show_confirm(
+    pub(crate) fn show_confirm(
         &mut self,
         modal: Entity<ConfirmModal>,
         action: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
@@ -194,7 +219,7 @@ impl Workspace {
             }
             cx.notify();
         });
-        self.show_modal(ActiveModal::new(modal).deferred().subscribe(sub), cx);
+        self.show_modal(ActiveModal::new(modal).subscribe(sub), cx);
     }
 
     /// Start an inline edit; `action` runs with the entered text on submit.
@@ -231,13 +256,11 @@ impl Workspace {
             || matches!(self.menu, Some(ActiveMenu::Items { .. }))
             || self.modal.is_some()
             || self.prompt.is_some()
-            || self.dock_is(Panel::Tasks)
+            || self.tasks_dock.open
         {
             self.settings.open = false;
             // Esc dismisses the transient Tasks dock, but leaves the Preview be.
-            if self.dock_is(Panel::Tasks) {
-                self.close_dock(cx);
-            }
+            self.show_tasks(false, cx);
             self.prompt = None;
             self.close_modal(cx);
             self.close_menus();

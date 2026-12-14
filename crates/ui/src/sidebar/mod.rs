@@ -27,7 +27,7 @@ pub(crate) struct Sidebar {
     focus: FocusHandle,
     /// Cursor row into the ordered remote list (drives the highlight).
     remote_sel: usize,
-    remote_scroll: UniformListScrollHandle,
+    remote_scroll: ScrollHandle,
     /// Pane width (resizable; persisted by the workspace).
     width: Pixels,
     /// Spring-loaded remotes: a drag dwelling on a row opens it.
@@ -48,7 +48,7 @@ impl Sidebar {
             workspace,
             focus: cx.focus_handle(),
             remote_sel: 0,
-            remote_scroll: UniformListScrollHandle::new(),
+            remote_scroll: ScrollHandle::new(),
             width,
             spring: SpringLoad::new(),
         }
@@ -111,7 +111,9 @@ impl Sidebar {
     }
 
     fn scroll_to_cursor(&self) {
-        self.remote_scroll.scroll_to_item(self.remote_sel, ScrollStrategy::Nearest);
+        // Child `ix` of the list is remote `ix` (a section heading rides inside
+        // the row it precedes), so the indices line up.
+        self.remote_scroll.scroll_to_item(self.remote_sel);
     }
 
     pub(crate) fn select_next(&mut self, _: &SelectNext, _window: &mut Window, cx: &mut Context<Self>) {

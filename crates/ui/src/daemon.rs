@@ -17,14 +17,6 @@ pub(crate) enum RcHealth {
     Restarting,
 }
 
-impl RcHealth {
-    /// The rclone brand mark for the daemon button — colored by the caller
-    /// (normal when up, red on error).
-    pub(crate) fn icon(&self) -> &'static str {
-        "icons/rclone.svg"
-    }
-}
-
 pub(crate) struct DaemonStatus {
     workspace: WeakEntity<Workspace>,
     service: Service,

@@ -9,7 +9,7 @@ use crate::components::update_modal::{UpdateChoice, UpdateModal};
 use super::*;
 
 /// Releases page — the fallback when self-update isn't possible.
-const RELEASES_URL: &str = "https://github.com/viperadnan-git/rspace/releases/latest";
+pub(crate) const RELEASES_URL: &str = "https://github.com/viperadnan-git/rspace/releases/latest";
 
 /// Multi-platform update manifest published on each release; the updater picks
 /// its own `{target}-{arch}` entry (e.g. `macos-aarch64`).
@@ -89,7 +89,7 @@ impl Workspace {
             }
             cx.notify();
         });
-        self.show_modal(ActiveModal::new(modal).deferred().subscribe(sub), cx);
+        self.show_modal(ActiveModal::new(modal).subscribe(sub), cx);
     }
 
     fn install_update(&mut self, cx: &mut Context<Self>) {

@@ -23,8 +23,9 @@ and drives it over the RC HTTP API.
   read that version's source in `~/.cargo/registry`, not newer docs.
 - Context menus are built with `MenuSpec` (`crates/ui/src/components/context_menu.rs`);
   don't port Zed's ContextMenu.
-- Colors and layout constants live in `crates/ui/src/theme.rs` (GitHub Dark
-  Dimmed); use them instead of adding new color literals. Chrome/panels stay
+- Colors and layout constants live in `crates/ui/src/theme.rs` ("Graphite",
+  WCAG-checked); use them instead of adding new color literals. Text and icons
+  use `ACCENT_TEXT`; `ACCENT` is only a fill under white text. Chrome/panels stay
   darker than the canvas, and selection stays neutral gray, not accent-tinted.
 - New SVG icons go in `crates/ui/assets/icons/` (Lucide stroke style, 24×24,
   `stroke="currentColor"`) and must be listed in the `icons!` macro in

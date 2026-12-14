@@ -1,21 +1,61 @@
-//! Rendering for the [`Sidebar`]: the "REMOTES" header and the remote list.
+//! Rendering for the [`Sidebar`]: pinned and other remotes, then what's mounted.
 
 use super::*;
 
 impl Sidebar {
     /// `flags` = (pinned, mounted, selected, focused) — packed to keep the arg
-    /// count in check.
+    /// count in check. `rail`: the icon-only row of a narrow window.
     fn remote_row(
         &self,
         ix: usize,
         remote: RemoteInfo,
         flags: (bool, bool, bool, bool),
+        rail: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let (pinned, mounted, selected, focused) = flags;
         let menu_name = remote.name.clone();
-        let mut row = nav_item(ix, remote.name.clone(), selected, focused)
-            .tooltip(tooltip_text(format!("{} · {}", remote.name, remote.kind)))
+        let icon = svg().path(remote_icon(&remote.kind)).size(rem(15.0)).flex_shrink_0().text_color(rgb(FG_MUTED));
+        let row = if rail {
+            h_flex()
+                .id(("rail-remote", ix))
+                .relative()
+                .flex_shrink_0()
+                .w(rem(32.0))
+                .h(rem(30.0))
+                .justify_center()
+                .rounded_md()
+                .cursor_pointer()
+                .when(selected, |el| el.bg(rgba(SELECT)))
+                .when(!selected, |el| el.hover(|s| s.bg(rgba(OVERLAY))))
+                .child(icon)
+                .when(mounted, |el| {
+                    // Ringed in the sidebar colour so it reads against the icon.
+                    el.child(
+                        div()
+                            .absolute()
+                            .right(px(3.0))
+                            .bottom(px(3.0))
+                            .size(px(10.0))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(rgb(INSET))
+                            .bg(rgb(SUCCESS)),
+                    )
+                })
+        } else {
+            nav_item(ix, remote.name.clone(), selected, focused)
+                .h(rem(26.0))
+                .py(px(0.0))
+                .child(icon)
+                .child(div().flex_grow(1.0).min_w(px(0.0)).truncate().text_color(rgb(FG)).child(remote.name.clone()))
+                .when(is_wrapper(&remote.kind), |r| {
+                    r.child(div().flex_shrink_0().text_xs().text_color(rgb(FG_SUBTLE)).child(remote.kind.clone()))
+                })
+                .when(mounted, |r| r.child(dot(SUCCESS).tip("Mounted")))
+        };
+        let mut row = row
+            .tip(format!("{} · {}", remote.name, remote.kind))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 // Secondary-click (Cmd/Ctrl) opens the remote in a new tab. Deferred
                 // so it runs after this Sidebar update completes — opening a remote
@@ -35,15 +75,7 @@ impl Sidebar {
                 cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
                     cx.emit(SidebarEvent::Menu(menu_name.clone(), ev.position));
                 }),
-            )
-            .child(svg().path(remote_icon(&remote.kind)).size(rem(15.0)).flex_shrink_0().text_color(rgb(FG_MUTED)))
-            .child(div().flex_grow(1.0).min_w(px(0.0)).truncate().text_color(rgb(FG)).child(remote.name.clone()))
-            .when(mounted, |r| {
-                r.child(svg().path("icons/hard_drive.svg").size(rem(11.0)).flex_shrink_0().text_color(rgb(ACCENT)))
-            })
-            .when(pinned, |r| {
-                r.child(svg().path("icons/pin.svg").size(rem(11.0)).flex_shrink_0().text_color(rgb(FG_SUBTLE)))
-            });
+            );
 
         // Drop an explorer entry onto a remote to move it to that remote's root.
         let dst = remote.name.clone();
@@ -83,60 +115,176 @@ impl Sidebar {
     }
 }
 
+/// Backends layered on another remote; they share a generic icon, so the row
+/// names the kind.
+fn is_wrapper(kind: &str) -> bool {
+    matches!(kind, "crypt" | "alias" | "union" | "combine" | "chunker" | "hasher" | "compress" | "cache")
+}
+
+fn dot(color: u32) -> Stateful<Div> {
+    div().id("dot").size(rem(6.0)).flex_shrink_0().rounded_full().bg(rgb(color))
+}
+
+fn section_label(text: &'static str) -> impl IntoElement {
+    div().text_xs().text_color(rgb(FG_SUBTLE)).child(text)
+}
+
+impl Sidebar {
+    /// Mounted remotes and where they appear on disk; a click opens the folder.
+    fn mounted_section(&self, ordered: &[RemoteInfo], mounted: &HashSet<String>, cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .flex_shrink_0()
+            .px(rem(6.0))
+            .py(rem(8.0))
+            .border_t_1()
+            .border_color(rgb(SEPARATOR))
+            .child(div().px(rem(6.0)).pb(rem(6.0)).child(section_label("Mounted")))
+            .children(ordered.iter().filter(|r| mounted.contains(&r.name)).map(|r| {
+                let path = rspace_core::mount_root().map(|root| root.join(&r.name));
+                h_flex()
+                    .id(SharedString::from(format!("mounted-{}", r.name)))
+                    .items_start()
+                    .gap(rem(8.0))
+                    .px(rem(6.0))
+                    .py(rem(4.0))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgba(OVERLAY)))
+                    .tip(crate::SHOW_IN_FILE_MANAGER)
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        if let Some(p) = &path {
+                            cx.open_with_system(p);
+                        }
+                    }))
+                    .child(div().mt(rem(6.0)).child(dot(SUCCESS)))
+                    .child(
+                        v_flex().min_w(px(0.0)).text_xs().child(div().text_color(rgb(FG)).child(r.name.clone())).child(
+                            div()
+                                .truncate()
+                                .text_color(rgb(FG_SUBTLE))
+                                .child(crate::mount_options::mount_path(&r.name)),
+                        ),
+                    )
+            }))
+    }
+}
+
 impl Render for Sidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (ordered, pinned_count, open, mounted) = self
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (ordered, pinned_count, open, mounted, rail) = self
             .workspace
             .upgrade()
             .map(|ws| {
                 let ws = ws.read(cx);
-                (ws.ordered_remotes(), ws.pinned_count(), ws.has_open_remote(cx), ws.mounted_set())
+                (
+                    ws.ordered_remotes(),
+                    ws.pinned_count(),
+                    ws.has_open_remote(cx),
+                    ws.mounted_set(),
+                    ws.sidebar_rail(window),
+                )
             })
             .unwrap_or_default();
         let count = ordered.len();
-        v_flex()
+        let focused = self.focus.is_focused(window);
+        let rows: Vec<AnyElement> = ordered
+            .iter()
+            .enumerate()
+            .map(|(ix, remote)| {
+                // Marks the open remote; with none open, still the keyboard cursor while focused.
+                let selected = (open || focused) && ix == self.remote_sel;
+                let flags = (ix < pinned_count, mounted.contains(&remote.name), selected, focused);
+                let row = self.remote_row(ix, remote.clone(), flags, rail, cx);
+                if rail && pinned_count > 0 && ix == pinned_count {
+                    v_flex()
+                        .items_center()
+                        .child(div().w(rem(28.0)).h(px(1.0)).my(rem(4.0)).bg(rgb(SEPARATOR)))
+                        .child(row)
+                        .into_any_element()
+                } else if pinned_count > 0 && ix == pinned_count {
+                    v_flex()
+                        .child(
+                            h_flex().h(rem(30.0)).items_end().pl(rem(8.0)).pb(rem(6.0)).child(section_label("Remotes")),
+                        )
+                        .child(row)
+                        .into_any_element()
+                } else {
+                    row.into_any_element()
+                }
+            })
+            .collect();
+        let any_mounted = ordered.iter().any(|r| mounted.contains(&r.name));
+        let add = icon_button("add-remote", "icons/plus.svg", "Add remote")
+            .tip("Add remote")
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::Add)));
+        let base = v_flex()
             .key_context("Sidebar")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::open))
-            .size_full()
-            .child(
-                h_flex()
-                    .w_full()
-                    .flex_shrink_0()
-                    .h(px(PANE_HEADER_H))
-                    .pl_3()
-                    .pr_1()
-                    .justify_between()
-                    .items_center()
-                    .child(div().text_xs().text_color(rgb(FG_SUBTLE)).child("REMOTES"))
-                    .child(
-                        icon_button("add-remote", "icons/plus.svg", "Add remote")
-                            .tooltip(tooltip_text("Add remote"))
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::Add))),
-                    ),
-            )
-            .child(
-                // Single list so pinned rows (which lead it) scroll with the rest.
-                uniform_list(
-                    "remotes",
-                    count,
-                    cx.processor(move |this, range: Range<usize>, window, cx| {
-                        let focused = this.focus.is_focused(window);
-                        range
-                            .filter_map(|ix| ordered.get(ix).map(|r| (ix, r.clone())))
-                            .map(|(ix, remote)| {
-                                let selected = open && ix == this.remote_sel;
-                                let flags = (ix < pinned_count, mounted.contains(&remote.name), selected, focused);
-                                this.remote_row(ix, remote, flags, cx)
-                            })
-                            .collect::<Vec<_>>()
-                    }),
+            .size_full();
+        if rail {
+            return base
+                .items_center()
+                .pt(rem(6.0))
+                .child(
+                    v_flex()
+                        .id("remotes")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .items_center()
+                        .gap(px(2.0))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.remote_scroll)
+                        .children(rows),
                 )
-                .track_scroll(&self.remote_scroll)
-                .px_1()
-                .flex_1(),
-            )
+                .child(div().flex_shrink_0().py(rem(8.0)).child(add))
+                .into_any_element();
+        }
+        base.child(
+            h_flex()
+                .w_full()
+                .flex_shrink_0()
+                .h(px(PANE_HEADER_H))
+                .pl_3()
+                .pr(rem(6.0))
+                .justify_between()
+                .items_center()
+                .child(section_label(if pinned_count > 0 { "Pinned" } else { "Remotes" }))
+                .child(add),
+        )
+        .map(|el| {
+            if count == 0 {
+                el.child(
+                    div()
+                        .mx(rem(8.0))
+                        .my(rem(4.0))
+                        .p(rem(12.0))
+                        .rounded(rem(8.0))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(rgb(BORDER_STRONG))
+                        .text_xs()
+                        .text_color(rgb(FG_MUTED))
+                        .child("No remotes yet. Each storage account you add shows up here."),
+                )
+                .child(div().flex_1())
+            } else {
+                el.child(
+                    v_flex()
+                        .id("remotes")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.remote_scroll)
+                        .px(rem(6.0))
+                        .gap(px(1.0))
+                        .children(rows),
+                )
+            }
+        })
+        .when(any_mounted, |el| el.child(self.mounted_section(&ordered, &mounted, cx)))
+        .into_any_element()
     }
 }

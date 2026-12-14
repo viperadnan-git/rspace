@@ -24,7 +24,7 @@ fn count_dot(color: u32, n: usize, tip: &'static str) -> impl IntoElement {
         .gap_1()
         .items_center()
         .text_color(rgb(FG_MUTED))
-        .tooltip(tooltip_text(tip))
+        .tip(tip)
         .child(div().flex_shrink_0().size(px(7.0)).rounded_full().bg(rgb(color)))
         .child(format!("{n}"))
 }
@@ -64,7 +64,7 @@ impl Render for SyncPane {
                         .min_w(px(0.0))
                         .truncate()
                         .text_color(rgb(FG))
-                        .tooltip(tooltip_text(value.clone()))
+                        .tip(value.clone())
                         .child(value),
                 )
         };
@@ -87,13 +87,11 @@ impl Render for SyncPane {
                             .child(endpoint("From", src))
                             .child(endpoint("To", dst)),
                     )
-                    .child(
-                        icon_button("sync-swap", "icons/swap.svg", "Swap sides")
-                            .tooltip(tooltip_text("Swap sides"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.workspace.update(cx, |ws, cx| ws.swap_panes(cx)).ok();
-                            })),
-                    ),
+                    .child(icon_button("sync-swap", "icons/swap.svg", "Swap sides").tip("Swap sides").on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.workspace.update(cx, |ws, cx| ws.swap_panes(cx)).ok();
+                        }),
+                    )),
             )
             // Compare + clear, with the result tallied inline.
             .child(
@@ -110,13 +108,11 @@ impl Render for SyncPane {
                             })),
                     )
                     .when(has_compare && !comparing, |el| {
-                        el.child(
-                            icon_button("sync-clear", "icons/x.svg", "Clear result")
-                                .tooltip(tooltip_text("Clear result"))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.workspace.update(cx, |ws, cx| ws.clear_compare(cx)).ok();
-                                })),
-                        )
+                        el.child(icon_button("sync-clear", "icons/x.svg", "Clear result").tip("Clear result").on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.workspace.update(cx, |ws, cx| ws.clear_compare(cx)).ok();
+                            }),
+                        ))
                     })
                     .child(div().flex_1())
                     .when_some(counts, |el, (differ, src_only, dst_only, matched)| {
@@ -124,9 +120,9 @@ impl Render for SyncPane {
                             h_flex()
                                 .gap_2p5()
                                 .text_sm()
-                                .child(count_dot(SUCCESS, src_only, "Only on the left"))
-                                .child(count_dot(ACCENT, differ, "Changed on both"))
-                                .child(count_dot(DANGER, dst_only, "Only on the right"))
+                                .child(count_dot(DIFF_ADD, src_only, "Only on the left"))
+                                .child(count_dot(DIFF_MOD, differ, "Changed on both"))
+                                .child(count_dot(DIFF_DEL, dst_only, "Only on the right"))
                                 .child(div().text_color(rgb(FG_SUBTLE)).child(format!("{matched} same"))),
                         )
                     }),
@@ -139,10 +135,7 @@ impl Render for SyncPane {
                     .items_center()
                     .child(
                         h_flex()
-                            .gap(px(2.0))
-                            .p(px(2.0))
-                            .rounded_md()
-                            .bg(rgba(OVERLAY))
+                            .gap(rem(4.0))
                             .child(mode_segment(SyncMode::Copy, "seg-copy", mode, cx))
                             .child(mode_segment(SyncMode::Mirror, "seg-mirror", mode, cx))
                             .child(mode_segment(SyncMode::Bisync, "seg-bisync", mode, cx)),
@@ -189,26 +182,8 @@ fn mode_hint(mode: SyncMode) -> &'static str {
     }
 }
 
-/// One segment of the mode picker — a connected radio control, distinct from the
-/// standalone [`Button`]: a shared track with the selected segment raised.
 fn mode_segment(m: SyncMode, id: &'static str, current: SyncMode, cx: &mut Context<SyncPane>) -> impl IntoElement {
-    let selected = m == current;
-    div()
-        .id(id)
-        .px_2()
-        .py(px(2.0))
-        .rounded_sm()
-        .cursor_pointer()
-        .text_xs()
-        .map(|d| {
-            if selected {
-                d.bg(rgb(ELEVATED)).text_color(rgb(FG))
-            } else {
-                d.text_color(rgb(FG_MUTED)).hover(|s| s.bg(rgba(OVERLAY)))
-            }
-        })
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.workspace.update(cx, |ws, cx| ws.set_sync_mode(m, cx)).ok();
-        }))
-        .child(m.label())
+    chip(id, m.label(), m == current).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.workspace.update(cx, |ws, cx| ws.set_sync_mode(m, cx)).ok();
+    }))
 }

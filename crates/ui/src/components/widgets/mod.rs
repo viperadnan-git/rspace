@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyView, App, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
+    Animation, AnimationExt as _, AnyView, App, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
     HighlightStyle, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Rems, Render, SharedString, Stateful,
     StyledText, Window, div, prelude::*, px, rems, rgb, rgba, svg,
 };
@@ -40,7 +40,7 @@ impl Render for Tooltip {
             .rounded_md()
             .bg(rgb(ELEVATED))
             .border_1()
-            .border_color(rgb(BORDER_MUTED))
+            .border_color(rgb(BORDER))
             .shadow_lg()
             .text_xs()
             .text_color(rgb(FG))
@@ -48,10 +48,19 @@ impl Render for Tooltip {
     }
 }
 
-pub fn tooltip_text(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+fn tooltip_text(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let text = text.into();
     move |_window, cx| cx.new(|_| Tooltip { text: text.clone() }).into()
 }
+
+/// A text tooltip after the app's hover delay ([`TOOLTIP_DELAY_MS`]).
+pub trait Tip: gpui::StatefulInteractiveElement {
+    fn tip(self, text: impl Into<SharedString>) -> Self {
+        self.tooltip(tooltip_text(text.into())).tooltip_show_delay(std::time::Duration::from_millis(TOOLTIP_DELAY_MS))
+    }
+}
+
+impl<E: gpui::StatefulInteractiveElement> Tip for E {}
 
 pub fn h_flex() -> Div {
     div().flex().flex_row().items_center()
@@ -62,6 +71,11 @@ pub fn v_flex() -> Div {
 }
 
 /// A selectable row; `label` is its accessible name.
+/// Equal-width digits, so sizes and dates line up down a column.
+pub fn tabular_nums() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}
+
 pub fn list_item(id: usize, label: impl Into<SharedString>, selected: bool, focused: bool) -> Stateful<Div> {
     let base = h_flex()
         .id(id)
@@ -93,7 +107,7 @@ pub fn nav_item(id: usize, label: impl Into<SharedString>, selected: bool, focus
         .w_full()
         .gap_2()
         .items_center()
-        .px_2()
+        .px(rem(6.0))
         .py_1()
         .rounded_md()
         .cursor_pointer();
@@ -106,13 +120,14 @@ pub fn nav_item(id: usize, label: impl Into<SharedString>, selected: bool, focus
     }
 }
 
+/// A hairline between sections of an elevated surface (modal, card, picker).
 pub fn divider() -> impl IntoElement {
-    div().h(px(1.0)).w_full().bg(rgb(BORDER_MUTED))
+    div().h(px(1.0)).w_full().bg(rgb(SEPARATOR_ELEVATED))
 }
 
 /// A full-height hairline for separating items along a row.
 pub fn v_divider() -> impl IntoElement {
-    div().w(px(1.0)).h_full().flex_shrink_0().bg(rgb(BORDER_MUTED))
+    div().w(px(1.0)).h_full().flex_shrink_0().bg(rgb(BORDER))
 }
 
 pub fn section_header(label: impl Into<SharedString>) -> Div {
@@ -120,7 +135,15 @@ pub fn section_header(label: impl Into<SharedString>) -> Div {
 }
 
 pub fn picker_item(id: usize, selected: bool) -> Stateful<Div> {
-    let base = h_flex().id(id).w_full().justify_between().gap_2().px(px(6.0)).py_1().rounded_md().cursor_pointer();
+    let base = h_flex()
+        .id(id)
+        .w_full()
+        .h(rem(30.0))
+        .justify_between()
+        .gap(rem(8.0))
+        .px(rem(8.0))
+        .rounded_md()
+        .cursor_pointer();
     if selected { base.bg(rgba(SELECT)) } else { base.hover(|s| s.bg(rgba(OVERLAY))) }
 }
 
@@ -153,10 +176,13 @@ pub fn key_binding(keys: impl Into<SharedString>) -> impl IntoElement {
     div()
         .flex_shrink_0()
         .px(px(6.0))
-        .rounded_sm()
+        .h(rem(18.0))
+        .flex()
+        .items_center()
+        .rounded(rem(4.0))
         .bg(rgba(OVERLAY))
         .text_xs()
-        .text_color(rgb(FG_SUBTLE))
+        .text_color(rgb(FG_MUTED))
         .child(keys.into())
 }
 
@@ -205,18 +231,70 @@ pub fn modal_surface(id: &'static str) -> Stateful<Div> {
     v_flex().id(id).occlude().on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
 }
 
+/// The two-part shadow under modals: a wide soft drop and a tight contact shadow.
+pub fn modal_shadow() -> Vec<gpui::BoxShadow> {
+    vec![
+        gpui::BoxShadow::new(px(0.0), px(18.0), rgba(SHADOW).into()).blur_radius(px(48.0)),
+        gpui::BoxShadow::new(px(0.0), px(2.0), rgba(SHADOW_NEAR).into()).blur_radius(px(6.0)),
+    ]
+}
+
+/// The shadow under menus, the palette and toasts: lighter than a modal's.
+pub fn menu_shadow() -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow::new(px(0.0), px(12.0), rgba(SHADOW_MENU).into()).blur_radius(px(32.0))]
+}
+
 /// A dialog card: [`modal_surface`] + chrome, and a click blurs the focused field
 /// while keeping focus/shortcuts on the card.
 pub fn modal_card<V: 'static>(id: &'static str, focus: &FocusHandle, cx: &mut Context<V>) -> Stateful<Div> {
     let focus = focus.clone();
     modal_surface(id)
         .p_5()
-        .rounded_lg()
+        .rounded(rem(10.0))
         .bg(rgb(ELEVATED))
         .border_1()
-        .border_color(rgb(BORDER_MUTED))
-        .shadow_lg()
+        .border_color(rgb(BORDER))
+        .shadow(modal_shadow())
         .on_mouse_down(MouseButton::Left, cx.listener(move |_, _: &MouseDownEvent, window, cx| focus.focus(window, cx)))
+}
+
+/// The tinted icon that heads a dialog: what kind of decision this is.
+pub fn dialog_badge(icon: &'static str, color: u32) -> impl IntoElement {
+    h_flex()
+        .size(rem(36.0))
+        .flex_shrink_0()
+        .justify_center()
+        .rounded(rem(9.0))
+        .bg(gpui::Hsla::from(rgb(color)).opacity(0.14))
+        .child(svg().path(icon).size(rem(18.0)).text_color(rgb(color)))
+}
+
+/// A dialog's heading: optional badge, title, and an optional line under it.
+pub fn dialog_head(
+    badge: Option<(&'static str, u32)>,
+    title: impl Into<SharedString>,
+    subtitle: Option<SharedString>,
+) -> Div {
+    v_flex()
+        .flex_1()
+        .min_w(px(0.0))
+        .gap(rem(4.0))
+        .when_some(badge, |el, (icon, color)| el.child(div().mb(rem(8.0)).child(dialog_badge(icon, color))))
+        .child(dialog_title(title))
+        .when_some(subtitle, |el, s| el.child(dialog_text(s)))
+}
+
+pub fn dialog_title(text: impl Into<SharedString>) -> impl IntoElement {
+    div()
+        .text_size(rem(16.0))
+        .line_height(rem(21.0))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(FG))
+        .child(text.into())
+}
+
+pub fn dialog_text(text: impl Into<SharedString>) -> impl IntoElement {
+    div().text_size(rem(13.0)).line_height(rem(19.0)).text_color(rgb(FG_MUTED)).child(text.into())
 }
 
 /// Focus `handle` once, tracked by `done`: a container takes initial keyboard
@@ -247,75 +325,29 @@ pub fn pick_file_into<V: 'static>(input: Entity<TextInput>, cx: &mut Context<V>)
 
 /// Transparent border that turns accent on keyboard focus (Zed-style focus ring).
 pub fn focus_ring<E: Styled + InteractiveElement>(el: E) -> E {
-    el.border_1().border_color(rgba(0x0000_0000)).focus_visible(|s| s.border_color(rgb(ACCENT)))
+    el.border_1().border_color(rgba(0x0000_0000)).focus_visible(|s| s.border_color(rgb(ACCENT_TEXT)))
 }
 
-pub fn brand_mark() -> impl IntoElement {
-    v_flex()
-        .items_center()
-        .gap_2()
-        .child(svg().path("logo.svg").size(rem(56.0)).text_color(rgb(FG)))
-        .child(div().text_size(rem(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(FG)).child("rspace"))
-        .child(
-            div()
-                .max_w(rem(280.0))
-                .text_sm()
-                .text_center()
-                .text_color(rgb(FG_MUTED))
-                .child("A fast, native desktop app to manage and sync all your cloud storage. Powered by rclone."),
-        )
-}
-
-pub fn text_link<V: 'static>(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    icon: Option<&'static str>,
-    on_click: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
-    cx: &mut Context<V>,
-) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .gap_1p5()
-        .items_center()
-        .text_sm()
-        .cursor_pointer()
-        .text_color(rgb(FG_MUTED))
-        .hover(|s| s.text_color(rgb(ACCENT)))
-        .children(icon.map(|i| svg().path(i).size(rem(15.0)).flex_shrink_0().text_color(rgb(FG_MUTED))))
-        .child(label.into())
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)))
-}
-
+/// One pick among a few short options (mode, bandwidth, example values).
+/// Lay several out with a 4px gap; selection is neutral, never accent.
 pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
-    let base =
-        h_flex().id(id).px_2().py(px(3.0)).rounded_md().cursor_pointer().text_xs().border_1().child(label.into());
+    let base = h_flex().id(id).h(rem(24.0)).px(rem(10.0)).rounded_md().cursor_pointer().text_xs().child(label.into());
     if selected {
-        base.bg(rgba(ACCENT_SOFT)).border_color(rgb(ACCENT)).text_color(rgb(FG))
+        base.bg(rgba(SELECT)).text_color(rgb(FG)).font_weight(gpui::FontWeight::MEDIUM)
     } else {
-        base.bg(rgb(ELEVATED))
-            .border_color(rgb(BORDER_MUTED))
-            .text_color(rgb(FG_MUTED))
-            .hover(|s| s.border_color(rgb(FG_SUBTLE)).text_color(rgb(FG)))
+        base.bg(rgba(OVERLAY)).text_color(rgb(FG_MUTED)).hover(|s| s.text_color(rgb(FG)))
     }
 }
 
-pub fn nav_button(id: &'static str, glyph: &'static str, enabled: bool) -> Stateful<Div> {
+pub fn nav_button(id: &'static str, icon: &'static str, enabled: bool) -> Stateful<Div> {
     let b = h_flex()
         .id(id)
         .size(rem(24.0))
+        .flex_shrink_0()
         .justify_center()
         .rounded_md()
-        .text_color(if enabled { rgb(FG) } else { rgb(FG_SUBTLE) })
-        .child(glyph);
+        .child(svg().path(icon).size(rem(15.0)).text_color(rgb(if enabled { FG } else { FG_SUBTLE })));
     if enabled { b.cursor_pointer().hover(|s| s.bg(rgba(OVERLAY))) } else { b }
-}
-
-pub fn setting_block(title: &str, desc: &str, control: impl IntoElement) -> impl IntoElement {
-    v_flex()
-        .gap_2()
-        .child(div().text_sm().text_color(rgb(FG)).child(title.to_string()))
-        .child(div().text_xs().text_color(rgb(FG_MUTED)).child(desc.to_string()))
-        .child(control)
 }
 
 /// A notification-style count badge: a soft rounded pill with the number, tinted
@@ -359,7 +391,7 @@ pub fn loading_view() -> impl IntoElement {
         .justify_center()
         .items_center()
         .gap_3()
-        .child(spinner("panel-spinner", px(28.0), ACCENT))
+        .child(spinner("panel-spinner", px(28.0), ACCENT_TEXT))
         .child(div().text_xs().text_color(rgb(FG_SUBTLE)).child("Loading…"))
 }
 
@@ -367,15 +399,37 @@ pub fn clamped_width(value: Option<f32>, default: f32, min: f32, max: f32) -> Pi
     px(value.unwrap_or(default).clamp(min, max))
 }
 
-pub fn form_field(label: &str, help: &str, required: bool, control: impl IntoElement) -> impl IntoElement {
+/// Label, control, then help below it; an error replaces the help so the
+/// layout doesn't shift.
+pub fn form_field(
+    label: &str,
+    help: &str,
+    required: bool,
+    error: Option<SharedString>,
+    control: impl IntoElement,
+) -> impl IntoElement {
     v_flex()
-        .gap_1()
+        .gap(rem(6.0))
         .child(
             h_flex()
-                .gap_1()
-                .child(div().text_sm().text_color(rgb(FG)).child(label.to_string()))
-                .when(required, |el| el.child(div().text_color(rgb(DANGER)).child("*"))),
+                .gap(rem(6.0))
+                .items_baseline()
+                .text_xs()
+                .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(FG_MUTED)).child(label.to_string()))
+                .when(required, |el| el.child(div().text_color(rgb(FG_SUBTLE)).child("Required"))),
         )
-        .when(!help.is_empty(), |el| el.child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(help.to_string())))
         .child(control)
+        .map(|el| match error {
+            Some(e) => el.child(
+                h_flex()
+                    .gap(rem(6.0))
+                    .text_xs()
+                    .text_color(rgb(DANGER))
+                    .child(svg().path("icons/alert.svg").size(rem(12.0)).flex_shrink_0().text_color(rgb(DANGER)))
+                    .child(e),
+            ),
+            None => el.when(!help.is_empty(), |el| {
+                el.child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(help.to_string()))
+            }),
+        })
 }

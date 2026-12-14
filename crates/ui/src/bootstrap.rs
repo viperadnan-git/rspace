@@ -24,6 +24,9 @@ impl AssetSource for Assets {
         Ok(icons!(
             "folder",
             "file",
+            "file_archive",
+            "file_text",
+            "video",
             "copy",
             "check",
             "settings",
@@ -34,11 +37,17 @@ impl AssetSource for Assets {
             "pin",
             "chevron_up",
             "chevron_down",
+            "chevron_left",
+            "chevron_right",
             "scissors",
             "clipboard",
             "refresh",
             "activity",
             "trash",
+            "circle_check",
+            "circle_alert",
+            "ban",
+            "rotate_ccw",
             "x",
             "edit",
             "cloud",
@@ -46,6 +55,11 @@ impl AssetSource for Assets {
             "server",
             "database",
             "lock",
+            "eye",
+            "eye_off",
+            "hash",
+            "globe",
+            "info",
             "image",
             "drive",
             "dropbox",
@@ -226,6 +240,14 @@ pub fn run(startup: Startup) {
         let Startup { rclone, service, paths, store, db } = startup;
         match service {
             Some(service) => {
+                // Every way out (Quit, restart, last window closed) passes here; on
+                // macOS the process exits right after, so `run` never returns.
+                let quitting = service.clone();
+                cx.on_app_quit(move |_| {
+                    quitting.shutdown_blocking();
+                    async {}
+                })
+                .detach();
                 let (rclone_bin, version) = match &rclone {
                     RcloneStatus::Found { path, version } => (path.clone(), version.clone()),
                     _ => (String::new(), String::new()),
