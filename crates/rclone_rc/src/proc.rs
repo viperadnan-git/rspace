@@ -47,10 +47,9 @@ pub(crate) fn is_running(pid: u32) -> bool {
     is_alive(&pid.to_string())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 pub(crate) fn is_running(pid: u32) -> bool {
-    // No cmdline means no process on Windows (tasklist lists only live pids).
-    cmdline_contains(pid, &[])
+    tasklist_row(pid).is_some()
 }
 
 /// True if `pid`'s command line contains every `needle` (case-insensitive) —
@@ -90,16 +89,41 @@ pub(crate) fn terminate(pid: u32) {
 
 #[cfg(windows)]
 pub(crate) fn cmdline_contains(pid: u32, needles: &[&str]) -> bool {
-    let Ok(out) =
-        std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).output()
-    else {
+    let Some(row) = tasklist_row(pid) else {
         return false;
     };
-    let cmd = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    needles.iter().all(|n| cmd.contains(&n.to_lowercase()))
+    let row = row.to_lowercase();
+    needles.iter().all(|n| row.contains(&n.to_lowercase()))
+}
+
+/// `pid`'s CSV row from `tasklist`, or `None` if no such process. With no
+/// match tasklist still exits 0 and prints an `INFO:` line, so the row is
+/// matched on its PID field rather than trusting any output.
+#[cfg(windows)]
+fn tasklist_row(pid: u32) -> Option<String> {
+    let out = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .ok()?;
+    let pid = pid.to_string();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find(|row| row.split("\",\"").nth(1) == Some(pid.as_str()))
+        .map(str::to_owned)
 }
 
 #[cfg(windows)]
 pub(crate) fn find_pids(_needles: &[&str]) -> Vec<u32> {
     Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_running_tells_live_from_dead() {
+        assert!(is_running(std::process::id()));
+        assert!(!is_running(u32::MAX - 1));
+    }
 }
