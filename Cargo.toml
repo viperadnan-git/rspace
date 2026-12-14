@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["Adnan Ahmad <viperadnan@gmail.com>"]
@@ -38,6 +38,8 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 getrandom = "0.4"
+aes = "0.9"
+base64 = "0.22"
 rspace-core = { path = "crates/core" }
 rspace-rclone-rc = { path = "crates/rclone_rc" }
 rspace-ui = { path = "crates/ui" }

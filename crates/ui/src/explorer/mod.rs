@@ -155,7 +155,7 @@ impl Explorer {
             search_open: false,
             search: String::new(),
             searched: None,
-            search_query: Query::new(None),
+            search_query: Query::new(None).cancel_superseded(),
             view: Vec::new(),
             view_sig: None,
             entry_sel: None,

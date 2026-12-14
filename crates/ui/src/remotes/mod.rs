@@ -333,18 +333,19 @@ impl RemoteConfigModal {
         let mut control_focus = HashMap::new();
         for opt in &options {
             let stored_val = stored.get(&opt.name).and_then(Value::as_str).unwrap_or_default();
-            // Don't prefill passwords: config/get returns them obscured.
+            // config/get returns passwords obscured. Unchanged, the revealed
+            // value isn't sent back, so the stored one stays as it was.
             let initial = match opt.kind.as_str() {
-                "bool" if stored_val.is_empty() => opt.default.as_str(),
-                _ if opt.is_password => "",
-                _ => stored_val,
+                "bool" if stored_val.is_empty() => opt.default.clone(),
+                _ if opt.is_password => rspace_rclone_rc::obscure::reveal(stored_val).unwrap_or_default(),
+                _ => stored_val.to_string(),
             };
             let input = cx.new(|cx| TextInput::new(cx, opt.default.clone()).masked(schema::masked(opt)));
             if !initial.is_empty() {
-                input.update(cx, |i, cx| i.set_text(initial.to_string(), cx));
+                input.update(cx, |i, cx| i.set_text(initial.clone(), cx));
             }
             fields.insert(opt.name.clone(), input);
-            initial_text.insert(opt.name.clone(), initial.to_string());
+            initial_text.insert(opt.name.clone(), initial);
             control_focus.insert(opt.name.clone(), cx.focus_handle());
         }
         self.kind = kind;
@@ -447,7 +448,12 @@ impl RemoteConfigModal {
         // collision-checked.
         let (mode, name, kind, state) =
             (self.mode, self.name.read(cx).text().trim().to_string(), self.kind.clone(), self.state.clone());
-        let answer = self.answer.read(cx).text().to_string();
+        let mut answer = self.answer.read(cx).text().to_string();
+        // rclone stores an answer as sent; its `obscure` flag covers only
+        // parameters, so a password answer is obscured here, as its CLI does.
+        if self.question.as_ref().is_some_and(|q| q.is_password) && !answer.is_empty() {
+            answer = rspace_rclone_rc::obscure::obscure(&answer);
+        }
         self.phase = Phase::Busy;
         self.error = None;
         let opt = serde_json::json!({
@@ -514,7 +520,12 @@ impl RemoteConfigModal {
     fn on_config_step(&mut self, step: rspace_rclone_rc::ConfigStep, cx: &mut Context<Self>) {
         if !step.state.is_empty() {
             if let Some(question) = step.option {
-                let default = question.default.clone();
+                // A password's default is its current value, obscured.
+                let default = if question.is_password {
+                    rspace_rclone_rc::obscure::reveal(&question.default).unwrap_or_default()
+                } else {
+                    question.default.clone()
+                };
                 self.control_focus.entry(question.name.clone()).or_insert_with(|| cx.focus_handle());
                 self.other.remove(&question.name);
                 self.combo = None;
@@ -523,8 +534,10 @@ impl RemoteConfigModal {
                 self.phase = Phase::Question;
                 self.error = (!step.error.is_empty()).then(|| step.error.clone());
                 self.autofocus = true;
-                let answer = self.answer.clone();
-                answer.update(cx, |i, cx| i.set_text(default, cx));
+                // Fresh per question: a password question needs a masked field.
+                let masked = self.question.as_ref().is_some_and(schema::masked);
+                self.answer = cx.new(|cx| TextInput::new(cx, "").masked(masked));
+                self.answer.update(cx, |i, cx| i.set_text(default, cx));
             } else {
                 self.error = Some("unexpected config state".into());
                 self.phase = Phase::Form;

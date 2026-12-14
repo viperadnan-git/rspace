@@ -193,7 +193,7 @@ impl Operation {
                     // Keeps movefile where its siblings use the listing-based
                     // `only_file` workaround: the sync engine preserves names, so
                     // it cannot express a rename. Renaming therefore still needs
-                    // NewObject, and fails where that can't resolve (torbox).
+                    // NewObject, and fails where that can't resolve (some WebDAV servers).
                     let (src_fs, src_leaf) = fs_leaf(r, p);
                     let (dst_fs, dst_leaf) = fs_leaf(r, &dst);
                     (
@@ -383,7 +383,7 @@ pub fn join(dir: &str, name: &str) -> String {
 /// `"remote:"`, or `""` for a local path. A single file goes through the sync
 /// engine restricted to it by [`only_file`], so it resolves by listing its
 /// parent: that works on backends whose NewObject can't resolve a path
-/// (torbox), where `operations/copyfile` fails.
+/// (some WebDAV servers), where `operations/copyfile` fails.
 pub(crate) fn transfer(
     mv: bool,
     (src, path, is_dir): (&str, &str, bool),
@@ -440,7 +440,7 @@ pub(crate) fn fs_leaf(remote: &str, path: &str) -> (String, String) {
 
 /// An `IncludeRule` matching exactly `leaf` at the fs root (anchored, glob chars
 /// escaped) — lets the sync engine resolve a single file by listing, for backends
-/// whose `NewObject` can't resolve a path (e.g. torbox). See the `glob_escape` test.
+/// whose `NewObject` can't resolve a path (some WebDAV servers). See the `glob_escape` test.
 pub(crate) fn only_file(leaf: &str) -> String {
     let mut out = String::with_capacity(leaf.len() + 1);
     out.push('/');

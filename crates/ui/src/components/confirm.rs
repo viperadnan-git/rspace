@@ -148,7 +148,7 @@ impl Render for ConfirmModal {
             None => ("Cancel".into(), ButtonStyle::Ghost),
         };
         let more = self.items.len().saturating_sub(MAX_ITEMS);
-        modal_card("confirm-card", &self.focus_handle, cx)
+        modal_card("confirm-card", self.title.clone(), &self.focus_handle, cx)
             .key_context("modal Confirm")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::accept))

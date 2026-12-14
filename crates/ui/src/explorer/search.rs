@@ -50,7 +50,7 @@ impl Explorer {
 
     pub(crate) fn toggle_subfolder_search(&mut self, cx: &mut Context<Self>) {
         if self.recursive_intent() {
-            self.searched = None;
+            self.drop_search_results();
             cx.notify();
         } else {
             self.run_search(cx);
@@ -63,7 +63,7 @@ impl Explorer {
         };
         let query = self.search.trim().to_string();
         if query.is_empty() {
-            self.searched = None;
+            self.drop_search_results();
             return;
         }
         self.searched = Some(self.search.clone());
@@ -104,10 +104,16 @@ impl Explorer {
         }
     }
 
+    /// Forget the recursive search's results and stop any in flight.
+    fn drop_search_results(&mut self) {
+        self.searched = None;
+        self.search_query.cancel();
+    }
+
     pub(crate) fn reset_search(&mut self, cx: &mut Context<Self>) {
         self.search_open = false;
-        self.searched = None;
         self.view_sig = None;
+        self.drop_search_results();
         if !self.search.is_empty() {
             self.search.clear();
             self.search_input.update(cx, |i, cx| i.set_text(String::new(), cx));

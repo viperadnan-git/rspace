@@ -112,6 +112,10 @@ impl Db {
              );
              CREATE TABLE IF NOT EXISTS mount_at_startup (
                  name TEXT PRIMARY KEY
+             );
+             CREATE TABLE IF NOT EXISTS mount_path (
+                 name TEXT PRIMARY KEY,
+                 path TEXT NOT NULL
              );",
         )
     }
@@ -193,15 +197,20 @@ impl Db {
 
     /// Per-remote mount config as opaque JSON `(name, config)`; the UI owns the
     /// shape. Returned for all remotes so the UI can cache them at startup.
-    pub fn load_mount_configs(&self) -> Vec<(String, String)> {
+    /// The rows of a two-text-column query; empty on error.
+    fn load_pairs(&self, sql: &str) -> Vec<(String, String)> {
         let conn = self.data.lock().unwrap();
-        let Ok(mut stmt) = conn.prepare("SELECT name, config FROM mount_config") else {
+        let Ok(mut stmt) = conn.prepare(sql) else {
             return Vec::new();
         };
         let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else {
             return Vec::new();
         };
         rows.flatten().collect()
+    }
+
+    pub fn load_mount_configs(&self) -> Vec<(String, String)> {
+        self.load_pairs("SELECT name, config FROM mount_config")
     }
 
     pub fn save_mount_config(&self, name: &str, config: &str) {
@@ -235,11 +244,30 @@ impl Db {
         let _ = conn.execute(sql, [name]);
     }
 
+    /// Remotes with a mount folder of their own, as `(name, path)`.
+    pub fn load_mount_paths(&self) -> Vec<(String, String)> {
+        self.load_pairs("SELECT name, path FROM mount_path")
+    }
+
+    /// Set `name`'s own mount folder; `None` goes back to the default.
+    pub fn set_mount_path(&self, name: &str, path: Option<&str>) {
+        let conn = self.data.lock().unwrap();
+        let _ = match path {
+            Some(path) => conn.execute(
+                "INSERT INTO mount_path (name, path) VALUES (?1, ?2)
+                 ON CONFLICT(name) DO UPDATE SET path = excluded.path",
+                params![name, path],
+            ),
+            None => conn.execute("DELETE FROM mount_path WHERE name = ?1", [name]),
+        };
+    }
+
     /// Drop what is kept about a deleted remote's mount.
     pub fn forget_mount(&self, name: &str) {
         let conn = self.data.lock().unwrap();
         let _ = conn.execute("DELETE FROM mount_config WHERE name = ?1", [name]);
         let _ = conn.execute("DELETE FROM mount_at_startup WHERE name = ?1", [name]);
+        let _ = conn.execute("DELETE FROM mount_path WHERE name = ?1", [name]);
     }
 
     /// Record a visit to `path` on `remote` (`""` = its top level). Drops the
@@ -432,16 +460,20 @@ mod tests {
     }
 
     #[test]
-    fn forget_mount_drops_its_config_and_startup() {
+    fn forget_mount_drops_what_is_kept() {
         let db = memory();
         for name in ["a", "b"] {
             db.save_mount_config(name, "{}");
             db.set_mount_at_startup(name, true);
+            db.set_mount_path(name, Some("/mnt/x"));
         }
         db.set_mount_at_startup("b", true);
         db.forget_mount("a");
         assert_eq!(db.load_mount_configs(), vec![("b".to_string(), "{}".to_string())]);
         assert_eq!(db.load_mount_at_startup(), vec!["b".to_string()]);
+        assert_eq!(db.load_mount_paths(), vec![("b".to_string(), "/mnt/x".to_string())]);
+        db.set_mount_path("b", None);
+        assert!(db.load_mount_paths().is_empty());
         db.set_mount_at_startup("b", false);
         assert!(db.load_mount_at_startup().is_empty());
     }

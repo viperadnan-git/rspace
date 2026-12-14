@@ -169,6 +169,17 @@ impl Service {
         rx.await.map_err(|_| ServiceError::Cancelled)?
     }
 
+    /// Whether `rcd` exited on its own; its mounts are dead until
+    /// [`Self::restart_daemon`].
+    pub async fn daemon_crashed(&self) -> bool {
+        let daemon = self.daemon.clone();
+        let (tx, rx) = oneshot::channel();
+        self.handle.spawn(async move {
+            let _ = tx.send(daemon.lock().await.crashed());
+        });
+        rx.await.unwrap_or(false)
+    }
+
     /// [`Self::shutdown`] from a thread outside the runtime (the UI's quit hook).
     pub fn shutdown_blocking(&self) {
         self.handle.block_on(self.shutdown());
@@ -232,6 +243,10 @@ impl Service {
             for (remote, dirs) in by_remote {
                 if let Err(e) = crate::mount::refresh(&this.client(), &remote, &dirs).await {
                     tracing::debug!(remote, error = %e, "vfs/refresh failed");
+                    continue;
+                }
+                if let Some(served) = this.mounts.served(&remote) {
+                    tokio::task::spawn_blocking(move || crate::mount::touch_dirs(&served, &dirs));
                 }
             }
         });
@@ -633,7 +648,9 @@ impl Service {
         tracing::debug!(remote, path, query, "search start");
         let start = std::time::Instant::now();
         let ((fs, rel), owned_query) = (fs_split(remote, path), query.to_string());
-        let mut result = self.run(move |c| async move { c.list_filtered(&fs, &rel, &owned_query).await }).await;
+        // Dropped when superseded by another search; rclone stops walking.
+        let mut result =
+            self.run_cancellable(move |c| async move { c.list_filtered(&fs, &rel, &owned_query).await }).await;
         if let Ok(entries) = &mut result {
             reroot(path, entries);
             let matcher = crate::client::Matcher::new(query);

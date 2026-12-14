@@ -4693,7 +4693,7 @@ dependencies = [
 
 [[package]]
 name = "rspace"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "rspace-core",
@@ -4707,7 +4707,7 @@ dependencies = [
 
 [[package]]
 name = "rspace-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "directories",
  "rusqlite",
@@ -4719,8 +4719,10 @@ dependencies = [
 
 [[package]]
 name = "rspace-rclone-rc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
+ "aes",
+ "base64 0.22.1",
  "getrandom 0.4.4",
  "reqwest 0.13.5",
  "rspace-core",
@@ -4734,7 +4736,7 @@ dependencies = [
 
 [[package]]
 name = "rspace-ui"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-channel",

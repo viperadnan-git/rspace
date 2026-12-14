@@ -21,6 +21,8 @@ pub(crate) enum UnlockEvent {
     Dismiss,
 }
 
+const TITLE: &str = "Unlock rclone config";
+
 pub(crate) struct UnlockModal {
     focus_handle: FocusHandle,
     input: Entity<TextInput>,
@@ -82,7 +84,7 @@ impl Render for UnlockModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let input_focus = self.input.read(cx).focus_handle(cx);
         focus_once(&mut self.focused, &input_focus, window, cx);
-        modal_card("unlock-card", &self.focus_handle, cx)
+        modal_card("unlock-card", TITLE, &self.focus_handle, cx)
             .key_context("modal Unlock")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::submit))
@@ -91,7 +93,7 @@ impl Render for UnlockModal {
             .gap(rem(16.0))
             .child(dialog_head(
                 Some(("icons/lock.svg", ACCENT_TEXT)),
-                "Unlock rclone config",
+                TITLE,
                 Some("Your config file is encrypted. Enter its password to load your remotes.".into()),
             ))
             .child(form_field("Config password", "", false, self.input.read(cx).error(), self.input.clone()))

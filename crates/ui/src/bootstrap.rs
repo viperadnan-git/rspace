@@ -36,6 +36,8 @@ impl AssetSource for Assets {
             "upload",
             "folder_open",
             "pin",
+            "toggle_left",
+            "toggle_right",
             "chevron_up",
             "chevron_down",
             "chevron_left",

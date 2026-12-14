@@ -245,9 +245,13 @@ impl RenderOnce for Checkbox {
                     }
                 },
             );
+        let name = self.label.clone().or(self.tooltip.clone());
         let el =
             h_flex()
                 .id(self.id)
+                .role(gpui::Role::CheckBox)
+                .aria_toggled(checked.into())
+                .when_some(name, |el, name| el.aria_label(name))
                 .gap(rem(8.0))
                 .items_start()
                 .cursor_pointer()
@@ -322,6 +326,7 @@ pub fn radio_card(
 /// click or Enter/Space (gpui synthesizes the click on key press).
 pub fn switch<V: 'static>(
     id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
     on: bool,
     focus: Option<&FocusHandle>,
     on_toggle: impl Fn(&mut V, &mut Context<V>) + 'static,
@@ -329,6 +334,9 @@ pub fn switch<V: 'static>(
 ) -> gpui::Stateful<gpui::Div> {
     let track = h_flex()
         .id(id)
+        .role(gpui::Role::Switch)
+        .aria_label(label)
+        .aria_toggled(on.into())
         .w(rem(28.0))
         .h(rem(16.0))
         .px(px(2.0))

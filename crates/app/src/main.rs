@@ -1,7 +1,7 @@
 mod logging;
 
 use anyhow::Result;
-use rspace_core::{Db, Paths, SettingsStore, mount_root, set_mount_dir};
+use rspace_core::{Db, Paths, SettingsStore, mount_root, set_mount_dir, set_mount_path};
 use rspace_rclone_rc::{Daemon, INSTALL_URL, Rclone, Service, detect, from_path, reap_mount_orphans};
 use rspace_ui::{RcloneStatus, Startup, run};
 
@@ -37,6 +37,14 @@ fn main() -> Result<()> {
         unsafe { std::env::set_var("RCLONE_CONFIG", config) };
     }
 
+    // Before any exit below: the UI can start the daemon later (setup, Check again).
+    set_mount_dir(store.get().mount_dir.as_ref().map(Into::into));
+    let mount_paths = db.load_mount_paths();
+    for (remote, path) in &mount_paths {
+        set_mount_path(remote, Some(path.into()));
+    }
+    let custom_mounts: Vec<std::path::PathBuf> = mount_paths.into_iter().map(|(_, p)| p.into()).collect();
+
     let Some(found) = resolve_rclone(&store) else {
         run(Startup {
             rclone: RcloneStatus::Missing { install_url: INSTALL_URL.to_string() },
@@ -60,10 +68,9 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    set_mount_dir(store.get().mount_dir.as_ref().map(Into::into));
     // Clear any mount left by a crashed previous run before starting fresh.
     if let Some(root) = mount_root() {
-        reap_mount_orphans(&root);
+        reap_mount_orphans(&root, &custom_mounts);
     }
 
     // reqwest's reactor lives on this runtime; the UI dispatches RC calls to it.

@@ -291,11 +291,18 @@ pub fn menu_shadow() -> Vec<gpui::BoxShadow> {
     vec![gpui::BoxShadow::new(px(0.0), px(12.0), rgba(SHADOW_MENU).into()).blur_radius(px(32.0))]
 }
 
-/// A dialog card: [`modal_surface`] + chrome, and a click blurs the focused field
-/// while keeping focus/shortcuts on the card.
-pub fn modal_card<V: 'static>(id: &'static str, focus: &FocusHandle, cx: &mut Context<V>) -> Stateful<Div> {
+/// A dialog card named `title` for assistive tech: [`modal_surface`] + chrome,
+/// and a click blurs the focused field while keeping focus/shortcuts on the card.
+pub fn modal_card<V: 'static>(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    focus: &FocusHandle,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
     let focus = focus.clone();
     modal_surface(id)
+        .role(gpui::Role::Dialog)
+        .aria_label(title)
         .p_5()
         .rounded(rem(10.0))
         .bg(rgb(ELEVATED))
@@ -387,6 +394,22 @@ pub fn pick_file_into<V: 'static>(input: Entity<TextInput>, cx: &mut Context<V>)
                 cx.notify();
             })
             .ok();
+        }
+    })
+    .detach();
+}
+
+/// Ask for one folder, then run `on_pick` with it.
+pub fn pick_dir<V: 'static>(
+    cx: &mut Context<V>,
+    on_pick: impl FnOnce(&mut V, std::path::PathBuf, &mut Context<V>) + 'static,
+) {
+    let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+    cx.spawn(async move |this, cx| {
+        if let Ok(Ok(Some(paths))) = rx.await
+            && let Some(dir) = paths.into_iter().next()
+        {
+            this.update(cx, |this, cx| on_pick(this, dir, cx)).ok();
         }
     })
     .detach();
@@ -487,7 +510,11 @@ pub fn form_field(
     error: Option<SharedString>,
     control: impl IntoElement,
 ) -> impl IntoElement {
+    // A named group: the field's own input carries no label.
     v_flex()
+        .id(SharedString::from(format!("field-{label}")))
+        .role(gpui::Role::Group)
+        .aria_label(label.to_string())
         .gap(rem(6.0))
         .child(
             h_flex()

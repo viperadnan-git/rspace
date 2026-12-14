@@ -35,7 +35,8 @@ impl UpdateModal {
 impl Render for UpdateModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         focus_once(&mut self.focused, &self.focus_handle, window, cx);
-        modal_card("update-card", &self.focus_handle, cx)
+        let title = format!("rspace {} is ready", self.version);
+        modal_card("update-card", title.clone(), &self.focus_handle, cx)
             .key_context("modal Update")
             .track_focus(&self.focus_handle)
             .w(rem(400.0))
@@ -46,7 +47,7 @@ impl Render for UpdateModal {
                     .gap(rem(12.0))
                     .child(dialog_head(
                         Some(("icons/download.svg", ACCENT_TEXT)),
-                        format!("rspace {} is ready", self.version),
+                        title,
                         Some(format!("You have {}.", env!("CARGO_PKG_VERSION")).into()),
                     ))
                     .child(

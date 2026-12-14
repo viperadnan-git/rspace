@@ -133,7 +133,7 @@ impl Workspace {
     }
 
     pub(crate) fn action_restart_daemon(&mut self, _: &RestartDaemon, _: &mut Window, cx: &mut Context<Self>) {
-        self.daemon.update(cx, |d, cx| d.restart(cx));
+        self.daemon.update(cx, |d, cx| d.restart(false, cx));
     }
 
     /// Handled here (before the app-level fallback) so it can be confirmed.
@@ -342,28 +342,11 @@ impl Workspace {
     }
 
     pub(crate) fn choose_download_dir(&mut self, cx: &mut Context<Self>) {
-        self.choose_dir(cx, |this, dir, cx| {
+        pick_dir(cx, |this: &mut Self, dir, cx| {
+            let dir = dir.to_string_lossy().into_owned();
             this.store.update(|s| s.download_dir = Some(dir));
             cx.notify();
         });
-    }
-
-    /// Ask for a folder; `on_pick` gets its path.
-    fn choose_dir(
-        &mut self,
-        cx: &mut Context<Self>,
-        on_pick: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
-    ) {
-        let rx =
-            cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(dir) = paths.into_iter().next()
-            {
-                this.update(cx, |this, cx| on_pick(this, dir.to_string_lossy().into_owned(), cx)).ok();
-            }
-        })
-        .detach();
     }
 
     /// Fill the default cache-limit fields from the store.
@@ -393,7 +376,7 @@ impl Workspace {
     }
 
     pub(crate) fn choose_mount_dir(&mut self, cx: &mut Context<Self>) {
-        self.choose_dir(cx, |this, dir, cx| this.set_mount_dir(Some(dir), cx));
+        pick_dir(cx, |this: &mut Self, dir, cx| this.set_mount_dir(Some(dir.to_string_lossy().into_owned()), cx));
     }
 
     /// Mount remotes under `dir` (`None` = `~/rspace`). Refused while anything

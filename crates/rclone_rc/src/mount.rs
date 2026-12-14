@@ -145,13 +145,15 @@ impl Mounts {
     ) -> Result<(), MountError> {
         let served = self.active.lock().unwrap().get(remote).map(|m| m.served.clone());
         if let Some(served) = served {
-            if is_mount(&served) {
+            if tokio::task::spawn_blocking(move || is_mount(&served)).await.unwrap_or(false) {
                 return Ok(());
             }
             self.active.lock().unwrap().remove(remote);
         }
-        #[cfg(not(target_os = "windows"))]
-        let _ = std::fs::create_dir_all(mountpoint);
+        let owned = owns(remote, mountpoint);
+        if owned {
+            let _ = std::fs::create_dir_all(mountpoint);
+        }
         let target = if cfg!(target_os = "windows") { "*".into() } else { mountpoint.to_string_lossy() };
         let mut params = json!({ "fs": format!("{remote}:"), "mountPoint": target, "vfsOpt": vfs_opt(config) });
         if let Some(kind) = MOUNT_TYPE {
@@ -165,7 +167,9 @@ impl Mounts {
         let served = match client.call_backend::<Mounted>("mount/mount", &params).await {
             Ok(m) => m.mount_point,
             Err(source) => {
-                remove_mountpoint(mountpoint);
+                if owned {
+                    remove_mountpoint(mountpoint);
+                }
                 return Err(MountError::Mount { remote: remote.to_string(), source });
             }
         };
@@ -188,7 +192,9 @@ impl Mounts {
         }
         let m = self.active.lock().unwrap().remove(remote).expect("held by this remote's turn");
         tracing::info!(remote, "unmounted");
-        let _ = tokio::task::spawn_blocking(move || remove_mountpoint(&m.requested)).await;
+        if owns(remote, &m.requested) {
+            let _ = tokio::task::spawn_blocking(move || remove_mountpoint(&m.requested)).await;
+        }
         Ok(())
     }
 
@@ -201,13 +207,16 @@ impl Mounts {
         for (remote, m) in self.active.lock().unwrap().iter() {
             let (client, remote, served, requested) =
                 (client.clone(), remote.clone(), m.served.clone(), m.requested.clone());
+            let owned = owns(&remote, &requested);
             tasks.spawn(async move {
                 let graceful = tokio::time::timeout(UNMOUNT_TIMEOUT, release(&client, &remote, &served)).await;
                 if !matches!(graceful, Ok(Ok(()))) {
                     tracing::warn!(remote, "graceful unmount failed; forcing");
                     let _ = tokio::task::spawn_blocking(move || force_unmount(&served)).await;
                 }
-                let _ = tokio::task::spawn_blocking(move || remove_mountpoint(&requested)).await;
+                if owned {
+                    let _ = tokio::task::spawn_blocking(move || remove_mountpoint(&requested)).await;
+                }
             });
         }
         tasks.join_all().await;
@@ -235,6 +244,11 @@ impl Mounts {
     pub(crate) fn remotes(&self) -> Vec<String> {
         self.active.lock().unwrap().keys().cloned().collect()
     }
+
+    /// Where `remote` is mounted, while it is.
+    pub(crate) fn served(&self, remote: &str) -> Option<PathBuf> {
+        self.active.lock().unwrap().get(remote).map(|m| m.served.clone())
+    }
 }
 
 /// Files `remote`'s mount has yet to upload (`vfs/stats`): queued or in flight.
@@ -261,6 +275,28 @@ pub(crate) async fn refresh(client: &RcClient, remote: &str, dirs: &[String]) ->
     }
     Ok(())
 }
+
+/// Show `dirs` (paths in `remote`, "" its root) afresh in the mount at
+/// `served`, after a [`refresh`]. macOS's NFS client re-reads a folder, and
+/// forgets names it found missing, only when the folder's mtime moves; rclone
+/// reports the backend's, which cloud remotes (Google Drive, S3) leave as is
+/// when a child is added. So the mtime is set through the mount, as rclone
+/// does itself for changes made there; rclone keeps a folder's mtime in memory
+/// only, so nothing is written to the remote.
+#[cfg(target_os = "macos")]
+pub(crate) fn touch_dirs(served: &Path, dirs: &[String]) {
+    let now = std::time::SystemTime::now();
+    for dir in dirs {
+        let path = served.join(dir);
+        if let Err(e) = std::fs::File::open(&path).and_then(|f| f.set_modified(now)) {
+            tracing::debug!(path = %path.display(), error = %e, "touching refreshed folder failed");
+        }
+    }
+}
+
+/// FUSE and WinFsp don't cache folders by their mtime.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn touch_dirs(_served: &Path, _dirs: &[String]) {}
 
 /// Gracefully unmount one served mount.
 ///
@@ -294,10 +330,17 @@ async fn release(client: &RcClient, remote: &str, served: &Path) -> Result<(), M
     }
 }
 
+/// Whether `mountpoint` is `remote`'s default folder, which rspace makes and
+/// removes; a folder the user chose is theirs. Never on Windows (drive letters).
+fn owns(remote: &str, mountpoint: &Path) -> bool {
+    !cfg!(target_os = "windows") && rspace_core::default_mountpoint(remote).as_deref() == Some(mountpoint)
+}
+
 /// Remove the now-idle mountpoint, and the mount root if it was the last one,
 /// so an unmounted remote leaves no stray folder. Bails if it is still a mount
 /// (its contents are the remote — never to be touched); otherwise clears the
-/// `.DS_Store` Finder leaves behind and removes the empty dir.
+/// `.DS_Store` Finder leaves behind and removes the empty dir. Only for a
+/// folder rspace made: one the user chose stays.
 fn remove_mountpoint(mountpoint: &Path) {
     if is_mount(mountpoint) {
         return;
@@ -313,26 +356,48 @@ fn remove_mountpoint(mountpoint: &Path) {
 /// Clear mounts left by a crashed run, before its orphaned daemon is reaped:
 /// a plain unmount first (the orphan still serves, so rclone lets go and exits
 /// without its hanging `diskutil`), forced if busy or dead. The mount table
-/// plus a known root are the source of truth: no persisted state to drift.
-pub fn reap_orphans(mount_root: &Path) {
-    for mp in mounted_under(mount_root) {
+/// plus the known locations (the root, folders chosen per remote) are the
+/// source of truth.
+pub fn reap_orphans(mount_root: &Path, custom: &[PathBuf]) {
+    let table = mount_table();
+    let ours = parse_under(&table, mount_root);
+    let chosen = custom.iter().map(|p| resolved(p)).filter(|p| parse_under(&table, p).contains(p));
+    for (mp, owned) in ours.into_iter().map(|p| (p, true)).chain(chosen.map(|p| (p, false))) {
         tracing::warn!(mountpoint = %mp.display(), "reaping mount left by a previous run");
         #[cfg(target_os = "macos")]
         run_quiet("umount", &[mp.as_os_str()]);
         if is_mount(&mp) {
             force_unmount(&mp);
         }
-        remove_mountpoint(&mp);
+        if is_mount(&mp) {
+            // macOS unmounts by path only; with the folder gone it can't.
+            tracing::error!(mountpoint = %mp.display(), "stale mount can't be removed; a restart clears it");
+            continue;
+        }
+        if owned {
+            remove_mountpoint(&mp);
+        }
     }
 }
 
+/// The `mount` command's output; empty if it can't run.
 #[cfg(unix)]
-fn mounted_under(root: &Path) -> Vec<PathBuf> {
-    let Ok(out) = std::process::Command::new("mount").output() else {
-        return Vec::new();
-    };
-    let root = root.to_string_lossy().into_owned();
-    String::from_utf8_lossy(&out.stdout).lines().filter_map(|line| parse_mountpoint(line, &root)).collect()
+fn mount_table() -> String {
+    std::process::Command::new("mount")
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+#[cfg(not(unix))]
+fn mount_table() -> String {
+    String::new()
+}
+
+/// The mountpoints in `table` under `root`.
+fn parse_under(table: &str, root: &Path) -> Vec<PathBuf> {
+    let root = root.to_string_lossy();
+    table.lines().filter_map(|line| parse_mountpoint(line, &root)).collect()
 }
 
 /// The mountpoint under `root` in a `mount` line: `<src> on <mountpoint> (opts)`
@@ -340,7 +405,6 @@ fn mounted_under(root: &Path) -> Vec<PathBuf> {
 ///
 /// Anchored on `root` and trimmed from the end: rclone permits spaces in remote
 /// names, so the first ` on ` / ` type ` is not reliably a field boundary.
-#[cfg(unix)]
 fn parse_mountpoint(line: &str, root: &str) -> Option<PathBuf> {
     let rest = &line[line.find(root)?..];
     // Options always trail in parens; nothing before them is ours.
@@ -354,19 +418,22 @@ fn parse_mountpoint(line: &str, root: &str) -> Option<PathBuf> {
     Some(PathBuf::from(mountpoint))
 }
 
-#[cfg(not(unix))]
-fn mounted_under(_root: &Path) -> Vec<PathBuf> {
-    Vec::new()
-}
-
-/// A mount root sits on a different device than the directory it covers.
+/// Whether the mount table lists `mountpoint`. Never `stat`s it: on a dead
+/// mount (its server gone) that fails, and reading the failure as "not a
+/// mount" deleted the folder under it, orphaning the mount for good. Only the
+/// parent, a local folder, is resolved, to match the table's real paths.
 #[cfg(unix)]
 fn is_mount(mountpoint: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let parent = mountpoint.parent().unwrap_or(mountpoint);
-    match (std::fs::metadata(mountpoint), std::fs::metadata(parent)) {
-        (Ok(here), Ok(up)) => here.dev() != up.dev(),
-        _ => false,
+    let path = resolved(mountpoint);
+    parse_under(&mount_table(), &path).contains(&path)
+}
+
+/// `path` with its parent resolved (`/tmp` is `/private/tmp` on macOS), as the
+/// mount table lists it; `path` itself is never `stat`ed.
+fn resolved(path: &Path) -> PathBuf {
+    match (path.parent().and_then(|p| p.canonicalize().ok()), path.file_name()) {
+        (Some(parent), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
     }
 }
 

@@ -1,6 +1,6 @@
 //! Mounts served by the daemon, against a real rclone: errors come back
 //! directly, outside changes show once refreshed, a busy mount refuses to go, an external unmount is noticed,
-//! uploads are reported, and mounts survive a daemon restart but not shutdown.
+//! uploads are reported, mounts survive a daemon restart or crash but not shutdown.
 //! Ignored by default; needs NFS (macOS) or FUSE (Linux).
 #![cfg(unix)]
 
@@ -47,6 +47,17 @@ async fn mounts_live_in_the_daemon() {
     std::fs::create_dir(&data).unwrap();
     std::fs::write(data.join("hello.txt"), b"hi").unwrap();
     std::fs::create_dir(data.join("sub")).unwrap();
+    // Old folder mtimes, as a cloud remote's folders have: macOS's NFS client
+    // caches those longest.
+    let old = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    let backdate = || {
+        for dir in [&data, &data.join("sub")] {
+            std::fs::File::open(dir).unwrap().set_modified(old).unwrap();
+        }
+    };
+    backdate();
+    // Default folders live here; rspace makes and removes them.
+    rspace_core::set_mount_dir(Some(root.join("mnt")));
     let mp = root.join("mnt").join("src");
     let _guard = ForceUnmount(mp.clone());
 
@@ -77,14 +88,18 @@ async fn mounts_live_in_the_daemon() {
 
     // Changes made past the mount (rspace's own ops) show once refreshed,
     // without waiting out the VFS directory cache.
+    // Folder mtimes are put back, as cloud backends (Google Drive, S3) leave
+    // them when a child is added: macOS's NFS client re-reads a folder only
+    // when its mtime moves.
     assert_eq!(std::fs::read_dir(mp.join("sub")).unwrap().count(), 0);
     std::fs::write(data.join("outside.txt"), b"o").unwrap();
     std::fs::write(data.join("sub").join("inner.txt"), b"i").unwrap();
+    backdate();
     service.refresh_mounts(&[("src".into(), String::new()), ("src".into(), "sub".into())]);
-    // Listings, as Finder reads them: polling a name that is missing caches
-    // the miss in macOS's NFS client for as long as the folder's mtime holds.
+    // Listings, as Finder reads them, and lookups by name.
     let lists = |dir: &Path, name: &str| std::fs::read_dir(dir).unwrap().any(|e| e.unwrap().file_name() == name);
-    eventually(30, || lists(&mp, "outside.txt") && lists(&mp.join("sub"), "inner.txt")).await;
+    eventually(5, || lists(&mp, "outside.txt") && lists(&mp.join("sub"), "inner.txt")).await;
+    assert!(mp.join("sub").join("inner.txt").exists());
 
     // A write is queued for upload (write-back delay) and reported.
     std::fs::write(mp.join("new.txt"), b"x").unwrap();
@@ -117,6 +132,35 @@ async fn mounts_live_in_the_daemon() {
     op(MountOp::Unmount, "src").await.0.unwrap();
     assert!(!mounted(&mp) && !mp.exists(), "unmounted and its folder removed");
     assert!(!service.is_mounted("src"));
+
+    // A folder the user chose is kept after unmounting.
+    let chosen = root.join("chosen");
+    std::fs::create_dir(&chosen).unwrap();
+    let _chosen_guard = ForceUnmount(chosen.clone());
+    let at_chosen = |op| service.mount_op(op, "src".into(), chosen.clone(), MountConfig::default());
+    at_chosen(MountOp::Mount).await.0.unwrap();
+    assert!(mounted(&chosen));
+    at_chosen(MountOp::Unmount).await.0.unwrap();
+    assert!(!mounted(&chosen) && chosen.exists(), "unmounted, its folder kept");
+
+    // A crashed daemon is noticed, and a restart brings its mount back.
+    mount().await.0.unwrap();
+    assert!(!service.daemon_crashed().await);
+    let pid = std::fs::read_to_string(root.join("rcd.pid")).unwrap();
+    std::process::Command::new("kill").args(["-9", pid.trim()]).status().unwrap();
+    let mut crashed = false;
+    for _ in 0..25 {
+        crashed = service.daemon_crashed().await;
+        if crashed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(crashed, "a killed daemon reads as crashed");
+    assert!(service.restart_daemon().await.unwrap().is_empty());
+    assert!(!service.daemon_crashed().await && mounted(&mp));
+    assert_eq!(std::fs::read(mp.join("hello.txt")).unwrap(), b"hi");
+    op(MountOp::Unmount, "src").await.0.unwrap();
 
     // Shutdown takes mounts down before the daemon, forcing a busy one, without
     // hanging or leaving rclone's exit-time `diskutil` behind.

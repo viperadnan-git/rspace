@@ -95,6 +95,7 @@ impl Workspace {
                 )),
                 switch(
                     "keep-running",
+                    "Keep running when the window closes",
                     keep,
                     None,
                     |this: &mut Self, cx| {

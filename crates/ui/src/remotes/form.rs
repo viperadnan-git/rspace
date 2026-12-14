@@ -190,6 +190,7 @@ impl RemoteConfigModal {
             let name = opt.name.clone();
             return switch(
                 SharedString::from(format!("bool-{}", opt.name)),
+                schema::label(&opt.name),
                 on,
                 self.control_focus.get(&opt.name),
                 move |this, cx| this.set_value(&name, (!on).to_string(), cx),

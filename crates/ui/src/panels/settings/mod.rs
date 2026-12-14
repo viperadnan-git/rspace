@@ -20,7 +20,7 @@ impl Workspace {
             SettingsSection::Storage => self.storage_section(cx).into_any_element(),
             SettingsSection::About => self.about_section(cx).into_any_element(),
         };
-        let card = modal_card("settings-card", &self.focus, cx)
+        let card = modal_card("settings-card", "Settings", &self.focus, cx)
             .flex_row()
             .p_0()
             .w(rem(880.0))
@@ -187,12 +187,16 @@ fn pill(text: &'static str, color: u32) -> impl IntoElement {
         .child(text)
 }
 
-/// Opens a folder or file in the OS file manager.
+/// Opens a folder in the OS file manager, creating it first if missing: these
+/// folders appear only once used (the mount folder goes with the last mount),
+/// and the OS opener fails silently on a missing path.
 fn reveal_button(id: impl Into<ElementId>, path: Option<String>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let label = crate::SHOW_IN_FILE_MANAGER;
-    icon_button(id, "icons/folder_open.svg", label).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-        if let Some(p) = &path {
-            cx.open_with_system(Path::new(p));
+    icon_button(id, "icons/folder_open.svg", label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        let Some(p) = &path else { return };
+        match std::fs::create_dir_all(p) {
+            Ok(()) => cx.open_with_system(Path::new(p)),
+            Err(e) => this.toast(format!("Couldn\u{2019}t open {p}: {e}"), true, cx),
         }
     }))
 }

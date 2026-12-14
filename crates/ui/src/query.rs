@@ -1,13 +1,13 @@
 //! Stale-while-revalidate async resource for gpui views, over [`QueryCache`].
 //! Serves cache instantly, revalidates in the background, dedupes, race-guards.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt::Display;
 use std::future::Future;
 use std::hash::Hash;
 use std::time::Duration;
 
-use gpui::{Context, Window};
+use gpui::{Context, Task, Window};
 use rspace_core::{Lookup, QueryCache};
 
 pub enum Status {
@@ -25,7 +25,10 @@ pub struct Query<K, V> {
     current: Option<K>,
     data: Option<V>,
     status: Status,
-    in_flight: HashSet<K>,
+    /// Fetches running, by key; dropping one cancels it.
+    in_flight: HashMap<K, Task<()>>,
+    /// Cancel a fetch once its key is no longer current.
+    cancel_superseded: bool,
 }
 
 impl<K, V> Query<K, V>
@@ -41,8 +44,24 @@ where
             current: None,
             data: None,
             status: Status::Idle,
-            in_flight: HashSet::new(),
+            in_flight: HashMap::new(),
+            cancel_superseded: false,
         }
+    }
+
+    /// Cancel a fetch once another key is loaded, or on [`Self::cancel`]: for
+    /// costly queries whose superseded results are not worth keeping.
+    pub fn cancel_superseded(mut self) -> Self {
+        self.cancel_superseded = true;
+        self
+    }
+
+    /// Drop the current query, cancelling its fetch.
+    pub fn cancel(&mut self) {
+        self.in_flight.clear();
+        self.current = None;
+        self.data = None;
+        self.status = Status::Idle;
     }
 
     pub fn data(&self) -> Option<&V> {
@@ -54,7 +73,7 @@ where
     }
 
     pub fn is_fetching(&self) -> bool {
-        self.current.as_ref().is_some_and(|k| self.in_flight.contains(k))
+        self.current.as_ref().is_some_and(|k| self.in_flight.contains_key(k))
     }
 
     pub fn set_stale_after(&mut self, stale_after: Option<Duration>) {
@@ -89,6 +108,9 @@ where
         Fut: Future<Output = Result<V, E>> + 'static,
     {
         let same_key = self.current.as_ref() == Some(&key);
+        if self.cancel_superseded {
+            self.in_flight.retain(|k, _| k == &key);
+        }
         self.current = Some(key.clone());
         let need_fetch = match self.cache.lookup(&key) {
             Lookup::Fresh(v) => {
@@ -173,17 +195,19 @@ where
         E: Display + 'static,
         Fut: Future<Output = Result<V, E>> + 'static,
     {
-        if self.in_flight.contains(&key) {
+        if self.in_flight.contains_key(&key) {
             return;
         }
-        self.in_flight.insert(key.clone());
         let fut = fetch(key.clone());
-
-        cx.spawn(async move |view, cx| {
+        let task_key = key.clone();
+        let task = cx.spawn(async move |view, cx| {
             let result = fut.await;
             view.update(cx, move |view, cx| {
                 let q = access(view);
-                q.in_flight.remove(&key);
+                // Detached, not dropped: this is the task running now.
+                if let Some(task) = q.in_flight.remove(&key) {
+                    task.detach();
+                }
                 let is_current = q.current.as_ref() == Some(&key);
                 match result {
                     Ok(value) => {
@@ -204,8 +228,8 @@ where
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        });
+        self.in_flight.insert(task_key, task);
     }
 }
 

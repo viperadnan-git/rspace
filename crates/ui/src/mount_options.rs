@@ -1,6 +1,8 @@
-//! Per-remote mount options: cache mode, read-only, mount at startup and cache
-//! limits. Saving a mounted remote remounts it, and the dialog stays open
+//! Per-remote mount options: folder, cache mode, read-only, mount at startup
+//! and cache limits. Saving a mounted remote remounts it, and the dialog stays open
 //! until that is done, showing why if it fails.
+
+use std::path::{Path, PathBuf};
 
 use gpui::{ClickEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight};
 
@@ -11,7 +13,7 @@ use crate::text_input::TextInput;
 use rspace_core::{CacheMode, MountConfig, limit_errors};
 
 pub(crate) enum MountOptionsEvent {
-    Save { config: MountConfig, at_startup: bool },
+    Save { config: MountConfig, path: Option<PathBuf>, at_startup: bool },
     Dismiss,
 }
 
@@ -37,11 +39,30 @@ fn limits_summary(size: &str, age: &str) -> String {
     format!("{size}, {age}")
 }
 
+/// Why `remote` can't mount at `dir`, if it can't. `taken` is where the other
+/// remotes mount; `current` is where `remote` is mounted now.
+fn folder_error(dir: &Path, taken: &[(String, PathBuf)], current: Option<&Path>) -> Option<String> {
+    if current == Some(dir) {
+        return None;
+    }
+    if let Some((other, _)) = taken.iter().find(|(_, p)| dir.starts_with(p) || p.starts_with(dir)) {
+        return Some(format!("That folder overlaps where {other} mounts."));
+    }
+    let has_files =
+        std::fs::read_dir(dir).is_ok_and(|mut entries| entries.any(|e| e.is_ok_and(|e| e.file_name() != ".DS_Store")));
+    has_files.then(|| "Choose an empty folder: a mount hides what\u{2019}s in it.".to_string())
+}
+
 /// What the dialog is opened with.
 pub(crate) struct MountOptionsSeed {
     pub(crate) remote: String,
     pub(crate) kind: String,
     pub(crate) config: MountConfig,
+    /// The remote's own mount folder, if it has one.
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) default_path: Option<PathBuf>,
+    /// Where the other remotes mount.
+    pub(crate) taken: Vec<(String, PathBuf)>,
     pub(crate) defaults: MountConfig,
     pub(crate) at_startup: bool,
     pub(crate) mounted: bool,
@@ -54,6 +75,8 @@ pub(crate) struct MountOptionsModal {
     cache_mode: CacheMode,
     read_only: bool,
     at_startup: bool,
+    path: Option<PathBuf>,
+    path_error: Option<String>,
     limits_open: bool,
     cache_size: Entity<TextInput>,
     cache_age: Entity<TextInput>,
@@ -71,6 +94,10 @@ impl Focusable for MountOptionsModal {
 }
 
 impl MountOptionsModal {
+    fn title(&self) -> String {
+        format!("Mount {}", self.seed.remote)
+    }
+
     pub(crate) fn new(seed: MountOptionsSeed, cx: &mut Context<Self>) -> Self {
         let cache_size = cx.new(|cx| TextInput::new(cx, "No limit"));
         // rclone's own default for --vfs-cache-max-age.
@@ -80,6 +107,8 @@ impl MountOptionsModal {
             cache_mode: seed.config.cache_mode,
             read_only: seed.config.read_only,
             at_startup: seed.at_startup,
+            path: seed.path.clone(),
+            path_error: None,
             limits_open: false,
             cache_size,
             cache_age,
@@ -128,9 +157,60 @@ impl MountOptionsModal {
         if let Some(config) = self.validated(cx) {
             self.error = None;
             self.saving = self.seed.mounted;
-            cx.emit(MountOptionsEvent::Save { config, at_startup: self.at_startup });
+            cx.emit(MountOptionsEvent::Save { config, path: self.path.clone(), at_startup: self.at_startup });
             cx.notify();
         }
+    }
+
+    /// Where the remote will mount, as chosen so far.
+    fn shown_path(&self) -> Option<&Path> {
+        self.path.as_deref().or(self.seed.default_path.as_deref())
+    }
+
+    /// Use `dir` (`None` = the default), unless the remote can't mount there.
+    fn set_folder(&mut self, dir: Option<PathBuf>, cx: &mut Context<Self>) {
+        let dir = dir.filter(|d| Some(d) != self.seed.default_path.as_ref());
+        let current = self.seed.mounted.then(|| rspace_core::mountpoint(&self.seed.remote)).flatten();
+        self.path_error = dir.as_deref().and_then(|d| folder_error(d, &self.seed.taken, current.as_deref()));
+        if self.path_error.is_none() {
+            self.path = dir;
+        }
+        cx.notify();
+    }
+
+    fn folder_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let path = self.shown_path().map(tilde).unwrap_or_default();
+        v_flex()
+            .gap(rem(4.0))
+            .child(
+                h_flex()
+                    .gap(rem(16.0))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(div().text_size(rem(13.0)).child("Folder"))
+                            .child(
+                                div().truncate().font_family(MONO_FONT).text_xs().text_color(rgb(FG_MUTED)).child(path),
+                            ),
+                    )
+                    .when(self.path.is_some(), |el| {
+                        el.child(
+                            Button::new("mo-folder-reset", "Use default", ButtonStyle::Ghost)
+                                .size(ControlSize::Small)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_folder(None, cx))),
+                        )
+                    })
+                    .child(
+                        Button::new("mo-folder-choose", "Choose\u{2026}", ButtonStyle::Secondary)
+                            .size(ControlSize::Small)
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                pick_dir(cx, |this: &mut Self, dir, cx| this.set_folder(Some(dir), cx))
+                            })),
+                    ),
+            )
+            .when_some(self.path_error.clone(), |el, e| el.child(div().text_xs().text_color(rgb(DANGER)).child(e)))
     }
 
     /// The remount after saving failed; the options are saved regardless.
@@ -150,7 +230,8 @@ impl MountOptionsModal {
 
     fn header(&self, cx: &mut Context<Self>) -> gpui::Div {
         let remote = self.seed.remote.clone();
-        let path = mount_path(&remote);
+        let path =
+            if self.seed.mounted { mount_path(&remote) } else { self.shown_path().map(tilde).unwrap_or_default() };
         let status = if self.seed.mounted {
             h_flex()
                 .min_w(px(0.0))
@@ -196,14 +277,7 @@ impl MountOptionsModal {
                     .bg(rgb(SEPARATOR_ELEVATED))
                     .child(svg().path(remote_icon(&self.seed.kind)).size(rem(16.0)).text_color(rgb(FG))),
             )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .gap(rem(3.0))
-                    .child(dialog_title(format!("Mount {}", self.seed.remote)))
-                    .child(status),
-            )
+            .child(v_flex().flex_1().min_w(px(0.0)).gap(rem(3.0)).child(dialog_title(self.title())).child(status))
             .child(
                 icon_button("mo-close", "icons/x.svg", "Close")
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(MountOptionsEvent::Dismiss))),
@@ -229,7 +303,7 @@ impl MountOptionsModal {
                     .child(div().text_size(rem(13.0)).child(title))
                     .child(div().text_xs().text_color(rgb(FG_MUTED)).child(desc)),
             )
-            .child(switch(id, on, None, move |this: &mut Self, cx| toggle(this, cx), cx))
+            .child(switch(id, title, on, None, move |this: &mut Self, cx| toggle(this, cx), cx))
     }
 
     fn limits(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -334,6 +408,14 @@ impl Workspace {
         let seed = MountOptionsSeed {
             kind: self.remotes.iter().find(|r| r.name == remote).map(|r| r.kind.clone()).unwrap_or_default(),
             config: self.mount_config_for(&remote),
+            path: rspace_core::custom_mountpoint(&remote),
+            default_path: default_mountpoint(&remote),
+            taken: self
+                .remotes
+                .iter()
+                .filter(|r| r.name != remote)
+                .filter_map(|r| Some((r.name.clone(), mountpoint(&r.name)?)))
+                .collect(),
             defaults: self.store.get().mount_defaults.clone(),
             at_startup: self.mounts_at_startup(&remote),
             mounted: self.is_mounted(&remote),
@@ -346,13 +428,14 @@ impl Workspace {
         let modal = cx.new(|cx| MountOptionsModal::new(seed, cx));
         let sub = cx.subscribe(&modal, move |this, modal, event, cx| {
             match event {
-                MountOptionsEvent::Save { config, at_startup } => {
+                MountOptionsEvent::Save { config, path, at_startup } => {
                     this.set_mount_at_startup(&remote, *at_startup, cx);
                     let (remote, modal) = (remote.clone(), modal.downgrade());
                     let mounted = this.is_mounted(&remote);
                     this.apply_mount_config(
                         remote.clone(),
                         config.clone(),
+                        path.clone(),
                         Box::new(move |this, result, cx| match result {
                             Ok(()) => {
                                 if this.modal_is::<MountOptionsModal>() {
@@ -409,7 +492,7 @@ impl Render for MountOptionsModal {
             },
             cx,
         );
-        let (header, limits, banner) = (self.header(cx), self.limits(cx), self.banner());
+        let (header, folder, limits, banner) = (self.header(cx), self.folder_row(cx), self.limits(cx), self.banner());
         let default_note = format!("{} is the default", self.seed.defaults.cache_mode.label());
         let mode = segmented(
             "mo-mode",
@@ -421,7 +504,7 @@ impl Render for MountOptionsModal {
             },
             cx,
         );
-        modal_card("mount-options-card", &self.focus_handle, cx)
+        modal_card("mount-options-card", self.title(), &self.focus_handle, cx)
             .key_context("modal MountOptions")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::save))
@@ -430,6 +513,8 @@ impl Render for MountOptionsModal {
             .gap(rem(18.0))
             .child(header)
             .child(divider())
+            // Windows mounts a drive letter, not a folder.
+            .when(!cfg!(windows), |el| el.child(folder))
             .child(
                 v_flex()
                     .gap(rem(8.0))
@@ -501,6 +586,23 @@ mod tests {
     fn limits_summary_reads_as_a_phrase() {
         assert_eq!(limits_summary("", ""), "No size limit, kept 1h");
         assert_eq!(limits_summary("10G", "12h"), "Up to 10G, kept 12h");
+    }
+
+    #[test]
+    fn folder_must_be_empty_and_apart_from_other_mounts() {
+        let dir = std::env::temp_dir().join(format!("rspace-folder-error-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".DS_Store"), "").unwrap();
+        assert_eq!(folder_error(&dir, &[], None), None, "only Finder's .DS_Store");
+        std::fs::write(dir.join("a"), "").unwrap();
+        assert!(folder_error(&dir, &[], None).is_some(), "has files");
+        assert_eq!(folder_error(&dir, &[], Some(&dir)), None, "where it is mounted now");
+        let taken = [("b".to_string(), dir.join("b"))];
+        assert!(folder_error(&dir.join("b"), &taken, None).unwrap().contains('b'));
+        assert!(folder_error(&dir.join("b/c"), &taken, None).is_some(), "inside another mount");
+        assert!(folder_error(&dir, &taken, None).is_some(), "holds another mount");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

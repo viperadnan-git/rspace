@@ -201,13 +201,6 @@ impl Workspace {
                 let name = name.clone();
                 move |this, _, cx| this.toggle_pin(name.clone(), cx)
             })
-            .when(pinned, |m| {
-                let (up, down) = (name.clone(), name.clone());
-                m.item("rm-up", "Move up", "icons/chevron_up.svg", move |this, _, cx| this.move_pinned(&up, true, cx))
-                    .item("rm-down", "Move down", "icons/chevron_down.svg", move |this, _, cx| {
-                        this.move_pinned(&down, false, cx)
-                    })
-            })
             .item("rm-edit", "Edit remote", "icons/edit.svg", {
                 let name = name.clone();
                 move |this, _, cx| this.begin_edit_remote(name.clone(), cx)
@@ -248,10 +241,10 @@ impl Workspace {
     /// How a remote mounts: its options, and whether it mounts at startup.
     fn mount_setting_rows(&self, spec: MenuSpec, name: &str) -> MenuSpec {
         let (opts, startup) = (name.to_string(), name.to_string());
-        spec.item("mount-opts", "Mount options\u{2026}", "icons/settings.svg", move |this, _, cx| {
+        spec.item("mount-opts", "Mount options", "icons/settings.svg", move |this, _, cx| {
             this.begin_mount_options(opts.clone(), cx)
         })
-        .check("mount-startup", "Mount at startup", self.mounts_at_startup(name), move |this, _, cx| {
+        .toggle("mount-startup", "Mount at startup", self.mounts_at_startup(name), move |this, _, cx| {
             let on = !this.mounts_at_startup(&startup);
             this.set_mount_at_startup(&startup, on, cx)
         })

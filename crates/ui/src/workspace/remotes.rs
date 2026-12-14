@@ -38,11 +38,11 @@ impl Workspace {
     /// Confirm, then remove a remote from the rclone config (files untouched).
     pub(crate) fn request_delete_remote(&mut self, name: String, cx: &mut Context<Self>) {
         let shown = name.clone();
-        self.ask_confirm(
+        self.ask_confirm_typed(
             "Delete remote?",
             format!("Remove \u{201c}{shown}\u{201d} from the rclone config. Files on the remote are not deleted."),
             "Delete",
-            true,
+            shown.clone(),
             move |this, cx| this.delete_remote(name, cx),
             cx,
         );
@@ -75,6 +75,7 @@ impl Workspace {
                         this.pinned.retain(|n| n != &name);
                         this.app.db.save_pinned(&this.pinned);
                         this.app.db.forget_mount(&name);
+                        rspace_core::set_mount_path(&name, None);
                         this.mount_configs.remove(&name);
                         this.mount_at_startup.remove(&name);
                         this.load_remotes(cx);
@@ -149,19 +150,6 @@ impl Workspace {
             RemoteSlot::PinLast => self.pinned.push(name.to_string()),
         }
         self.app.db.save_pinned(&self.pinned);
-        self.select_remote(selected.as_deref(), cx);
-        cx.notify();
-    }
-
-    pub(crate) fn move_pinned(&mut self, name: &str, up: bool, cx: &mut Context<Self>) {
-        let selected = self.sidebar_cursor_name(cx);
-        if let Some(i) = self.pinned.iter().position(|n| n == name) {
-            let j = if up { i.checked_sub(1) } else { (i + 1 < self.pinned.len()).then_some(i + 1) };
-            if let Some(j) = j {
-                self.pinned.swap(i, j);
-                self.app.db.save_pinned(&self.pinned);
-            }
-        }
         self.select_remote(selected.as_deref(), cx);
         cx.notify();
     }

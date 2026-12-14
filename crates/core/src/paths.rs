@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, RwLock};
 
@@ -5,6 +6,7 @@ use directories::{BaseDirs, UserDirs};
 use thiserror::Error;
 
 static MOUNT_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+static MOUNT_PATHS: RwLock<BTreeMap<String, PathBuf>> = RwLock::new(BTreeMap::new());
 
 /// Use `dir` for mountpoints (the `mount_dir` setting); `None` = `~/rspace`.
 /// Set at startup and when the setting changes, never while mounted.
@@ -20,9 +22,30 @@ pub fn mount_root() -> Option<PathBuf> {
     MOUNT_DIR.read().unwrap().clone().or_else(|| DEFAULT.clone())
 }
 
-/// Where `remote` mounts: `mount_root()/<remote>`.
-pub fn mountpoint(remote: &str) -> Option<PathBuf> {
+/// Mount `remote` at `path` instead of its default; `None` = the default.
+/// Set at startup and when the remote isn't mounted, or once its remount
+/// to `path` is through.
+pub fn set_mount_path(remote: &str, path: Option<PathBuf>) {
+    let mut paths = MOUNT_PATHS.write().unwrap();
+    match path {
+        Some(path) => paths.insert(remote.to_string(), path),
+        None => paths.remove(remote),
+    };
+}
+
+/// The folder chosen for `remote`, if it has one.
+pub fn custom_mountpoint(remote: &str) -> Option<PathBuf> {
+    MOUNT_PATHS.read().unwrap().get(remote).cloned()
+}
+
+/// Where `remote` mounts without a folder of its own: `mount_root()/<remote>`.
+pub fn default_mountpoint(remote: &str) -> Option<PathBuf> {
     Some(mount_root()?.join(remote))
+}
+
+/// Where `remote` mounts: its own folder, else the default.
+pub fn mountpoint(remote: &str) -> Option<PathBuf> {
+    custom_mountpoint(remote).or_else(|| default_mountpoint(remote))
 }
 
 /// Where `path` on a mounted `remote` appears locally. An absolute path lies

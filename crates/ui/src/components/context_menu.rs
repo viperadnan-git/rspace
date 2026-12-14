@@ -35,7 +35,7 @@ pub(crate) enum MenuRow {
 pub(crate) enum MenuMark {
     Icon(&'static str),
     Radio(bool),
-    Check(bool),
+    Toggle(bool),
 }
 
 impl MenuRow {
@@ -97,15 +97,15 @@ impl MenuSpec {
         self.row(id, label, MenuMark::Radio(on), false, action)
     }
 
-    /// A setting turned on or off, shown with a check mark while on.
-    pub(crate) fn check(
+    /// A setting turned on or off, shown as a switch icon.
+    pub(crate) fn toggle(
         self,
         id: impl Into<gpui::ElementId>,
         label: impl Into<SharedString>,
         on: bool,
         action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Self {
-        self.row(id, label, MenuMark::Check(on), false, action)
+        self.row(id, label, MenuMark::Toggle(on), false, action)
     }
 
     /// Show the key bound to `action` beside the last row.
@@ -325,27 +325,25 @@ impl Render for ContextMenu {
                     let keys = shortcut
                         .as_ref()
                         .and_then(|a| keymap.bindings_for_action(a.as_ref()).last().map(|b| binding_label(b, os)));
-                    let mark: AnyElement = match mark {
-                        MenuMark::Icon(icon) => svg()
-                            .path(*icon)
-                            .size(rem(15.0))
-                            .flex_shrink_0()
-                            .text_color(rgb(icon_color))
-                            .into_any_element(),
-                        MenuMark::Radio(on) => radio(*on).into_any_element(),
-                        MenuMark::Check(on) => div()
-                            .size(rem(15.0))
-                            .flex_shrink_0()
-                            .when(*on, |d| {
-                                d.child(svg().path("icons/check.svg").size_full().text_color(rgb(ACCENT_TEXT)))
-                            })
-                            .into_any_element(),
+                    let icon = |path: &'static str, color: u32| {
+                        svg().path(path).size(rem(15.0)).flex_shrink_0().text_color(rgb(color)).into_any_element()
+                    };
+                    let (role, toggled, mark_el) = match mark {
+                        MenuMark::Icon(path) => (gpui::Role::MenuItem, None, icon(path, icon_color)),
+                        MenuMark::Radio(on) => (gpui::Role::MenuItemRadio, Some(*on), radio(*on).into_any_element()),
+                        MenuMark::Toggle(true) => {
+                            (gpui::Role::MenuItemCheckBox, Some(true), icon("icons/toggle_right.svg", ACCENT_TEXT))
+                        }
+                        MenuMark::Toggle(false) => {
+                            (gpui::Role::MenuItemCheckBox, Some(false), icon("icons/toggle_left.svg", icon_color))
+                        }
                     };
                     let action = action.clone();
                     items.push(
                         h_flex()
                             .id(id.clone())
-                            .role(gpui::Role::MenuItem)
+                            .role(role)
+                            .when_some(toggled, |el, on| el.aria_toggled(on.into()))
                             .aria_label(label.clone())
                             .w_full()
                             .h(rem(26.0))
@@ -366,7 +364,7 @@ impl Render for ContextMenu {
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.run(action.clone(), window, cx);
                             }))
-                            .child(mark)
+                            .child(mark_el)
                             .child(div().flex_1().min_w(px(0.0)).truncate().child(label.clone()))
                             .when_some(keys, |el, k| {
                                 el.child(

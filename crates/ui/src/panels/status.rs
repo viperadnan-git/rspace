@@ -71,6 +71,9 @@ impl Workspace {
             .child(
                 h_flex()
                     .id("sync-status")
+                    .role(gpui::Role::Button)
+                    .aria_label("Sync")
+                    .aria_expanded(open)
                     .h(rem(22.0))
                     .px(rem(6.0))
                     .gap(rem(6.0))
@@ -135,6 +138,9 @@ impl Workspace {
             .child(
                 h_flex()
                     .id("rc-status")
+                    .role(gpui::Role::Button)
+                    .aria_label(tip.clone())
+                    .aria_expanded(open)
                     .h(rem(22.0))
                     .px(rem(6.0))
                     .items_center()
@@ -203,7 +209,7 @@ impl Workspace {
             // Restarting already in flight: skip a redundant restart.
             .when(!matches!(health, RcHealth::Restarting), |m| {
                 m.item("rc-restart", "Restart rclone", "icons/refresh.svg", |this, _, cx| {
-                    this.daemon.update(cx, |d, cx| d.restart(cx));
+                    this.daemon.update(cx, |d, cx| d.restart(false, cx));
                 })
             })
             .item("rc-copy-logs", "Copy logs path", "icons/copy.svg", move |this, _, cx| {
@@ -236,6 +242,9 @@ impl Workspace {
         let color = if on { FG } else { FG_MUTED };
         h_flex()
             .id("tasks-toggle")
+            .role(gpui::Role::Button)
+            .aria_label("Tasks")
+            .aria_toggled(on.into())
             .h(rem(22.0))
             .px(rem(6.0))
             .gap(rem(6.0))

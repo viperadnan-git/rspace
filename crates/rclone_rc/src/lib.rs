@@ -4,6 +4,7 @@ pub mod client;
 pub mod daemon;
 pub mod detect;
 pub mod mount;
+pub mod obscure;
 pub mod ops;
 mod proc;
 pub mod service;

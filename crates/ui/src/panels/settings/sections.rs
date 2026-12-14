@@ -179,7 +179,9 @@ impl Workspace {
                     .size(ControlSize::Small)
                     .icon("icons/refresh.svg")
                     .disabled(matches!(self.daemon.read(cx).health(), RcHealth::Restarting))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.daemon.update(cx, |d, cx| d.restart(cx)))),
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.daemon.update(cx, |d, cx| d.restart(false, cx))),
+                    ),
             )
     }
 

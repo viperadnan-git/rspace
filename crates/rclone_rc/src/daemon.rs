@@ -38,6 +38,8 @@ pub struct Daemon {
     pub(crate) launch: Launch,
     /// The transfer bandwidth limit (rclone spec); `None` is unlimited.
     pub(crate) bwlimit: Option<String>,
+    /// Set by [`Daemon::shutdown`]: an exit after it is not a crash.
+    stopped: bool,
 }
 
 impl Daemon {
@@ -55,7 +57,17 @@ impl Daemon {
         reap_orphan(&pidfile);
         let launch = Launch { rclone, log_file, config_pass: None };
         let (child, client) = spawn_healthy(&launch, bwlimit.as_deref(), &pidfile).await?;
-        Ok(Self { child, client, pidfile, launch, bwlimit })
+        Ok(Self { child, client, pidfile, launch, bwlimit, stopped: false })
+    }
+
+    /// Whether `rcd` exited on its own, not stopped by rspace.
+    pub(crate) fn crashed(&mut self) -> bool {
+        !self.stopped && self.exited()
+    }
+
+    /// Whether `rcd` has definitely exited; an indeterminate `Err` is false.
+    fn exited(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
     }
 
     pub fn client(&self) -> &RcClient {
@@ -80,9 +92,10 @@ impl Daemon {
     /// file so the next launch has nothing to reap. Takes `&mut self` so it can
     /// run while the daemon is held behind a [`SharedDaemon`].
     pub async fn shutdown(&mut self) {
+        self.stopped = true;
         // Skip `core/quit` only when it has definitely exited (it crashed); an
         // indeterminate `Err` still tries quit rather than risk a survivor.
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+        if !self.exited() {
             let _ = tokio::time::timeout(Duration::from_secs(2), self.client.quit()).await;
         }
         let _ = self.child.kill().await;

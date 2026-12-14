@@ -9,6 +9,8 @@ use crate::keymap::{Category, Command, commands};
 
 actions!(keybindings, [DismissKeybindings]);
 
+const TITLE: &str = "Keyboard Shortcuts";
+
 pub(crate) struct KeybindingsView {
     focus_handle: FocusHandle,
     focused: bool,
@@ -73,7 +75,7 @@ impl Render for KeybindingsView {
         focus_once(&mut self.focused, &self.focus_handle, window, cx);
         let commands = commands(cx);
         let os = cx.platform_info().os;
-        modal_card("keybindings-card", &self.focus_handle, cx)
+        modal_card("keybindings-card", TITLE, &self.focus_handle, cx)
             .key_context("modal Keybindings")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::dismiss))
@@ -85,7 +87,7 @@ impl Render for KeybindingsView {
                     .w_full()
                     .justify_between()
                     .items_center()
-                    .child(div().text_lg().text_color(rgb(FG)).child("Keyboard Shortcuts"))
+                    .child(div().text_lg().text_color(rgb(FG)).child(TITLE))
                     .child(
                         icon_button("keybindings-close", "icons/x.svg", "Close")
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(DismissEvent))),

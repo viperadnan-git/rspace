@@ -135,8 +135,10 @@ impl Workspace {
         let verb = if mounting { "Mounting" } else { "Unmounting" };
         let pending = self.toast_pending(format!("{verb} {remote}\u{2026}"), cx);
         let ok_msg = format!("{remote} {}", if mounting { "mounted" } else { "unmounted" });
+        let at = mountpoint(&remote);
         self.run_mount(
             remote,
+            at,
             if mounting { MountOp::Mount } else { MountOp::Unmount },
             Box::new(move |this, result, cx| {
                 let body = match result {
@@ -152,8 +154,10 @@ impl Workspace {
     /// Unmount every mounted remote; only failures are reported.
     pub(crate) fn unmount_all(&mut self, cx: &mut Context<Self>) {
         for remote in self.mounted_remotes() {
+            let at = mountpoint(&remote);
             self.run_mount(
                 remote,
+                at,
                 MountOp::Unmount,
                 Box::new(|this, result, cx| {
                     if let Err(e) = result {
@@ -165,9 +169,10 @@ impl Workspace {
         }
     }
 
-    /// Run `op` on `remote` with its config, showing its state meanwhile.
-    fn run_mount(&mut self, remote: String, op: MountOp, done: MountDone, cx: &mut Context<Self>) {
-        let Some(mountpoint) = mountpoint(&remote) else {
+    /// Run `op` on `remote` with its config, mounting at `at`, showing its
+    /// state meanwhile.
+    fn run_mount(&mut self, remote: String, at: Option<PathBuf>, op: MountOp, done: MountDone, cx: &mut Context<Self>) {
+        let Some(mountpoint) = at else {
             let failure = MountFailure { summary: "Cannot determine a mount location".into(), detail: None };
             done(self, Err(failure), cx);
             return;
@@ -327,12 +332,14 @@ impl Workspace {
         self.mount_configs.get(remote).cloned().unwrap_or_else(|| self.store.get().mount_defaults.clone())
     }
 
-    /// Persist `config` for `remote`. A mounted remote is remounted so the
-    /// options apply; `done` gets the outcome (Ok at once when not mounted).
+    /// Persist `config` and the mount folder `path` (`None` = the default) for
+    /// `remote`. A mounted remote is remounted so they apply; `done` gets the
+    /// outcome (Ok at once when not mounted).
     pub(crate) fn apply_mount_config(
         &mut self,
         remote: String,
         config: MountConfig,
+        path: Option<PathBuf>,
         done: MountDone,
         cx: &mut Context<Self>,
     ) {
@@ -340,12 +347,33 @@ impl Workspace {
             self.app.db.save_mount_config(&remote, &json);
         }
         self.mount_configs.insert(remote.clone(), config);
-        if self.is_mounted(&remote) {
-            self.run_mount(remote, MountOp::Remount, done, cx);
-        } else {
+        if !self.is_mounted(&remote) {
+            self.set_mount_path(&remote, path);
             done(self, Ok(()), cx);
+            cx.notify();
+            return;
         }
+        let at = path.clone().or_else(|| default_mountpoint(&remote));
+        let name = remote.clone();
+        self.run_mount(
+            remote,
+            at,
+            MountOp::Remount,
+            Box::new(move |this, result, cx| {
+                // A busy mount stays where it was; the folder moves with it.
+                if result.is_ok() || !this.is_mounted(&name) {
+                    this.set_mount_path(&name, path);
+                }
+                done(this, result, cx);
+            }),
+            cx,
+        );
         cx.notify();
+    }
+
+    fn set_mount_path(&self, remote: &str, path: Option<PathBuf>) {
+        self.app.db.set_mount_path(remote, path.as_deref().map(|p| p.to_string_lossy()).as_deref());
+        rspace_core::set_mount_path(remote, path);
     }
 
     /// Mark `failed` (remote, why) as failed after a daemon restart could not

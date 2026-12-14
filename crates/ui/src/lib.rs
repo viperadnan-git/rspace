@@ -39,7 +39,7 @@ pub(crate) use drag::*;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
@@ -51,7 +51,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use rspace_core::{
-    Db, Paths, Settings, SettingsStore, SortField, SortOrder, UiState, dir_size, mounted_path, mountpoint,
+    Db, Paths, Settings, SettingsStore, SortField, SortOrder, UiState, default_mountpoint, dir_size, mounted_path,
+    mountpoint,
 };
 use rspace_rclone_rc::{
     ArgKind, ArgSpec, ArgValue, ConfigPaths, DiffEntry, DiffState, Entry, InfoOp, InfoResult, Matcher, MountConfig,

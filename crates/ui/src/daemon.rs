@@ -17,10 +17,15 @@ pub(crate) enum RcHealth {
     Restarting,
 }
 
+/// At most one automatic restart per this long, so an rclone that keeps
+/// crashing is left down (with Restart offered) rather than respawned forever.
+const AUTO_RESTART_EVERY: Duration = Duration::from_secs(60);
+
 pub(crate) struct DaemonStatus {
     workspace: WeakEntity<Workspace>,
     service: Service,
     health: RcHealth,
+    last_auto_restart: Option<std::time::Instant>,
 }
 
 impl DaemonStatus {
@@ -37,18 +42,24 @@ impl DaemonStatus {
                     Ok(Some(s)) => s,
                     _ => break,
                 };
-                let health = match service.ping().await {
-                    Ok(()) => RcHealth::Up,
-                    Err(e) => RcHealth::Down(e.to_string()),
+                let (health, crashed) = match service.ping().await {
+                    Ok(()) => (RcHealth::Up, false),
+                    Err(e) => (RcHealth::Down(e.to_string()), service.daemon_crashed().await),
                 };
                 let alive = cx
                     .update(|_, app| {
                         this.update(app, |this, cx| {
                             // Don't fight an in-flight restart (it pings the old, dead port).
-                            if !matches!(this.health, RcHealth::Restarting) {
-                                this.health = health;
-                                cx.notify();
+                            if matches!(this.health, RcHealth::Restarting) {
+                                return;
                             }
+                            this.health = health;
+                            if crashed && this.last_auto_restart.is_none_or(|t| t.elapsed() >= AUTO_RESTART_EVERY) {
+                                tracing::warn!("rclone daemon exited unexpectedly; restarting");
+                                this.last_auto_restart = Some(std::time::Instant::now());
+                                this.restart(true, cx);
+                            }
+                            cx.notify();
                         })
                         .is_ok()
                     })
@@ -60,7 +71,7 @@ impl DaemonStatus {
             }
         })
         .detach();
-        Self { workspace, service, health: RcHealth::Unknown }
+        Self { workspace, service, health: RcHealth::Unknown, last_auto_restart: None }
     }
 
     pub(crate) fn health(&self) -> &RcHealth {
@@ -100,7 +111,8 @@ impl DaemonStatus {
     /// Stop and respawn `rcd`, then refresh. The swap-able client means every
     /// in-flight and future call picks up the new endpoint automatically.
     /// Mounts are remounted on the new daemon; any that fail are dropped.
-    pub(crate) fn restart(&mut self, cx: &mut Context<Self>) {
+    /// `crashed`: it exited on its own, which the user is told once it is back.
+    pub(crate) fn restart(&mut self, crashed: bool, cx: &mut Context<Self>) {
         self.health = RcHealth::Restarting;
         cx.notify();
         let service = self.service.clone();
@@ -109,7 +121,14 @@ impl DaemonStatus {
             this.update(cx, |this, cx| {
                 match result {
                     Ok(failed) => {
-                        this.workspace.update(cx, |ws, cx| ws.mounts_lost(failed, cx)).ok();
+                        this.workspace
+                            .update(cx, |ws, cx| {
+                                if crashed {
+                                    ws.toast("rclone stopped unexpectedly and was restarted", false, cx);
+                                }
+                                ws.mounts_lost(failed, cx);
+                            })
+                            .ok();
                         this.on_daemon_up(cx);
                     }
                     Err(e) => this.health = RcHealth::Down(e.to_string()),

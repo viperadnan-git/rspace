@@ -21,7 +21,8 @@ impl Render for RemoteConfigModal {
             Phase::Form => self.config_form(cx).into_any_element(),
             Phase::Question => self.config_question(cx).into_any_element(),
         };
-        modal_card("remote-config-card", &self.focus_handle, cx)
+        let name = if self.mode == ConfigMode::Add { "Add remote" } else { "Edit remote" };
+        modal_card("remote-config-card", name, &self.focus_handle, cx)
             // "modal" suppresses the workspace's `!modal` shortcuts; "RemoteConfig"
             // scopes the dialog's own key bindings.
             .key_context("modal RemoteConfig")

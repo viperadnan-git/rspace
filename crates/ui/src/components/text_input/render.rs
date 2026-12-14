@@ -24,7 +24,12 @@ impl Render for TextInput {
         };
         let show_clear = self.clearable && !self.bare && focused && !self.content.is_empty();
         let show_eye = self.masked && !self.bare;
+        let role = if self.masked { gpui::Role::PasswordInput } else { gpui::Role::TextInput };
         div()
+            .id("text-input")
+            .role(role)
+            .aria_placeholder(self.placeholder.clone())
+            .when(!self.hides_text(), |el| el.aria_value(self.content.clone()))
             .track_focus(&self.focus_handle)
             .key_context("TextInput")
             .on_action(cx.listener(Self::left))
