@@ -9,7 +9,7 @@ mod navigation;
 pub(crate) mod pane;
 mod remotes;
 mod render;
-mod settings;
+pub(crate) mod settings;
 mod split;
 mod tabs;
 mod toasts;

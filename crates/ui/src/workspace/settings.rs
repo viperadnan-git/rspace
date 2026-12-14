@@ -2,6 +2,36 @@
 
 use super::*;
 
+/// Ways out of rspace; each stops the daemon and every running job.
+#[derive(Clone, Copy)]
+pub(crate) enum Exit {
+    Quit,
+    Restart,
+}
+
+impl Exit {
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Quit => "Quit",
+            Self::Restart => "Restart",
+        }
+    }
+
+    fn warning(self) -> &'static str {
+        match self {
+            Self::Quit => "Quitting stops them. They won\u{2019}t resume when you reopen rspace.",
+            Self::Restart => "Restarting stops them. They won\u{2019}t resume after the restart.",
+        }
+    }
+
+    pub(crate) fn run(self, cx: &mut App) {
+        match self {
+            Self::Quit => cx.quit(),
+            Self::Restart => cx.restart(),
+        }
+    }
+}
+
 impl Workspace {
     pub(crate) fn toggle_palette(&mut self, _: &TogglePalette, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is::<Picker<CommandPaletteDelegate>>() {
@@ -107,22 +137,23 @@ impl Workspace {
 
     /// Handled here (before the app-level fallback) so it can be confirmed.
     pub(crate) fn action_quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
-        if self.allow_quit(cx) {
+        if self.allow_exit(Exit::Quit, cx) {
             cx.quit();
         }
     }
 
-    /// Whether quitting may proceed now. Quitting stops the daemon and every job
-    /// with it, so while any runs this asks instead and quits on confirm.
-    pub(crate) fn allow_quit(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Whether `exit` may proceed now. It stops the daemon and every job with
+    /// it, so while any runs this asks instead and exits on confirm.
+    pub(crate) fn allow_exit(&mut self, exit: Exit, cx: &mut Context<Self>) -> bool {
         let running = self.jobs.read(cx).running_count();
         if running == 0 {
             return true;
         }
+        let verb = exit.verb();
         let title = if running == 1 {
-            "Quit while a task is running?".to_string()
+            format!("{verb} while a task is running?")
         } else {
-            format!("Quit while {running} tasks are running?")
+            format!("{verb} while {running} tasks are running?")
         };
         let items = self
             .jobs
@@ -141,18 +172,12 @@ impl Workspace {
             })
             .collect();
         let modal = cx.new(|cx| {
-            ConfirmModal::new(
-                title,
-                "Quitting stops them. They won\u{2019}t resume when you reopen rspace.",
-                "Quit",
-                true,
-                cx,
-            )
-            .badge("icons/alert.svg", WARNING)
-            .items(items)
-            .keep("Keep running")
+            ConfirmModal::new(title, exit.warning(), verb, true, cx)
+                .badge("icons/alert.svg", WARNING)
+                .items(items)
+                .keep("Keep running")
         });
-        self.show_confirm(modal, |_, cx| cx.quit(), cx);
+        self.show_confirm(modal, move |_, cx| exit.run(cx), cx);
         false
     }
 

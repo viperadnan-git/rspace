@@ -88,9 +88,8 @@ impl Toasts {
         self.push(ToastBody::message(message, danger), None, cx);
     }
 
-    /// A message with a second line and/or an action; errors stay until dismissed.
-    pub(crate) fn toast_body(&mut self, body: ToastBody, cx: &mut Context<Self>) {
-        let sticky = matches!(body, ToastBody::Message { danger: true, .. });
+    /// A message with a second line and/or an action; `sticky` stays until dismissed.
+    pub(crate) fn toast_body(&mut self, body: ToastBody, sticky: bool, cx: &mut Context<Self>) {
         self.push(body, (!sticky).then_some(TOAST_TTL), cx);
     }
 
@@ -173,18 +172,6 @@ impl Toasts {
             .text_color(rgb(FG));
         let dismiss = icon_button(("toast-x", id), "icons/x.svg", "Dismiss")
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.dismiss(id, cx)));
-        let text_button = |label: SharedString, color: u32| {
-            div()
-                .id(("toast-action", id))
-                .flex_shrink_0()
-                .px(rem(4.0))
-                .rounded_sm()
-                .cursor_pointer()
-                .text_xs()
-                .text_color(rgb(color))
-                .hover(|s| s.bg(rgba(OVERLAY)))
-                .child(label)
-        };
         match &toast.body {
             ToastBody::Pending { label } => card
                 .child(spinner(("toast-spin", id), px(14.0), FG_MUTED))
@@ -226,12 +213,15 @@ impl Toasts {
                         }),
                 )
                 .when_some(action.clone(), |el, action| {
-                    el.child(text_button(action.label.clone(), ACCENT_TEXT).on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
-                            (action.run)(window, cx);
-                            this.dismiss(id, cx);
-                        },
-                    )))
+                    let toasts = cx.entity().downgrade();
+                    el.child(
+                        Button::new("toast-action", action.label.clone(), ButtonStyle::Primary)
+                            .size(ControlSize::Small)
+                            .on_click(move |_, window, cx| {
+                                (action.run)(window, cx);
+                                toasts.update(cx, |this, cx| this.dismiss(id, cx)).ok();
+                            }),
+                    )
                 })
                 .child(dismiss)
                 .into_any_element(),

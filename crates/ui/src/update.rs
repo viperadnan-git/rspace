@@ -98,7 +98,25 @@ impl Workspace {
             let ok = cx.background_executor().spawn(async { install() }).await;
             this.update(cx, |this, cx| {
                 if ok {
-                    this.toast_sticky("Update installed \u{2014} restart rspace to apply", false, cx);
+                    let ws = cx.entity().downgrade();
+                    let restart = ToastAction {
+                        label: "Restart".into(),
+                        run: std::rc::Rc::new(move |_, cx| {
+                            ws.update(cx, |ws, cx| {
+                                if ws.allow_exit(Exit::Restart, cx) {
+                                    Exit::Restart.run(cx);
+                                }
+                            })
+                            .ok();
+                        }),
+                    };
+                    let body = ToastBody::Message {
+                        message: "Update installed \u{2014} restart rspace to apply".into(),
+                        detail: None,
+                        danger: false,
+                        action: Some(restart),
+                    };
+                    this.toasts.update(cx, |t, cx| t.toast_body(body, true, cx));
                 } else {
                     this.toast("Update failed \u{2014} download from the releases page", true, cx);
                     cx.open_url(RELEASES_URL);

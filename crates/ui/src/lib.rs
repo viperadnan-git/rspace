@@ -81,6 +81,7 @@ use transfers::{Job, JobTarget, Jobs, JobsEvent};
 use widgets::*;
 use workspace::modal::ActiveModal;
 use workspace::pane::{Pane, PaneGroup};
+use workspace::settings::Exit;
 
 /// Recent folders fetched from history; Home drops those on since-deleted
 /// remotes and shows the first few, so over-fetch.
@@ -486,7 +487,7 @@ impl Workspace {
         let ws = weak.clone();
         window.on_window_should_close(cx, move |_, cx| {
             ws.update(cx, |ws, cx| {
-                let close = ws.allow_quit(cx);
+                let close = ws.allow_exit(Exit::Quit, cx);
                 if close {
                     ws.save_ui();
                 }
@@ -561,7 +562,7 @@ impl Workspace {
                         }),
                     }
                 };
-                this.toasts.update(cx, |t, cx| t.toast_body(body, cx));
+                this.toasts.update(cx, |t, cx| t.toast_body(body, !*ok, cx));
                 this.notify_transfer(label, *ok, error.as_ref(), cx);
                 cx.notify();
             }
