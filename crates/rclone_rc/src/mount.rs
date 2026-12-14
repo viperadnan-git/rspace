@@ -308,6 +308,7 @@ fn force_unmount(_mountpoint: &Path) {}
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn parses_mountpoints_with_spaces_in_the_remote_name() {
         let root = "/Users/u/rspace";
