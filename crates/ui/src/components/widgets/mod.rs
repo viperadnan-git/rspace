@@ -58,6 +58,11 @@ pub trait Tip: gpui::StatefulInteractiveElement {
     fn tip(self, text: impl Into<SharedString>) -> Self {
         self.tooltip(tooltip_text(text.into())).tooltip_show_delay(std::time::Duration::from_millis(TOOLTIP_DELAY_MS))
     }
+
+    /// A text tooltip shown at once, for icon-only controls whose name lives in it.
+    fn tip_now(self, text: impl Into<SharedString>) -> Self {
+        self.tooltip(tooltip_text(text.into())).tooltip_show_delay(std::time::Duration::ZERO)
+    }
 }
 
 impl<E: gpui::StatefulInteractiveElement> Tip for E {}

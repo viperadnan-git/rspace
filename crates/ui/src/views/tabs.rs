@@ -50,13 +50,25 @@ impl Workspace {
                     .flex_1()
                     .h_full()
                     .overflow_x_hidden()
-                    // Dropping a tab on the strip's empty area moves it into this group.
+                    // The strip's empty area: a tab moves to its end; a remote or
+                    // folders open in new tabs here.
                     .drag_over::<DraggedTab>(|s, _, _, _| s.bg(rgba(SELECT_MUTED)))
                     .on_drop(
                         cx.listener(move |this, d: &DraggedTab, window, cx| {
                             this.drop_tab_in_group(d.id, g, window, cx)
                         }),
                     )
+                    .drag_over::<DraggedRemote>(|s, _, _, _| s.bg(rgba(SELECT_MUTED)))
+                    .on_drop(cx.listener(move |this, d: &DraggedRemote, window, cx| {
+                        this.focus_group(g, cx);
+                        this.open_remote_in_new_tab(d.name.clone(), window, cx);
+                    }))
+                    .drag_over::<DraggedEntry>(|s, d: &DraggedEntry, _, _| {
+                        if d.items.iter().any(|i| i.is_dir) { s.bg(rgba(SELECT_MUTED)) } else { s }
+                    })
+                    .on_drop(cx.listener(move |this, d: &DraggedEntry, window, cx| {
+                        this.open_folders_in_new_tabs(g, d, window, cx)
+                    }))
                     .child(div().absolute().bottom_0().left_0().w_full().h(px(1.0)).bg(rgb(BORDER)))
                     .child(tabs),
             )
@@ -99,6 +111,10 @@ impl Workspace {
         let title = self.tab_title(tab, cx);
         let id = tab.id;
         let pinned = tab.pinned;
+        let location = {
+            let pane = tab.pane.read(cx);
+            pane.open_remote.clone().map(|r| (r, pane.path.clone()))
+        };
         let icon = tab.pane.read(cx).open_remote.as_deref().map(|name| {
             let kind = self.remotes.iter().find(|r| r.name == name).map(|r| r.kind.as_str()).unwrap_or("");
             remote_icon(kind)
@@ -146,22 +162,30 @@ impl Workspace {
                     cx.notify();
                 }),
             )
-            // Spring-loaded: dragging an entry over the tab activates it after a
-            // dwell. `on_drag_move` fires on *every* tab, so gate on whether the
-            // cursor is actually inside this tab — otherwise the springs thrash.
-            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DraggedEntry>, window, cx| {
-                if e.bounds.contains(&e.event.position) {
-                    this.spring_hover(id, window, cx);
-                } else if this.spring.is_pending(&id) {
-                    this.spring_clear();
-                }
-            }))
-            .drag_over::<DraggedEntry>(|s, _, _, _| s.bg(rgba(SELECT_MUTED)))
-            .on_drop(
-                cx.listener(move |this, d: &DraggedEntry, window, cx| {
-                    this.drop_into_tab(id, d, window.modifiers(), cx)
-                }),
-            )
+            // A tab with a folder open takes entries and Finder files into it, and
+            // activates when a drag dwells on it (spring-loaded).
+            .when_some(location, |el, (remote, dir)| {
+                el.on_folder_hover(
+                    remote.clone(),
+                    dir.clone(),
+                    cx.listener(move |this, over: &bool, window, cx| {
+                        if *over {
+                            this.spring_hover(id, window, cx);
+                        } else if this.spring.is_pending(&id) {
+                            this.spring_clear();
+                        }
+                    }),
+                )
+                .folder_drop(
+                    remote,
+                    dir,
+                    SELECT_MUTED,
+                    cx.listener(|this, drop: &FolderDrop, _, cx| {
+                        this.spring_clear();
+                        this.drop_on(drop, cx);
+                    }),
+                )
+            })
             .on_drag(DraggedTab { id, title: SharedString::from(title.clone()) }, |d, offset, _, cx| {
                 let title = d.title.clone();
                 cx.new(move |_| DragLabel::new(title, offset))

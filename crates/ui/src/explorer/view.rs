@@ -7,28 +7,25 @@ use gpui::ExternalPaths;
 use super::*;
 
 impl Explorer {
-    /// A folder cell that accepts a dragged entry, tinting on hover and emitting a
-    /// [`ExplorerEvent::Drop`]. The workspace applies the source-relative move/copy
-    /// rule from the modifiers.
-    fn drop_target(
-        &self,
-        el: Stateful<Div>,
-        dst_remote: String,
-        dst_dir: String,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        el.drag_over::<DraggedEntry>(|s, _, _, _| s.bg(rgba(ACCENT_SOFT))).on_drop(cx.listener(
-            move |_, dragged: &DraggedEntry, window, cx| {
-                // Don't let the root (empty-space) drop also fire for a folder drop.
-                cx.stop_propagation();
-                cx.emit(ExplorerEvent::Drop {
-                    dragged: dragged.clone(),
-                    dst_remote: dst_remote.clone(),
-                    dst_dir: dst_dir.clone(),
-                    mods: window.modifiers(),
-                });
-            },
-        ))
+    /// A folder row that takes entries and OS files, and springs open when a
+    /// drag dwells on it.
+    fn drop_target(&self, el: Stateful<Div>, dir: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        let remote = self.remote.clone().unwrap_or_default();
+        let path = dir.clone();
+        el.on_folder_hover(
+            remote.clone(),
+            dir.clone(),
+            cx.listener(move |this, over: &bool, _, cx| this.spring_row(path.clone(), *over, cx)),
+        )
+        .folder_drop(
+            remote,
+            dir,
+            ACCENT_SOFT,
+            cx.listener(|this, drop: &FolderDrop, _, cx| {
+                this.spring.clear();
+                cx.emit(ExplorerEvent::Drop(drop.clone()));
+            }),
+        )
     }
 
     fn col_head(
@@ -144,7 +141,7 @@ impl Explorer {
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.autoscroll_tick() {
+        if self.autoscroll_tick(cx.has_active_drag()) {
             window.request_animation_frame();
         }
         self.rebuild_search_view();
@@ -265,10 +262,7 @@ impl Render for Explorer {
                                         .all(|(p, _)| p.exists())
                                         .then(|| gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(files)))
                                 })
-                                .when(is_dir, |r| {
-                                    let dst = this.remote.clone().unwrap_or_default();
-                                    this.drop_target(r, dst, drop_path, cx)
-                                })
+                                .when(is_dir, |r| this.drop_target(r, drop_path, cx))
                                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                                     this.focus.focus(window, cx);
                                     if ev.click_count() >= 2 {
@@ -398,6 +392,12 @@ impl Render for Explorer {
                     .min_w(px(0.0))
                     // Press-drag in empty list space draws a rubber-band; rows stop
                     // propagation on mouse-down so their own drag wins instead.
+                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<DraggedEntry>, _, cx| {
+                        this.track_drag(e.bounds, e.event.position, cx)
+                    }))
+                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+                        this.track_drag(e.bounds, e.event.position, cx)
+                    }))
                     .on_drag(DragMarquee { owner }, move |_, _, _, cx| {
                         cx.stop_propagation();
                         cx.new(move |_| DragMarquee { owner })
@@ -435,30 +435,16 @@ impl Render for Explorer {
                     }
                 }),
             )
-            // Files dragged from Finder upload into the open directory.
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(rgba(ACCENT_SOFT)))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if let Some(dst_remote) = this.remote.clone() {
-                    cx.emit(ExplorerEvent::Upload {
-                        paths: paths.paths().to_vec(),
-                        dst_remote,
-                        dst_dir: this.path.clone(),
-                    });
-                }
-            }))
-            // Dropping an entry on empty list space sends it to the open directory
-            // (folder-row drops stop propagation, so this only fires off-row).
-            .drag_over::<DraggedEntry>(|s, _, _, _| s.bg(rgba(ACCENT_SOFT)))
-            .on_drop(cx.listener(|this, dragged: &DraggedEntry, window, cx| {
-                if let Some(remote) = this.remote.clone() {
-                    cx.emit(ExplorerEvent::Drop {
-                        dragged: dragged.clone(),
-                        dst_remote: remote,
-                        dst_dir: this.path.clone(),
-                        mods: window.modifiers(),
-                    });
-                }
-            }))
+            // Entries and Finder files dropped on empty list space land in the
+            // open folder (folder-row drops are consumed first).
+            .when_some(self.remote.clone(), |el, remote| {
+                el.folder_drop(
+                    remote,
+                    self.path.clone(),
+                    ACCENT_SOFT,
+                    cx.listener(|_, drop: &FolderDrop, _, cx| cx.emit(ExplorerEvent::Drop(drop.clone()))),
+                )
+            })
             .into_any_element()
     }
 }

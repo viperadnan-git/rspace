@@ -23,6 +23,15 @@ impl Workspace {
         self.begin_new_folder(cx);
     }
 
+    /// A drop on any folder target: file-list entries move/copy, OS files upload.
+    pub(crate) fn drop_on(&mut self, drop: &FolderDrop, cx: &mut Context<Self>) {
+        let (remote, dir) = (drop.remote.clone(), drop.dir.clone());
+        match &drop.dropped {
+            Dropped::Entries(dragged) => self.drop_into(dragged, remote, dir, drop.mods, cx),
+            Dropped::Files(paths) => self.upload_paths(paths.clone(), remote, dir, cx),
+        }
+    }
+
     /// Move (or copy, if `copy`) the dragged entry — or the whole selection it
     /// belongs to — into `dst_remote:dst_dir`. Works within a remote (folder /
     /// breadcrumb drop) or across remotes (drop on the sidebar). One job per item.
@@ -45,14 +54,10 @@ impl Workspace {
         let copy = drop_is_copy(same, mods);
         let mode = if copy { TransferMode::Copy } else { TransferMode::Move };
         for item in &dragged.items {
+            if dragged.stays(item, &dst_remote, &dst_dir) {
+                continue;
+            }
             let (path, name, is_dir) = (item.path.clone(), item.name.clone(), item.is_dir);
-            // Within the same remote: skip if already there or a folder onto itself.
-            if same && parent_of(&path) == dst_dir {
-                continue;
-            }
-            if same && is_dir && (dst_dir == path || dst_dir.starts_with(&format!("{path}/"))) {
-                continue;
-            }
             let dst_path = join_path(&dst_dir, &name);
             let verb = if copy { "Copy" } else { "Move" };
             let source = JobTarget::new(name.clone(), src_remote.clone(), path.clone(), is_dir);
@@ -474,12 +479,7 @@ impl Workspace {
         };
         let Some(dst_remote) = self.open_remote(cx) else { return };
         for entry in &clip.entries {
-            let same = clip.remote == dst_remote;
-            // Already there, or a folder dropped onto itself / its own subtree.
-            if same
-                && (parent_of(&entry.path) == dst_dir
-                    || (entry.is_dir && (dst_dir == entry.path || dst_dir.starts_with(&format!("{}/", entry.path)))))
-            {
+            if stays_put(&clip.remote, &entry.path, entry.is_dir, &dst_remote, &dst_dir) {
                 continue;
             }
             let verb = match clip.mode {

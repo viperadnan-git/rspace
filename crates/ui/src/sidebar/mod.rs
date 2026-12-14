@@ -16,10 +16,30 @@ pub(crate) enum SidebarEvent {
     Menu(String, Point<Pixels>),
     /// The "+" header button: start the add-remote flow.
     Add,
-    /// A pinned remote was dragged onto another — reorder.
-    Reorder { from: String, before: String },
-    /// An explorer entry was dropped onto a remote — move it to that root.
-    DropEntry { dragged: DraggedEntry, dst_remote: String, mods: Modifiers },
+    /// A remote was dropped between rows: pin it there, or unpin it.
+    Place { name: String, slot: RemoteSlot },
+    /// Entries or OS files dropped on a remote — into its root.
+    Drop(FolderDrop),
+}
+
+/// Where a remote dragged within the sidebar lands.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum RemoteSlot {
+    Unpin,
+    PinBefore(String),
+    PinLast,
+}
+
+impl RemoteSlot {
+    /// Whether dropping `d` here changes anything: unpinning needs a pin, and a
+    /// pin can't go before itself.
+    pub(crate) fn takes(&self, d: &DraggedRemote) -> bool {
+        match self {
+            Self::Unpin => d.pinned,
+            Self::PinBefore(before) => *before != d.name,
+            Self::PinLast => true,
+        }
+    }
 }
 
 pub(crate) struct Sidebar {
@@ -62,7 +82,7 @@ impl Sidebar {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(SPRING_LOAD_MS)).await;
             this.update(cx, |this, cx| {
-                if this.spring.live(generation, &ix) {
+                if this.spring.live(generation, &ix) && cx.has_active_drag() {
                     cx.emit(SidebarEvent::Open(ix));
                 }
             })

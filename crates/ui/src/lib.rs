@@ -70,7 +70,7 @@ use preview::PreviewPane;
 use prompt::PromptModal;
 use query::{Query, Status};
 use selection::Selection;
-use sidebar::{Sidebar, SidebarEvent};
+use sidebar::{RemoteSlot, Sidebar, SidebarEvent};
 use spring::SpringLoad;
 use sync_pane::SyncPane;
 use tasks_pane::TasksPane;
@@ -277,6 +277,8 @@ struct SyncState {
     result: Option<Vec<DiffEntry>>,
     /// A compare is in flight.
     comparing: bool,
+    /// Ids of the (left, right) tabs the running or shown compare belongs to.
+    pair: Option<(usize, usize)>,
     /// Chosen sync direction/mode.
     mode: SyncMode,
     /// Whether bisync should resync (first run establishes the baseline).
@@ -591,7 +593,7 @@ impl Workspace {
             clipboard: None,
             tasks,
             sync_pane,
-            sync: SyncState { result: None, comparing: false, mode: SyncMode::Copy, bisync_resync: false },
+            sync: SyncState { result: None, comparing: false, pair: None, mode: SyncMode::Copy, bisync_resync: false },
             window_active: true,
         };
         this.load_remotes(cx);
@@ -682,9 +684,11 @@ impl Workspace {
     /// Bridge explorer signals to navigation, preview, menus, and file ops —
     /// handled after the explorer's own update completes, so calling back into
     /// the explorer here never re-enters its borrow.
-    fn on_explorer_event(&mut self, _: Entity<Explorer>, event: &ExplorerEvent, cx: &mut Context<Self>) {
+    fn on_explorer_event(&mut self, explorer: Entity<Explorer>, event: &ExplorerEvent, cx: &mut Context<Self>) {
         match event {
             ExplorerEvent::OpenDir(path) => {
+                // A spring-loaded row can open in the unfocused pane of a split.
+                self.focus_group_of(&explorer, cx);
                 let remote = self.open_remote(cx).unwrap_or_default();
                 self.navigate(remote, path.clone(), None, cx);
             }
@@ -697,12 +701,7 @@ impl Workspace {
                 let spec = self.bg_menu_spec(cx);
                 self.open_menu(spec, *pos, cx);
             }
-            ExplorerEvent::Upload { paths, dst_remote, dst_dir } => {
-                self.upload_paths(paths.clone(), dst_remote.clone(), dst_dir.clone(), cx)
-            }
-            ExplorerEvent::Drop { dragged, dst_remote, dst_dir, mods } => {
-                self.drop_into(dragged, dst_remote.clone(), dst_dir.clone(), *mods, cx);
-            }
+            ExplorerEvent::Drop(drop) => self.drop_on(drop, cx),
             ExplorerEvent::SortChanged(field, order) => {
                 let (field, order) = (*field, *order);
                 self.store.update(|s| {
@@ -722,10 +721,8 @@ impl Workspace {
                 self.open_menu(spec, *pos, cx);
             }
             SidebarEvent::Add => self.begin_add_remote(cx),
-            SidebarEvent::Reorder { from, before } => self.reorder_pinned(from, before, cx),
-            SidebarEvent::DropEntry { dragged, dst_remote, mods } => {
-                self.drop_into(dragged, dst_remote.clone(), String::new(), *mods, cx);
-            }
+            SidebarEvent::Place { name, slot } => self.place_remote(name, slot, cx),
+            SidebarEvent::Drop(drop) => self.drop_on(drop, cx),
         }
     }
 }

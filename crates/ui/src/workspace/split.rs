@@ -178,6 +178,8 @@ impl Workspace {
         let Some(((lr, lp), (rr, rp))) = self.pane_endpoints("compare", cx) else {
             return;
         };
+        let pair = self.shown_pair();
+        self.sync.pair = pair;
         let left_ex = self.groups[0].active_tab().pane.read(cx).explorer.clone();
         let right_ex = self.groups[1].active_tab().pane.read(cx).explorer.clone();
         let (src_fs, dst_fs) = (format!("{lr}:{lp}"), format!("{rr}:{rp}"));
@@ -187,6 +189,10 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let res = service.compare(mode, src_fs, dst_fs).await;
             this.update(cx, |this, cx| {
+                // The tabs changed mid-compare: that compare was cancelled.
+                if this.sync.pair != pair {
+                    return;
+                }
                 this.sync.comparing = false;
                 match res {
                     Ok(entries) => {
@@ -257,14 +263,30 @@ impl Workspace {
         }
     }
 
-    /// Drop the compare result and its row markers (on collapse or a new pairing).
+    /// Drop the compare (cancelling one in flight) and its row markers, from
+    /// every tab: a pane may have switched away from the compared tab.
     pub(crate) fn clear_compare(&mut self, cx: &mut Context<Self>) {
         self.sync.result = None;
-        for group in &self.groups {
-            let explorer = group.active_tab().pane.read(cx).explorer.clone();
+        self.sync.comparing = false;
+        self.sync.pair = None;
+        for tab in self.groups.iter().flat_map(|g| &g.tabs) {
+            let explorer = tab.pane.read(cx).explorer.clone();
             explorer.update(cx, |e, cx| e.clear_diff(cx));
         }
         cx.notify();
+    }
+
+    /// Ids of the tabs shown (left, right) while split.
+    fn shown_pair(&self) -> Option<(usize, usize)> {
+        self.is_split().then(|| (self.groups[0].active_tab().id, self.groups[1].active_tab().id))
+    }
+
+    /// A compare belongs to the two tabs it compared; showing any other tab in
+    /// either pane cancels it. Called on every tab/group change.
+    pub(crate) fn drop_stale_compare(&mut self, cx: &mut Context<Self>) {
+        if self.sync.pair.is_some() && self.sync.pair != self.shown_pair() {
+            self.clear_compare(cx);
+        }
     }
 
     pub(crate) fn set_split_ratio(&mut self, ratio: f32, cx: &mut Context<Self>) {
@@ -287,13 +309,59 @@ impl Workspace {
     /// by a click anywhere within it.
     pub(crate) fn render_group_column(&self, g: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
+            .relative()
             .flex_1()
             .min_w(px(0.0))
             .min_h(px(0.0))
             .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, _, cx| this.focus_group(g, cx)))
             .child(self.render_tab_strip(g, window, cx))
             .child(self.render_pane_column(&self.groups[g].active_tab().pane, g == self.active_group, window, cx))
+            .when(cx.has_active_drag(), |el| el.children(self.pane_drop_zones(g, cx)))
             .into_any_element()
+    }
+
+    /// Drop zones over group `g`'s body, laid over it only while dragging. They
+    /// take tabs and remotes; other drags pass through to the pane below. A
+    /// remote opens here; a tab from the other group moves here; unsplit, a tab
+    /// dropped on the right half splits off into a new group (Zed/VS Code).
+    fn pane_drop_zones(&self, g: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let zone = |id: &'static str| div().id((id, g)).absolute().top(px(PANE_HEADER_H)).bottom_0().right_0();
+        let own: Vec<usize> = self.groups[g].tabs.iter().map(|t| t.id).collect();
+        let split = self.is_split();
+        let splittable = !split && own.len() > 1;
+        let body = zone("pane-drop")
+            .left_0()
+            .drag_over::<DraggedRemote>(|s, _, _, _| s.bg(rgba(ACCENT_SOFT)))
+            .on_drop(cx.listener(move |this, d: &DraggedRemote, window, cx| {
+                this.open_remote_in_group(g, d.name.clone(), window, cx)
+            }))
+            .when(split, |el| {
+                let own2 = own.clone();
+                el.drag_over::<DraggedTab>(
+                    move |s, d: &DraggedTab, _, _| {
+                        if own2.contains(&d.id) { s } else { s.bg(rgba(ACCENT_SOFT)) }
+                    },
+                )
+                .on_drop(cx.listener(move |this, d: &DraggedTab, window, cx| {
+                    if !own.contains(&d.id) {
+                        this.drop_tab_in_group(d.id, g, window, cx);
+                    }
+                }))
+            });
+        let mut zones = vec![body.into_any_element()];
+        // Unsplit, every tab is this group's; one must stay behind.
+        if splittable {
+            zones.push(
+                zone("pane-split-drop")
+                    .w(relative(0.5))
+                    .drag_over::<DraggedTab>(|s, _, _, _| {
+                        s.bg(rgba(ACCENT_SOFT)).border_l_2().border_color(rgb(ACCENT_TEXT))
+                    })
+                    .on_drop(cx.listener(|this, d: &DraggedTab, window, cx| this.split_off_tab(d.id, window, cx)))
+                    .into_any_element(),
+            );
+        }
+        zones
     }
 
     /// One pane's body: the welcome screen when it has no remote open, else the

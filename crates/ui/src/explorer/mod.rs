@@ -5,7 +5,6 @@
 //! callback never re-enters the explorer's own borrow.
 
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 
 use gpui::{EventEmitter, WeakEntity};
@@ -34,12 +33,9 @@ pub(crate) enum ExplorerEvent {
     Context(Entry, Point<Pixels>),
     /// Right-click on empty space: open the background menu at the cursor.
     Background(Point<Pixels>),
-    /// External files dropped onto the list — upload into the dropped-on pane's
-    /// directory. Carries its own destination (like [`Self::Drop`]) because the
-    /// workspace can't infer it: a file drop never moves focus.
-    Upload { paths: Vec<PathBuf>, dst_remote: String, dst_dir: String },
-    /// An entry dragged onto a folder (or the breadcrumb) — move/copy it.
-    Drop { dragged: DraggedEntry, dst_remote: String, dst_dir: String, mods: Modifiers },
+    /// Entries or OS files dropped on a folder row or the list. Carries its own
+    /// destination: a drop never moves focus, so the focused pane may differ.
+    Drop(FolderDrop),
     /// Sort field/order changed; the workspace persists it to settings.
     SortChanged(SortField, SortOrder),
 }
@@ -79,6 +75,10 @@ pub(crate) struct Explorer {
     marquee: Option<Marquee>,
     /// Window-coord of the last left-press in empty list space — the band anchor.
     marquee_anchor: Point<Pixels>,
+    /// Window y of an entry/file drag over the list, for edge auto-scroll.
+    drag_y: Option<Pixels>,
+    /// Spring-loaded folder rows: a drag dwelling on one opens it.
+    spring: SpringLoad<String>,
     entry_scroll: UniformListScrollHandle,
     /// A row to select by name once the next listing loads (e.g. the child
     /// folder after navigating up, or the renamed item).
@@ -160,6 +160,8 @@ impl Explorer {
             sel: Selection::new(),
             marquee: None,
             marquee_anchor: Point::default(),
+            drag_y: None,
+            spring: SpringLoad::new(),
             entry_scroll: UniformListScrollHandle::new(),
             pending_select: None,
             col_date_width,

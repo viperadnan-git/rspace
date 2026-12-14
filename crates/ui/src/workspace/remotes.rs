@@ -127,17 +127,22 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn reorder_pinned(&mut self, from: &str, before: &str, cx: &mut Context<Self>) {
-        if from == before {
+    /// A remote dropped in the sidebar: pinned at `slot`, or unpinned.
+    pub(crate) fn place_remote(&mut self, name: &str, slot: &RemoteSlot, cx: &mut Context<Self>) {
+        if matches!(slot, RemoteSlot::PinBefore(b) if b == name) {
             return;
         }
         let selected = self.sidebar_cursor_name(cx);
-        if let Some(fp) = self.pinned.iter().position(|n| n == from) {
-            let name = self.pinned.remove(fp);
-            let ip = self.pinned.iter().position(|n| n == before).unwrap_or(self.pinned.len());
-            self.pinned.insert(ip, name);
-            self.app.db.save_pinned(&self.pinned);
+        self.pinned.retain(|n| n != name);
+        match slot {
+            RemoteSlot::Unpin => {}
+            RemoteSlot::PinBefore(before) => {
+                let at = self.pinned.iter().position(|n| n == before).unwrap_or(self.pinned.len());
+                self.pinned.insert(at, name.to_string());
+            }
+            RemoteSlot::PinLast => self.pinned.push(name.to_string()),
         }
+        self.app.db.save_pinned(&self.pinned);
         self.select_remote(selected.as_deref(), cx);
         cx.notify();
     }

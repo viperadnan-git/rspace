@@ -10,6 +10,7 @@ impl Sidebar {
         ix: usize,
         remote: RemoteInfo,
         flags: (bool, bool, bool, bool),
+        slots: (RemoteSlot, RemoteSlot),
         rail: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -54,8 +55,10 @@ impl Sidebar {
                 })
                 .when(mounted, |r| r.child(dot(SUCCESS).tip("Mounted")))
         };
-        let mut row = row
-            .tip(format!("{} · {}", remote.name, remote.kind))
+        let tip = format!("{} · {}", remote.name, remote.kind);
+        // The rail shows no names, so its tooltips come without the hover delay.
+        let row = if rail { row.tip_now(tip) } else { row.tip(tip) };
+        let row = row
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 // Secondary-click (Cmd/Ctrl) opens the remote in a new tab. Deferred
                 // so it runs after this Sidebar update completes — opening a remote
@@ -77,41 +80,79 @@ impl Sidebar {
                 }),
             );
 
-        // Drop an explorer entry onto a remote to move it to that remote's root.
+        // Entries and Finder files dropped on a remote land in its root; a drag
+        // dwelling on it opens it (spring-loaded).
         let dst = remote.name.clone();
-        row = row
-            .drag_over::<DraggedEntry>(|s, _, _, _| s.bg(rgba(SELECT_MUTED)))
-            // Spring-loaded: dwell a drag over a remote to open it mid-drag.
-            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DraggedEntry>, _, cx| {
-                if e.bounds.contains(&e.event.position) {
-                    this.spring_hover(ix, cx);
-                } else if this.spring.is_pending(&ix) {
+        let row = row
+            .on_folder_hover(
+                dst.clone(),
+                String::new(),
+                cx.listener(move |this, over: &bool, _, cx| {
+                    if *over {
+                        this.spring_hover(ix, cx);
+                    } else if this.spring.is_pending(&ix) {
+                        this.spring_clear();
+                    }
+                }),
+            )
+            .folder_drop(
+                dst,
+                String::new(),
+                SELECT_MUTED,
+                cx.listener(|this, drop: &FolderDrop, _, cx| {
                     this.spring_clear();
+                    cx.emit(SidebarEvent::Drop(drop.clone()));
+                }),
+            );
+
+        // Remotes drag to reorder pins, pin (into the pinned run) or unpin (out
+        // of it). While dragging, each row's halves are drop zones whose edge
+        // line marks where it lands.
+        let name = remote.name.clone();
+        let (above, below) = slots;
+        row.relative()
+            .on_drag(DraggedRemote { name, pinned }, |d, offset, _, app| {
+                let name = d.name.clone();
+                app.new(move |_| DragLabel::new(name, offset))
+            })
+            .when(cx.has_active_drag(), |row| {
+                row.child(self.slot_zone(("slot-above", ix), above, false, cx)).child(self.slot_zone(
+                    ("slot-below", ix),
+                    below,
+                    true,
+                    cx,
+                ))
+            })
+    }
+
+    /// Half of a row (the lower one if `below`) taking a dragged remote into `slot`.
+    fn slot_zone(
+        &self,
+        id: (&'static str, usize),
+        slot: RemoteSlot,
+        below: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let shown = slot.clone();
+        div()
+            .id(id)
+            .absolute()
+            .left_0()
+            .right_0()
+            .h(relative(0.5))
+            .map(|z| if below { z.bottom_0() } else { z.top_0() })
+            .drag_over::<DraggedRemote>(move |s, d: &DraggedRemote, _, _| {
+                if !shown.takes(d) {
+                    return s;
+                }
+                let s = s.border_color(rgb(ACCENT_TEXT));
+                if below { s.border_b_2() } else { s.border_t_2() }
+            })
+            .on_drop(cx.listener(move |_, d: &DraggedRemote, _, cx| {
+                if slot.takes(d) {
+                    cx.emit(SidebarEvent::Place { name: d.name.clone(), slot: slot.clone() });
                 }
             }))
-            .on_drop(cx.listener(move |this, dragged: &DraggedEntry, window, cx| {
-                this.spring_clear();
-                cx.emit(SidebarEvent::DropEntry {
-                    dragged: dragged.clone(),
-                    dst_remote: dst.clone(),
-                    mods: window.modifiers(),
-                });
-            }));
-
-        if pinned {
-            let drag_name = remote.name.clone();
-            let target = remote.name.clone();
-            row = row
-                .on_drag(DraggedRemote { name: drag_name }, |d, offset, _, app| {
-                    let name = d.name.clone();
-                    app.new(move |_| DragLabel::new(name, offset))
-                })
-                .drag_over::<DraggedRemote>(|s, _, _, _| s.bg(rgba(SELECT_MUTED)))
-                .on_drop(cx.listener(move |_, d: &DraggedRemote, _, cx| {
-                    cx.emit(SidebarEvent::Reorder { from: d.name.clone(), before: target.clone() });
-                }));
-        }
-        row
     }
 }
 
@@ -194,7 +235,17 @@ impl Render for Sidebar {
                 // Marks the open remote; with none open, still the keyboard cursor while focused.
                 let selected = (open || focused) && ix == self.remote_sel;
                 let flags = (ix < pinned_count, mounted.contains(&remote.name), selected, focused);
-                let row = self.remote_row(ix, remote.clone(), flags, rail, cx);
+                // Where a remote dropped on this row's upper/lower half lands.
+                let slots = if ix < pinned_count {
+                    let next = ordered.get(ix + 1).filter(|_| ix + 1 < pinned_count);
+                    (
+                        RemoteSlot::PinBefore(remote.name.clone()),
+                        next.map_or(RemoteSlot::PinLast, |r| RemoteSlot::PinBefore(r.name.clone())),
+                    )
+                } else {
+                    (RemoteSlot::Unpin, RemoteSlot::Unpin)
+                };
+                let row = self.remote_row(ix, remote.clone(), flags, slots, rail, cx);
                 if rail && pinned_count > 0 && ix == pinned_count {
                     v_flex()
                         .items_center()
@@ -215,7 +266,7 @@ impl Render for Sidebar {
             .collect();
         let any_mounted = ordered.iter().any(|r| mounted.contains(&r.name));
         let add = icon_button("add-remote", "icons/plus.svg", "Add remote")
-            .tip("Add remote")
+            .map(|b| if rail { b.tip_now("Add remote") } else { b.tip("Add remote") })
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::Add)));
         let base = v_flex()
             .key_context("Sidebar")

@@ -128,8 +128,15 @@ impl ActionBar {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(SPRING_LOAD_MS)).await;
             this.update(cx, |this, cx| {
-                if this.spring.live(generation, &path) {
-                    this.workspace.update(cx, |ws, cx| ws.navigate(remote.clone(), path.clone(), None, cx)).ok();
+                if this.spring.live(generation, &path) && cx.has_active_drag() {
+                    let explorer = this.explorer.clone();
+                    this.workspace
+                        .update(cx, |ws, cx| {
+                            // The crumb may sit in the unfocused pane of a split.
+                            ws.focus_group_of(&explorer, cx);
+                            ws.navigate(remote.clone(), path.clone(), None, cx)
+                        })
+                        .ok();
                 }
             })
             .ok();
@@ -282,23 +289,29 @@ impl ActionBar {
                         this.workspace.update(cx, |ws, cx| ws.navigate(remote, path, None, cx)).ok();
                     }
                 }))
-                .drag_over::<DraggedEntry>(|s, _, _, _| s.bg(rgba(ACCENT_SOFT)))
-                .on_drag_move(cx.listener({
-                    let target = target.clone();
-                    move |this, e: &DragMoveEvent<DraggedEntry>, _, cx| {
-                        if e.bounds.contains(&e.event.position) {
-                            this.spring_hover(target.0.clone(), target.1.clone(), cx);
-                        } else if this.spring.is_pending(&target.1) {
-                            this.spring_clear();
+                .on_folder_hover(
+                    target.0.clone(),
+                    target.1.clone(),
+                    cx.listener({
+                        let target = target.clone();
+                        move |this, over: &bool, _, cx| {
+                            if *over {
+                                this.spring_hover(target.0.clone(), target.1.clone(), cx);
+                            } else if this.spring.is_pending(&target.1) {
+                                this.spring_clear();
+                            }
                         }
-                    }
-                }))
-                .on_drop(cx.listener(move |this, d: &DraggedEntry, window, cx| {
-                    this.spring_clear();
-                    let (d, mods) = (d.clone(), window.modifiers());
-                    let (remote, dir) = (target.0.clone(), target.1.clone());
-                    this.workspace.update(cx, |ws, cx| ws.drop_into(&d, remote, dir, mods, cx)).ok();
-                }))
+                    }),
+                )
+                .folder_drop(
+                    target.0.clone(),
+                    target.1.clone(),
+                    ACCENT_SOFT,
+                    cx.listener(|this, drop: &FolderDrop, _, cx| {
+                        this.spring_clear();
+                        this.workspace.update(cx, |ws, cx| ws.drop_on(drop, cx)).ok();
+                    }),
+                )
                 .child(div().min_w(px(0.0)).truncate().child(label));
             row = row.child(crumb);
         }

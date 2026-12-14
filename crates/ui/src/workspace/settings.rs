@@ -252,6 +252,10 @@ impl Workspace {
     }
 
     pub(crate) fn close_settings(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
+        // Esc first cancels a drag in flight (Zed); springs check for a live drag.
+        if cx.stop_active_drag(window) {
+            return;
+        }
         if self.settings.open
             || matches!(self.menu, Some(ActiveMenu::Items { .. }))
             || self.modal.is_some()

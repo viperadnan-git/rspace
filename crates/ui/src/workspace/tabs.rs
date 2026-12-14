@@ -181,8 +181,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Each group's active tab polls its folder; background tabs don't.
+    /// Each group's active tab polls its folder; background tabs don't. Runs on
+    /// every change of a group's active tab, so it also drops a stale compare.
     pub(crate) fn set_active_polling(&mut self, cx: &mut Context<Self>) {
+        self.drop_stale_compare(cx);
         for group in &self.groups {
             for (ix, tab) in group.tabs.iter().enumerate() {
                 let active = ix == group.active();
@@ -328,9 +330,10 @@ impl Workspace {
             return;
         }
         let active_id = group.active_tab().id;
+        // The dragged tab takes the target's slot (either direction), so every
+        // position, the last included, is reachable.
         let tab = group.tabs.remove(from);
-        let dest = if from < to { to - 1 } else { to };
-        group.tabs.insert(dest, tab);
+        group.tabs.insert(to, tab);
         self.set_active_in_group(gf, active_id);
         cx.notify();
     }
@@ -351,16 +354,35 @@ impl Workspace {
         }
     }
 
-    /// Drop a dragged tab onto group `g`'s strip (empty area): move it to the end of
-    /// that group. A no-op within the same group.
+    /// Drop a dragged tab onto group `g`'s strip (empty area): move it to the end
+    /// of that group (of its pinned or unpinned run).
     pub(crate) fn drop_tab_in_group(&mut self, dragged: usize, g: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locate_tab(dragged).is_some_and(|(dg, _)| dg != g) {
+        let Some((dg, ix)) = self.locate_tab(dragged) else { return };
+        if dg != g {
             self.move_tab_to_group(dragged, g, None, window, cx);
+            return;
+        }
+        let group = &mut self.groups[g];
+        let pinned = group.tabs[ix].pinned;
+        let end = if pinned { group.tabs.iter().take_while(|t| t.pinned).count() } else { group.tabs.len() };
+        let active_id = group.active_tab().id;
+        let tab = group.tabs.remove(ix);
+        group.tabs.insert(end - 1, tab);
+        self.set_active_in_group(g, active_id);
+        cx.notify();
+    }
+
+    /// Move tab `id` into a new right-hand group (a tab dropped on the pane's
+    /// right half). Needs an unsplit view with another tab left behind.
+    pub(crate) fn split_off_tab(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_split() && self.groups[0].tabs.len() > 1 {
+            self.move_tab_to_group(id, self.groups.len(), None, window, cx);
         }
     }
 
-    /// Move tab `id` into group `dest` at `at` (or the end), focusing it there. If
-    /// the source group empties, it closes (collapsing the split).
+    /// Move tab `id` into group `dest` at `at` (or the end), focusing it there;
+    /// `dest == groups.len()` opens a new group for it. Pinned tabs stay ahead of
+    /// unpinned ones. If the source group empties, it closes (collapsing the split).
     fn move_tab_to_group(
         &mut self,
         id: usize,
@@ -381,8 +403,15 @@ impl Workspace {
             }
             s.clamp_active();
         }
+        if dest == self.groups.len() {
+            self.groups.push(PaneGroup::new(tab));
+            self.activate_tab(dest, 0, window, cx);
+            return;
+        }
         let d = &mut self.groups[dest];
+        let pins = d.tabs.iter().take_while(|t| t.pinned).count();
         let idx = at.unwrap_or(d.tabs.len()).min(d.tabs.len());
+        let idx = if tab.pinned { idx.min(pins) } else { idx.max(pins) };
         d.tabs.insert(idx, tab);
         d.set_active(idx);
         if self.groups[src].tabs.is_empty() {
@@ -404,7 +433,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(SPRING_LOAD_MS)).await;
             this.update_in(cx, |this, window, cx| {
-                if this.spring.live(generation, &id) {
+                if this.spring.live(generation, &id) && cx.has_active_drag() {
                     this.select_tab_id(id, window, cx);
                 }
             })
@@ -418,19 +447,43 @@ impl Workspace {
         self.spring.clear();
     }
 
-    /// Drop dragged items onto a tab header: into that tab's open folder, with the
-    /// source-relative move/copy rule (copy across remotes, move within one).
-    pub(crate) fn drop_into_tab(&mut self, id: usize, dragged: &DraggedEntry, mods: Modifiers, cx: &mut Context<Self>) {
-        let Some((g, ix)) = self.locate_tab(id) else {
-            return;
-        };
-        let (remote, dir) = {
-            let pane = self.groups[g].tabs[ix].pane.read(cx);
-            (pane.open_remote.clone(), pane.path.clone())
-        };
-        let Some(remote) = remote else {
-            return;
-        };
-        self.drop_into(dragged, remote, dir, mods, cx);
+    /// Open the remote in group `g`'s current tab (a remote dropped on a pane).
+    pub(crate) fn open_remote_in_group(
+        &mut self,
+        g: usize,
+        remote: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_group(g, cx);
+        let path = self.remote_paths.get(&remote).cloned().unwrap_or_default();
+        self.navigate(remote, path, None, cx);
+        self.enter_explorer(window, cx);
+    }
+
+    /// Open each dragged folder in a new tab of group `g` (folders dropped on
+    /// its tab strip); files are ignored.
+    pub(crate) fn open_folders_in_new_tabs(
+        &mut self,
+        g: usize,
+        dragged: &DraggedEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_group(g, cx);
+        for item in dragged.items.iter().filter(|i| i.is_dir) {
+            self.new_tab(&NewTab, window, cx);
+            self.navigate(dragged.remote.clone(), item.path.clone(), None, cx);
+        }
+        self.enter_explorer(window, cx);
+    }
+
+    /// Focus the group whose active tab shows `explorer` (a drag acting on the
+    /// unfocused pane of a split).
+    pub(crate) fn focus_group_of(&mut self, explorer: &Entity<Explorer>, cx: &mut Context<Self>) {
+        let g = self.groups.iter().position(|grp| &grp.active_tab().pane.read(cx).explorer == explorer);
+        if let Some(g) = g {
+            self.focus_group(g, cx);
+        }
     }
 }

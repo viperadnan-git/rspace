@@ -501,6 +501,14 @@ impl Service {
         group: String,
     ) -> Result<u64, ServiceError> {
         tracing::debug!(method, ?params, "submit job");
+        // rclone makes a copy's destination only when it writes a file, so an
+        // empty folder would vanish; `createEmptySrcDirs` covers only subfolders.
+        if method == "sync/copy"
+            && params["createEmptySrcDirs"] == true
+            && let Some(dst) = params["dstFs"].as_str()
+        {
+            self.query("operations/mkdir", serde_json::json!({ "fs": dst, "remote": "" })).await?;
+        }
         self.run(move |c| async move { c.call_async(method, params, &group).await }).await
     }
 

@@ -1,9 +1,9 @@
 use super::*;
 
-/// Distance from the list's top/bottom edge (px) within which a marquee drag
-/// auto-scrolls, and the per-frame scroll step.
-const MARQUEE_EDGE: f32 = 24.0;
-const MARQUEE_SCROLL_STEP: f32 = 12.0;
+/// Distance from the list's top/bottom edge (px) within which a marquee or an
+/// entry/file drag auto-scrolls, and the per-frame scroll step.
+const EDGE_ZONE: f32 = 24.0;
+const EDGE_SCROLL_STEP: f32 = 12.0;
 
 impl Explorer {
     /// Begin (on first call) or continue a rubber-band drag from `anchor` to the
@@ -58,11 +58,24 @@ impl Explorer {
         self.sel.set_to(selected);
     }
 
-    /// One auto-scroll frame: nudge the list while the cursor sits in an edge zone,
-    /// then re-derive the selection. Returns whether it scrolled, i.e. whether
-    /// another frame is wanted (drag-move only fires on motion).
-    pub(crate) fn autoscroll_tick(&mut self) -> bool {
-        let Some(cur_y) = self.marquee.as_ref().map(|m| f32::from(m.current.y)) else {
+    /// Track an entry/file drag over the list (`None` once it leaves).
+    pub(crate) fn track_drag(&mut self, bounds: Bounds<Pixels>, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let y = bounds.contains(&pos).then_some(pos.y);
+        if y != self.drag_y {
+            self.drag_y = y;
+            cx.notify();
+        }
+    }
+
+    /// One auto-scroll frame: nudge the list while a marquee or drag sits in an
+    /// edge zone, re-deriving a marquee's selection. Returns whether it scrolled,
+    /// i.e. whether another frame is wanted (drag-move only fires on motion).
+    pub(crate) fn autoscroll_tick(&mut self, dragging: bool) -> bool {
+        // A drag can end anywhere (dropped elsewhere, Esc) without a move here.
+        if !dragging {
+            self.drag_y = None;
+        }
+        let Some(cur_y) = self.marquee.as_ref().map(|m| m.current.y).or(self.drag_y).map(f32::from) else {
             return false;
         };
         let st = self.entry_scroll.0.borrow();
@@ -70,10 +83,10 @@ impl Explorer {
         let (top, height) = (f32::from(bounds.top()), f32::from(bounds.size.height));
         let off = st.base_handle.offset();
         let (off_y, max_y) = (f32::from(off.y), f32::from(st.base_handle.max_offset().y));
-        let step = if cur_y < top + MARQUEE_EDGE && off_y < 0.0 {
-            MARQUEE_SCROLL_STEP
-        } else if cur_y > top + height - MARQUEE_EDGE && off_y > -max_y {
-            -MARQUEE_SCROLL_STEP
+        let step = if cur_y < top + EDGE_ZONE && off_y < 0.0 {
+            EDGE_SCROLL_STEP
+        } else if cur_y > top + height - EDGE_ZONE && off_y > -max_y {
+            -EDGE_SCROLL_STEP
         } else {
             return false;
         };
@@ -83,7 +96,9 @@ impl Explorer {
         }
         st.base_handle.set_offset(Point { x: off.x, y: px(new_y) });
         drop(st);
-        self.apply_marquee();
+        if self.marquee.is_some() {
+            self.apply_marquee();
+        }
         true
     }
 
@@ -128,5 +143,30 @@ impl Explorer {
         let cy0 = (f32::from(m.anchor.y) - oy).clamp(0.0, h);
         let cy1 = (f32::from(m.current.y) - oy).clamp(0.0, h);
         Some((px(cx0.min(cx1)), px(cy0.min(cy1)), px((cx1 - cx0).abs()), px((cy1 - cy0).abs())))
+    }
+}
+
+impl Explorer {
+    /// A drag over folder row `path` (`over`: hovering it and would land): after
+    /// a dwell, open it so the drop can go deeper (Finder's spring-loaded folders).
+    pub(crate) fn spring_row(&mut self, path: String, over: bool, cx: &mut Context<Self>) {
+        if !over {
+            if self.spring.is_pending(&path) {
+                self.spring.clear();
+            }
+            return;
+        }
+        let Some(generation) = self.spring.arm(path.clone()) else { return };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(SPRING_LOAD_MS)).await;
+            this.update(cx, |this, cx| {
+                if this.spring.live(generation, &path) && cx.has_active_drag() {
+                    this.spring.clear();
+                    cx.emit(ExplorerEvent::OpenDir(path));
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 }

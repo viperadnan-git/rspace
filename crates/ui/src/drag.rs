@@ -57,8 +57,10 @@ impl Render for DragMarquee {
     }
 }
 
+/// A sidebar remote: reorders or (un)pins in the sidebar, opens on a pane or tab strip.
 pub(crate) struct DraggedRemote {
     pub(crate) name: String,
+    pub(crate) pinned: bool,
 }
 
 /// A tab being dragged to reorder it within the strip.
@@ -85,6 +87,98 @@ pub(crate) struct DraggedEntry {
     pub(crate) remote: String,
     pub(crate) items: Vec<DragItem>,
 }
+
+/// Moving `src:path` into `dst:dir` leaves it put: its own folder, or a folder
+/// into itself or its subtree. Drops and pastes skip these.
+pub(crate) fn stays_put(src: &str, path: &str, is_dir: bool, dst: &str, dir: &str) -> bool {
+    src == dst
+        && (rspace_rclone_rc::parent_of(path) == dir || is_dir && (dir == path || dir.starts_with(&format!("{path}/"))))
+}
+
+impl DraggedEntry {
+    pub(crate) fn stays(&self, item: &DragItem, remote: &str, dir: &str) -> bool {
+        stays_put(&self.remote, &item.path, item.is_dir, remote, dir)
+    }
+
+    /// Whether a drop into `remote:dir` would do anything.
+    pub(crate) fn lands(&self, remote: &str, dir: &str) -> bool {
+        self.items.iter().any(|i| !self.stays(i, remote, dir))
+    }
+}
+
+/// What a folder target received: file-list entries, or files from the OS.
+#[derive(Clone)]
+pub(crate) enum Dropped {
+    Entries(DraggedEntry),
+    Files(Vec<std::path::PathBuf>),
+}
+
+/// A drop onto a folder: what, where, and the modifiers held.
+#[derive(Clone)]
+pub(crate) struct FolderDrop {
+    pub(crate) dropped: Dropped,
+    pub(crate) remote: String,
+    pub(crate) dir: String,
+    pub(crate) mods: Modifiers,
+}
+
+/// Folder targets (rows, list, crumbs, remotes, tabs) take both file-list
+/// entries and OS files the same way.
+pub(crate) trait FolderTarget: InteractiveElement + Sized {
+    /// Accept drops into `remote:dir`, tinting `tint` while one hovers. Entries
+    /// that would stay put neither tint nor drop (the drop is still consumed, so
+    /// it can't fall through to the list behind).
+    fn folder_drop(
+        self,
+        remote: String,
+        dir: String,
+        tint: u32,
+        on_drop: impl Fn(&FolderDrop, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let on_drop = std::rc::Rc::new(on_drop);
+        let on_files = on_drop.clone();
+        let (r, d) = (remote.clone(), dir.clone());
+        let (fr, fd) = (remote.clone(), dir.clone());
+        self.drag_over::<DraggedEntry>(
+            move |s, e: &DraggedEntry, _, _| if e.lands(&r, &d) { s.bg(rgba(tint)) } else { s },
+        )
+        .drag_over::<gpui::ExternalPaths>(move |s, _, _, _| s.bg(rgba(tint)))
+        .on_drop(move |e: &DraggedEntry, window, cx| {
+            if e.lands(&remote, &dir) {
+                let drop = FolderDrop {
+                    dropped: Dropped::Entries(e.clone()),
+                    remote: remote.clone(),
+                    dir: dir.clone(),
+                    mods: window.modifiers(),
+                };
+                on_drop(&drop, window, cx);
+            }
+        })
+        .on_drop(move |p: &gpui::ExternalPaths, window, cx| {
+            let drop = FolderDrop {
+                dropped: Dropped::Files(p.paths().to_vec()),
+                remote: fr.clone(),
+                dir: fd.clone(),
+                mods: Modifiers::default(),
+            };
+            on_files(&drop, window, cx);
+        })
+    }
+
+    /// On every move of an entry or OS-file drag: whether it hovers this element
+    /// and would land in `remote:dir` — the input for spring-loading.
+    fn on_folder_hover(self, remote: String, dir: String, f: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        let f = std::rc::Rc::new(f);
+        let g = f.clone();
+        self.on_drag_move::<DraggedEntry>(move |e, window, cx| {
+            let over = e.bounds.contains(&e.event.position) && e.drag(cx).lands(&remote, &dir);
+            f(&over, window, cx)
+        })
+        .on_drag_move::<gpui::ExternalPaths>(move |e, window, cx| g(&e.bounds.contains(&e.event.position), window, cx))
+    }
+}
+
+impl<E: InteractiveElement> FolderTarget for E {}
 
 pub(crate) struct DragLabel {
     pub(crate) text: SharedString,
@@ -113,5 +207,33 @@ impl Render for DragLabel {
                 .text_color(rgb(FG))
                 .child(self.text.clone()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stays_put;
+    use crate::DraggedRemote;
+    use crate::sidebar::RemoteSlot;
+
+    #[test]
+    fn drops_that_leave_items_put_are_skipped() {
+        assert!(stays_put("r", "a/f.txt", false, "r", "a"), "own folder");
+        assert!(stays_put("r", "a", true, "r", "a"), "folder onto itself");
+        assert!(stays_put("r", "a", true, "r", "a/b"), "folder into its subtree");
+        assert!(!stays_put("r", "a", true, "r", "ab"), "sibling sharing a prefix");
+        assert!(!stays_put("r", "a/f.txt", false, "r", ""), "up to the root");
+        assert!(!stays_put("r", "a/f.txt", false, "s", "a"), "other remote");
+    }
+
+    #[test]
+    fn remote_slots_take_only_changing_drops() {
+        let pinned = DraggedRemote { name: "x".into(), pinned: true };
+        let other = DraggedRemote { name: "y".into(), pinned: false };
+        assert!(RemoteSlot::Unpin.takes(&pinned));
+        assert!(!RemoteSlot::Unpin.takes(&other));
+        assert!(!RemoteSlot::PinBefore("x".into()).takes(&pinned));
+        assert!(RemoteSlot::PinBefore("x".into()).takes(&other));
+        assert!(RemoteSlot::PinLast.takes(&other));
     }
 }
