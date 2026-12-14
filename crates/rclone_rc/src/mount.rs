@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::process::Child;
 use tokio::sync::Mutex;
-use tokio::time::{Instant, sleep};
+use tokio::time::sleep;
 
 use crate::daemon::Launch;
 
@@ -243,6 +242,7 @@ fn mounted_under(_root: &Path) -> Vec<PathBuf> {
 
 #[cfg(unix)]
 async fn await_mounted(mountpoint: &Path, timeout: Duration) -> Result<(), MountError> {
+    use tokio::time::Instant;
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if is_mount(mountpoint) {
@@ -283,8 +283,8 @@ fn force_unmount(mountpoint: &Path) {
     let _ = std::process::Command::new("umount")
         .arg("-f")
         .arg(mountpoint)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status();
 }
 
@@ -295,8 +295,8 @@ fn force_unmount(mountpoint: &Path) {
     let _ = std::process::Command::new("fusermount")
         .arg("-uz")
         .arg(mountpoint)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status();
 }
 

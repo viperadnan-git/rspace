@@ -2,8 +2,6 @@
 //! app image. Never touches the user's rclone config or cloud data. Daemon
 //! shutdown is handled by the normal quit path that runs afterward.
 
-use std::process::Command;
-
 use crate::Paths;
 
 /// Best-effort teardown: a missing dir or an unremovable running binary is
@@ -28,7 +26,7 @@ fn remove_app_image() {
     };
     // Finder "move to trash": recoverable, and safe to relocate a mapped binary.
     let script = format!("tell application \"Finder\" to move POSIX file \"{}\" to trash", app.display());
-    let _ = Command::new("osascript").arg("-e").arg(script).status();
+    let _ = std::process::Command::new("osascript").arg("-e").arg(script).status();
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

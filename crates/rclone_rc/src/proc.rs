@@ -1,14 +1,12 @@
 //! Cross-platform process control shared by the daemon and mount reapers:
 //! identifying and terminating orphaned `rclone` subprocesses left by a crash.
 
-use std::time::Duration;
-
 /// TERM then (after a grace period) KILL the process.
 #[cfg(unix)]
 pub(crate) fn terminate(pid: u32) {
     let pid = pid.to_string();
     kill("-TERM", &pid);
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(std::time::Duration::from_millis(500));
     if is_alive(&pid) {
         kill("-KILL", &pid);
     }
