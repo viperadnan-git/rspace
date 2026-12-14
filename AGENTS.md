@@ -27,6 +27,10 @@ and drives it over the RC HTTP API.
   WCAG-checked); use them instead of adding new color literals. Text and icons
   use `ACCENT_TEXT`; `ACCENT` is only a fill under white text. Chrome/panels stay
   darker than the canvas, and selection stays neutral gray, not accent-tinted.
+- Platform-only imports go inside the `#[cfg(...)]` item that uses them (a
+  local `use` or a full path), never at file top: local clippy only compiles
+  the host OS, so a top-level import used only by gated code passes here and
+  fails CI as unused on the other platforms.
 - New SVG icons go in `crates/ui/assets/icons/` (Lucide stroke style, 24×24,
   `stroke="currentColor"`) and must be listed in the `icons!` macro in
   `crates/ui/src/bootstrap.rs`; otherwise they render blank.
