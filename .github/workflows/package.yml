@@ -79,8 +79,18 @@ jobs:
       - if: runner.os == 'Linux'
         run: scripts/linux_deps.sh libfuse2 file
 
-      - name: Install cargo-packager
-        run: cargo install cargo-packager --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager@0.11.8
+
+      # Drop once released: https://github.com/crabnebula-dev/cargo-packager/issues/492
+      - name: Seed an executable AppRun for cargo-packager
+        if: runner.os == 'Linux'
+        run: |
+          d="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$d"
+          curl -fsSL -o "$d/AppRun-x86_64" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 755 "$d/AppRun-x86_64"
 
       - name: Package (signed) into dist/
         env:
@@ -159,10 +169,33 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
       - uses: actions/download-artifact@v8
         with:
           path: dl
           merge-multiple: true
+
+      - name: Write release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          prev="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
+          range="${prev:+$prev..}$GITHUB_REF_NAME"
+          section() {
+            local lines
+            lines="$(git log --no-merges --format='%h %s' "$range" \
+              | sed -nE "s/^([0-9a-f]+) ($2)(\([^)]*\))?!?: (.*)$/- \4 (\1)/p")"
+            if [ -n "$lines" ]; then printf '### %s\n\n%s\n\n' "$1" "$lines"; fi
+          }
+          changes="$(section Features feat; section Fixes fix; section Other 'perf|refactor|build')"
+          notes="$(cat .github/release_notes.md)"
+          notes="${notes//'{{version}}'/${GITHUB_REF_NAME#v}}"
+          notes="${notes//'{{changes}}'/$changes}"
+          printf '%s\n' "$notes" > notes.md
+          cat notes.md
 
       - name: Assemble latest.json
         shell: bash
@@ -187,4 +220,5 @@ jobs:
           files: |
             dl/upload/*
             latest.json
+          body_path: notes.md
           generate_release_notes: true
