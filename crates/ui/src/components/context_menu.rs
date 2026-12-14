@@ -20,7 +20,7 @@ pub(crate) enum MenuRow {
     Item {
         id: gpui::ElementId,
         label: SharedString,
-        /// An icon, or `Radio(on)` for one choice of a set.
+        /// An icon, `Radio(on)` for one choice of a set, or `Check(on)` for a toggle.
         mark: MenuMark,
         danger: bool,
         /// Shown with the key it's bound to, looked up when the menu renders.
@@ -35,6 +35,7 @@ pub(crate) enum MenuRow {
 pub(crate) enum MenuMark {
     Icon(&'static str),
     Radio(bool),
+    Check(bool),
 }
 
 impl MenuRow {
@@ -70,14 +71,14 @@ impl MenuSpec {
         mut self,
         id: impl Into<gpui::ElementId>,
         label: impl Into<SharedString>,
-        icon: &'static str,
+        mark: MenuMark,
         danger: bool,
         action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Self {
         self.rows.push(MenuRow::Item {
             id: id.into(),
             label: label.into(),
-            mark: MenuMark::Icon(icon),
+            mark,
             danger,
             shortcut: None,
             action: Rc::new(action),
@@ -87,21 +88,24 @@ impl MenuSpec {
 
     /// One choice of a set, shown with a radio dot.
     pub(crate) fn radio(
-        mut self,
+        self,
         id: impl Into<gpui::ElementId>,
         label: impl Into<SharedString>,
         on: bool,
         action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Self {
-        self.rows.push(MenuRow::Item {
-            id: id.into(),
-            label: label.into(),
-            mark: MenuMark::Radio(on),
-            danger: false,
-            shortcut: None,
-            action: Rc::new(action),
-        });
-        self
+        self.row(id, label, MenuMark::Radio(on), false, action)
+    }
+
+    /// A setting turned on or off, shown with a check mark while on.
+    pub(crate) fn check(
+        self,
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+        on: bool,
+        action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) -> Self {
+        self.row(id, label, MenuMark::Check(on), false, action)
     }
 
     /// Show the key bound to `action` beside the last row.
@@ -124,7 +128,7 @@ impl MenuSpec {
         icon: &'static str,
         action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Self {
-        self.row(id, label, icon, false, action)
+        self.row(id, label, MenuMark::Icon(icon), false, action)
     }
 
     pub(crate) fn danger(
@@ -134,7 +138,7 @@ impl MenuSpec {
         icon: &'static str,
         action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Self {
-        self.row(id, label, icon, true, action)
+        self.row(id, label, MenuMark::Icon(icon), true, action)
     }
 
     pub(crate) fn header(mut self, header: MenuHeader) -> Self {
@@ -329,6 +333,13 @@ impl Render for ContextMenu {
                             .text_color(rgb(icon_color))
                             .into_any_element(),
                         MenuMark::Radio(on) => radio(*on).into_any_element(),
+                        MenuMark::Check(on) => div()
+                            .size(rem(15.0))
+                            .flex_shrink_0()
+                            .when(*on, |d| {
+                                d.child(svg().path("icons/check.svg").size_full().text_color(rgb(ACCENT_TEXT)))
+                            })
+                            .into_any_element(),
                     };
                     let action = action.clone();
                     items.push(

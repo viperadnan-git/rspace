@@ -99,6 +99,7 @@ impl DaemonStatus {
 
     /// Stop and respawn `rcd`, then refresh. The swap-able client means every
     /// in-flight and future call picks up the new endpoint automatically.
+    /// Mounts are remounted on the new daemon; any that fail are dropped.
     pub(crate) fn restart(&mut self, cx: &mut Context<Self>) {
         self.health = RcHealth::Restarting;
         cx.notify();
@@ -107,7 +108,10 @@ impl DaemonStatus {
             let result = service.restart_daemon().await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok(()) => this.on_daemon_up(cx),
+                    Ok(failed) => {
+                        this.workspace.update(cx, |ws, cx| ws.mounts_lost(failed, cx)).ok();
+                        this.on_daemon_up(cx);
+                    }
                     Err(e) => this.health = RcHealth::Down(e.to_string()),
                 }
                 cx.notify();

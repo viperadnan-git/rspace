@@ -9,7 +9,10 @@ impl Workspace {
             let result = service.remotes().await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok(remotes) => this.remotes = remotes,
+                    Ok(remotes) => {
+                        this.remotes = remotes;
+                        this.mount_at_startup(cx);
+                    }
                     Err(e) if e.is_config_locked() => this.unlock_config(cx),
                     Err(e) => this.toast(format!("Couldn't load remotes: {e}"), true, cx),
                 }
@@ -71,6 +74,7 @@ impl Workspace {
                         this.remote_paths.remove(&name);
                         this.pinned.retain(|n| n != &name);
                         this.app.db.save_pinned(&this.pinned);
+                        this.store.update(|s| s.mount_at_startup.retain(|n| n != &name));
                         this.load_remotes(cx);
                     }
                     Err(e) => this.toast(format!("Couldn't delete \"{name}\": {e}"), true, cx),

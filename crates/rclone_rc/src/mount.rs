@@ -1,179 +1,230 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use rspace_core::MountConfig;
+use serde::Deserialize;
+use serde_json::{Value, json};
 use thiserror::Error;
-use tokio::process::Child;
-use tokio::sync::Mutex;
-use tokio::time::sleep;
 
-use crate::daemon::Launch;
+use crate::client::{RcClient, RcError};
 
-/// Shared handle to the live mounts (held by the [`Service`] and the signal
-/// handler so both tear them down).
-///
-/// [`Service`]: crate::Service
-pub type SharedMounts = Arc<Mutex<Mounts>>;
-
-/// rclone mount subcommand per platform. macOS uses the built-in NFS server
-/// (no macFUSE); Linux mounts via FUSE (libfuse is normally preinstalled);
-/// Windows via WinFsp — all through `mount`, except macOS's `nfsmount`.
+/// rclone's mount implementation (`mount/types`). macOS uses the built-in NFS
+/// server (no macFUSE); elsewhere rclone's default: FUSE on Linux, WinFsp on
+/// Windows.
 #[cfg(target_os = "macos")]
-const MOUNT_CMD: &str = "nfsmount";
+const MOUNT_TYPE: Option<&str> = Some("nfsmount");
 #[cfg(not(target_os = "macos"))]
-const MOUNT_CMD: &str = "mount";
+const MOUNT_TYPE: Option<&str> = None;
 
-/// VFS cache mode for a mount (`--vfs-cache-mode`). `Writes` (the default)
-/// streams reads — good for media — while caching writes; `Full` caches reads
-/// too (better app compatibility, more disk); `Off`/`Minimal` are near read-only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-#[derive(Default)]
-pub enum CacheMode {
-    Off,
-    Minimal,
-    #[default]
-    Writes,
-    Full,
+/// Bound on a graceful unmount; past it the mount is assumed wedged (a dead
+/// server) and, where the caller allows, forced. Under `SHUTDOWN_TIMEOUT`, so
+/// quit still gets to force.
+const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The `vfsOpt` of `mount/mount`; rclone parses sizes and durations from the
+/// same strings as the CLI flags.
+fn vfs_opt(config: &MountConfig) -> Value {
+    let mut opt = json!({ "CacheMode": config.cache_mode.as_arg(), "ReadOnly": config.read_only });
+    if !config.cache_max_size.is_empty() {
+        opt["CacheMaxSize"] = config.cache_max_size.clone().into();
+    }
+    if !config.cache_max_age.is_empty() {
+        opt["CacheMaxAge"] = config.cache_max_age.clone().into();
+    }
+    opt
 }
 
-impl CacheMode {
-    pub fn as_arg(self) -> &'static str {
+#[derive(Debug, Error)]
+/// A failed mount or unmount. Each reads as one short sentence about the
+/// remote; rclone's own wording, when there is any, is [`MountError::detail`].
+pub enum MountError {
+    #[error("Couldn\u{2019}t mount {remote}")]
+    Mount { remote: String, source: RcError },
+    #[error("Couldn\u{2019}t unmount {remote}")]
+    Unmount { remote: String, source: RcError },
+    #[error("{0} is in use. Close files open in it, then try again.")]
+    Busy(String),
+    #[error("Unmounting {0} timed out")]
+    Timeout(String),
+    #[error("{0} isn\u{2019}t mounted")]
+    NotMounted(String),
+}
+
+impl MountError {
+    /// rclone's reason, for a failure rclone reported.
+    pub fn detail(&self) -> Option<String> {
         match self {
-            Self::Off => "off",
-            Self::Minimal => "minimal",
-            Self::Writes => "writes",
-            Self::Full => "full",
+            Self::Mount { source, .. } | Self::Unmount { source, .. } => Some(source.to_string().trim().to_string()),
+            _ => None,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MountConfig {
-    pub cache_mode: CacheMode,
-    pub read_only: bool,
-    /// `--vfs-cache-max-size` (e.g. "10G"); empty = unlimited.
-    pub cache_max_size: String,
-    /// `--vfs-cache-max-age` (e.g. "1h"); empty = rclone's default.
-    pub cache_max_age: String,
-}
-
-#[derive(Debug, Error)]
-pub enum MountError {
-    #[error("spawn rclone nfsmount: {0}")]
-    Spawn(std::io::Error),
-    #[error("mount point {0} did not appear within {1:?}")]
-    Timeout(PathBuf, Duration),
-    #[error("{0} is not mounted")]
-    NotMounted(String),
-}
-
 struct ActiveMount {
-    mountpoint: PathBuf,
-    child: Child,
+    /// The path asked for, which a remount reuses.
+    requested: PathBuf,
+    /// Where rclone mounted it (its `mount/unmount` key): `requested`, or the
+    /// drive letter `*` resolved to on Windows.
+    served: PathBuf,
+    config: MountConfig,
 }
 
-/// Tracks no-install NFS mounts (`rclone nfsmount`), keyed by remote name.
-///
-/// macOS mounts through the built-in NFS client — no macFUSE, no sudo. Killing
-/// the child cleanly unmounts (rclone tears the mount down on exit);
-/// `kill_on_drop` is the backstop for an unclean app exit.
+/// The daemon's mounts (`mount/mount`), keyed by remote name. They live inside
+/// `rcd`: its unlocked config, bandwidth limit and `vfs/*` calls apply, and they
+/// end with it, so [`Mounts::release_all`] must run before it stops.
 #[derive(Default)]
 pub struct Mounts {
     active: HashMap<String, ActiveMount>,
 }
 
 impl Mounts {
-    /// Mount `remote:`, waiting until it is live. The VFS cache (in rclone's
-    /// standard per-OS cache dir) makes it writable. macOS uses the built-in NFS
-    /// server at `mountpoint` (no macFUSE); Linux mounts there via FUSE; Windows
-    /// ignores the path and takes the next free drive letter (`*`). No-op if mounted.
+    /// Mount `remote:` at `mountpoint` (Windows: the next free drive letter).
+    /// No-op while it is mounted; an entry whose mount went away (ejected in
+    /// Finder) is mounted afresh.
     pub(crate) async fn mount(
         &mut self,
-        launch: &Launch,
+        client: &RcClient,
         remote: &str,
         mountpoint: &Path,
         config: &MountConfig,
     ) -> Result<(), MountError> {
-        // Short-circuit only while the child is alive; an exited one (crash,
-        // external umount, full VFS cache) is a stale entry to replace.
-        if let Some(active) = self.active.get_mut(remote) {
-            match active.child.try_wait() {
-                Ok(None) => return Ok(()),
-                _ => {
-                    self.active.remove(remote);
-                }
+        if let Some(m) = self.active.get(remote) {
+            if is_mount(&m.served) {
+                return Ok(());
             }
+            self.active.remove(remote);
         }
         #[cfg(not(target_os = "windows"))]
         let _ = std::fs::create_dir_all(mountpoint);
-
-        let mut cmd = launch.command([MOUNT_CMD.to_string(), format!("{remote}:")]);
-        #[cfg(target_os = "windows")]
-        cmd.arg("*");
-        #[cfg(not(target_os = "windows"))]
-        cmd.arg(mountpoint);
-        cmd.arg("--vfs-cache-mode").arg(config.cache_mode.as_arg());
-        if config.read_only {
-            cmd.arg("--read-only");
+        let target = if cfg!(target_os = "windows") { "*".into() } else { mountpoint.to_string_lossy() };
+        let mut params = json!({ "fs": format!("{remote}:"), "mountPoint": target, "vfsOpt": vfs_opt(config) });
+        if let Some(kind) = MOUNT_TYPE {
+            params["mountType"] = kind.into();
         }
-        if !config.cache_max_size.is_empty() {
-            cmd.arg("--vfs-cache-max-size").arg(&config.cache_max_size);
+        #[derive(Deserialize)]
+        struct Mounted {
+            #[serde(rename = "mountPoint")]
+            mount_point: PathBuf,
         }
-        if !config.cache_max_age.is_empty() {
-            cmd.arg("--vfs-cache-max-age").arg(&config.cache_max_age);
-        }
-        let child = cmd.spawn().map_err(MountError::Spawn)?;
-
-        if let Err(e) = await_mounted(mountpoint, Duration::from_secs(15)).await {
-            // Never came up: tear down gracefully (SIGTERM — not kill_on_drop's
-            // SIGKILL, which would orphan a partial NFS mount) and drop the dir.
-            detach(&mut ActiveMount { mountpoint: mountpoint.to_path_buf(), child }).await;
-            return Err(e);
-        }
-        tracing::info!(remote, "mounted");
-        self.active.insert(remote.to_string(), ActiveMount { mountpoint: mountpoint.to_path_buf(), child });
-        Ok(())
-    }
-
-    pub async fn unmount(&mut self, remote: &str) -> Result<(), MountError> {
-        let Some(mut m) = self.active.remove(remote) else {
-            return Err(MountError::NotMounted(remote.to_string()));
+        let served = match client.call_backend::<Mounted>("mount/mount", &params).await {
+            Ok(m) => m.mount_point,
+            Err(source) => {
+                remove_mountpoint(mountpoint);
+                return Err(MountError::Mount { remote: remote.to_string(), source });
+            }
         };
-        detach(&mut m).await;
+        tracing::info!(remote, served = %served.display(), "mounted");
+        self.active.insert(
+            remote.to_string(),
+            ActiveMount { requested: mountpoint.to_path_buf(), served, config: config.clone() },
+        );
         Ok(())
     }
 
-    pub async fn unmount_all(&mut self) {
-        for (_, mut m) in self.active.drain() {
-            detach(&mut m).await;
+    /// Unmount `remote`, never forced: a busy mount fails and stays mounted.
+    pub(crate) async fn unmount(&mut self, client: &RcClient, remote: &str) -> Result<(), MountError> {
+        let m = self.active.get(remote).ok_or_else(|| MountError::NotMounted(remote.to_string()))?;
+        match tokio::time::timeout(UNMOUNT_TIMEOUT, release(client, remote, &m.served)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err(MountError::Timeout(remote.to_string())),
         }
+        let m = self.active.remove(remote).expect("checked above");
+        tracing::info!(remote, "unmounted");
+        let _ = tokio::task::spawn_blocking(move || remove_mountpoint(&m.requested)).await;
+        Ok(())
+    }
+
+    /// Unmount everything, forcing what won't go, ahead of the daemon stopping:
+    /// a mount it served would be left dead, hanging whatever touches it. The
+    /// entries are kept for [`Mounts::remount_all`].
+    pub(crate) async fn release_all(&self, client: &RcClient) {
+        for (remote, m) in &self.active {
+            let graceful = tokio::time::timeout(UNMOUNT_TIMEOUT, release(client, remote, &m.served)).await;
+            if !matches!(graceful, Ok(Ok(()))) {
+                tracing::warn!(remote, "graceful unmount failed; forcing");
+                let served = m.served.clone();
+                let _ = tokio::task::spawn_blocking(move || force_unmount(&served)).await;
+            }
+            let requested = m.requested.clone();
+            let _ = tokio::task::spawn_blocking(move || remove_mountpoint(&requested)).await;
+        }
+    }
+
+    /// Mount again what [`Mounts::release_all`] took down, on a new daemon;
+    /// returns the remotes that failed, with why.
+    pub(crate) async fn remount_all(&mut self, client: &RcClient) -> Vec<(String, MountError)> {
+        let mut failed = Vec::new();
+        for (remote, m) in std::mem::take(&mut self.active) {
+            if let Err(e) = self.mount(client, &remote, &m.requested, &m.config).await {
+                tracing::warn!(remote, error = %e, "remount failed");
+                failed.push((remote, e));
+            }
+        }
+        failed
+    }
+
+    pub(crate) fn remotes(&self) -> Vec<String> {
+        self.active.keys().cloned().collect()
     }
 }
 
-/// Stop a mount: SIGTERM lets rclone unmount itself cleanly. SIGKILL (the default
-/// `Child::kill`) would orphan a hung NFS mount — server gone, every access blocks
-/// — so we never kill before unmounting. Force-unmount backstops an unclean exit.
-///
-/// The blocking steps run on the blocking pool: a thread parked in a syscall is
-/// never polled, which would strand the caller's shutdown timeout.
-async fn detach(m: &mut ActiveMount) {
-    let mp = m.mountpoint.display().to_string();
-    if let Some(pid) = m.child.id() {
-        let _ = tokio::task::spawn_blocking(move || crate::proc::signal_term(pid)).await;
-        match tokio::time::timeout(Duration::from_secs(5), m.child.wait()).await {
-            Ok(_) => tracing::info!(mountpoint = %mp, "unmounted (graceful)"),
-            Err(_) => tracing::warn!(mountpoint = %mp, "graceful unmount timed out; forcing"),
-        }
+/// Files `remote`'s mount has yet to upload (`vfs/stats`): queued or in flight.
+pub(crate) async fn pending_uploads(client: &RcClient, remote: &str) -> Result<u64, RcError> {
+    let stats: Value = client.call("vfs/stats", &json!({ "fs": format!("{remote}:") })).await?;
+    let cache = &stats["diskCache"];
+    Ok(cache["uploadsQueued"].as_u64().unwrap_or(0) + cache["uploadsInProgress"].as_u64().unwrap_or(0))
+}
+
+/// Re-read `dirs` (paths in `remote`, "" its root) in its mount, so changes
+/// made through the backend show without waiting out `--dir-cache-time`.
+pub(crate) async fn refresh(client: &RcClient, remote: &str, dirs: &[String]) -> Result<(), RcError> {
+    let fs = format!("{remote}:");
+    // rclone addresses the root only by passing no `dir` keys.
+    if dirs.iter().any(|d| d.is_empty()) {
+        client.call::<Value>("vfs/refresh", &json!({ "fs": fs })).await?;
     }
-    let path = m.mountpoint.clone();
-    let _ = tokio::task::spawn_blocking(move || force_unmount(&path)).await;
-    let _ = m.child.start_kill();
-    let path = m.mountpoint.clone();
-    let _ = tokio::task::spawn_blocking(move || remove_mountpoint(&path)).await;
+    let mut params = json!({ "fs": fs });
+    for (i, dir) in dirs.iter().filter(|d| !d.is_empty()).enumerate() {
+        params[format!("dir{i}")] = dir.clone().into();
+    }
+    if params.as_object().is_some_and(|p| p.len() > 1) {
+        client.call::<Value>("vfs/refresh", &params).await?;
+    }
+    Ok(())
+}
+
+/// Gracefully unmount one served mount.
+///
+/// macOS: rclone's own `mount/unmount` runs `diskutil umount force`, which hangs
+/// on its NFS mounts (1.76.1), holding rclone's mount lock. A plain `umount`
+/// is instant and rclone sees it, dropping the mount itself, so rclone is never
+/// asked. A forced unmount would go unseen; it is left to [`force_unmount`].
+#[cfg(target_os = "macos")]
+async fn release(_client: &RcClient, remote: &str, served: &Path) -> Result<(), MountError> {
+    let (remote, path) = (remote.to_string(), served.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        if !is_mount(&path) {
+            return Ok(());
+        }
+        run_quiet("umount", &[path.as_os_str()]);
+        if is_mount(&path) { Err(MountError::Busy(remote)) } else { Ok(()) }
+    })
+    .await
+    .unwrap_or(Ok(()))
+}
+
+/// Elsewhere rclone unmounts its own (`fusermount -u`, WinFsp); "mount not
+/// found" means it already saw the mount go.
+#[cfg(not(target_os = "macos"))]
+async fn release(client: &RcClient, remote: &str, served: &Path) -> Result<(), MountError> {
+    let params = json!({ "mountPoint": served.to_string_lossy() });
+    match client.call::<Value>("mount/unmount", &params).await {
+        Ok(_) => Ok(()),
+        Err(RcError::Status { message, .. }) if message == "mount not found" => Ok(()),
+        Err(source) => Err(MountError::Unmount { remote: remote.to_string(), source }),
+    }
 }
 
 /// Remove the now-idle mountpoint, and the mount root if it was the last one,
@@ -192,16 +243,17 @@ fn remove_mountpoint(mountpoint: &Path) {
     }
 }
 
-/// Reap mounts left by a crashed run: force-unmount any mount under `mount_root`
-/// and kill the orphaned `rclone nfsmount` serving it. The mount table plus a
-/// known root are the source of truth, so there is no persisted state to drift.
+/// Clear mounts left by a crashed run, before its orphaned daemon is reaped:
+/// a plain unmount first (the orphan still serves, so rclone lets go and exits
+/// without its hanging `diskutil`), forced if busy or dead. The mount table
+/// plus a known root are the source of truth: no persisted state to drift.
 pub fn reap_orphans(mount_root: &Path) {
     for mp in mounted_under(mount_root) {
         tracing::warn!(mountpoint = %mp.display(), "reaping mount left by a previous run");
-        // Detach the (possibly dead-server) mount first, then kill any survivor.
-        force_unmount(&mp);
-        for pid in crate::proc::find_pids(&["rclone", MOUNT_CMD, &mp.to_string_lossy()]) {
-            crate::proc::terminate(pid);
+        #[cfg(target_os = "macos")]
+        run_quiet("umount", &[mp.as_os_str()]);
+        if is_mount(&mp) {
+            force_unmount(&mp);
         }
         remove_mountpoint(&mp);
     }
@@ -240,26 +292,6 @@ fn mounted_under(_root: &Path) -> Vec<PathBuf> {
     Vec::new()
 }
 
-#[cfg(unix)]
-async fn await_mounted(mountpoint: &Path, timeout: Duration) -> Result<(), MountError> {
-    use tokio::time::Instant;
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if is_mount(mountpoint) {
-            return Ok(());
-        }
-        sleep(Duration::from_millis(200)).await;
-    }
-    Err(MountError::Timeout(mountpoint.to_path_buf(), timeout))
-}
-
-/// Windows assigns the drive letter itself; just give it a moment to appear.
-#[cfg(not(unix))]
-async fn await_mounted(_mountpoint: &Path, _timeout: Duration) -> Result<(), MountError> {
-    sleep(Duration::from_millis(1500)).await;
-    Ok(())
-}
-
 /// A mount root sits on a different device than the directory it covers.
 #[cfg(unix)]
 fn is_mount(mountpoint: &Path) -> bool {
@@ -271,36 +303,35 @@ fn is_mount(mountpoint: &Path) -> bool {
     }
 }
 
+/// Windows mounts a drive letter, which exists exactly while mounted.
 #[cfg(not(unix))]
-fn is_mount(_mountpoint: &Path) -> bool {
-    false
+fn is_mount(mountpoint: &Path) -> bool {
+    mountpoint.exists()
 }
 
-/// Force-unmount as a backstop after SIGTERM. macOS: `umount -f` detaches a hung
-/// NFS mount without hanging (`diskutil unmount` blocks when the server is gone).
+/// Detach a busy or dead mount. macOS: `umount -f` (no hang on a dead server).
 #[cfg(target_os = "macos")]
 fn force_unmount(mountpoint: &Path) {
-    let _ = std::process::Command::new("umount")
-        .arg("-f")
-        .arg(mountpoint)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    run_quiet("umount", &["-f".as_ref(), mountpoint.as_os_str()]);
 }
 
-/// Linux: FUSE mounts unmount via `fusermount` (`-z` lazy, so a busy mount
-/// detaches once free).
+/// Linux: lazy (`-z`), so a busy mount detaches once free.
 #[cfg(target_os = "linux")]
 fn force_unmount(mountpoint: &Path) {
-    let _ = std::process::Command::new("fusermount")
-        .arg("-uz")
-        .arg(mountpoint)
+    run_quiet("fusermount", &["-uz".as_ref(), mountpoint.as_os_str()]);
+}
+
+/// Run an unmount tool, ignoring its output; callers check the mount table.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn run_quiet(program: &str, args: &[&std::ffi::OsStr]) {
+    let _ = std::process::Command::new(program)
+        .args(args)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
 }
 
-/// Windows: killing the rclone process releases the drive letter (WinFsp).
+/// Windows: the daemon exiting releases the drive letter (WinFsp).
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn force_unmount(_mountpoint: &Path) {}
 
@@ -329,9 +360,20 @@ mod tests {
         assert!(mac("/dev/disk1 on / (apfs, local)").is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn plain_dir_is_not_a_mount() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!is_mount(dir.path()));
+    }
+
+    #[test]
+    fn vfs_opt_omits_unset_limits() {
+        let mut config = MountConfig { read_only: true, ..Default::default() };
+        assert_eq!(vfs_opt(&config), json!({ "CacheMode": "writes", "ReadOnly": true }));
+        config.cache_max_size = "10G".into();
+        config.cache_max_age = "2h".into();
+        assert_eq!(vfs_opt(&config)["CacheMaxSize"], "10G");
+        assert_eq!(vfs_opt(&config)["CacheMaxAge"], "2h");
     }
 }

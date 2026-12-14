@@ -83,6 +83,7 @@ impl Workspace {
         let refresh_secs = self.store.get().refresh_secs;
         self.settings.ui_font_field.update(cx, |f, cx| f.set_value(font_px, cx));
         self.settings.refresh_field.update(cx, |f, cx| f.set_value(refresh_secs, cx));
+        self.seed_mount_limits(cx);
         self.refresh_storage_size(cx);
         self.fetch_rclone_info(cx);
         cx.notify();
@@ -142,20 +143,22 @@ impl Workspace {
         }
     }
 
-    /// Whether `exit` may proceed now. It stops the daemon and every job with
-    /// it, so while any runs this asks instead and exits on confirm.
+    /// Whether `exit` may proceed now. It stops the daemon, and with it every
+    /// job and mount upload, so while any runs this asks instead and exits on
+    /// confirm.
     pub(crate) fn allow_exit(&mut self, exit: Exit, cx: &mut Context<Self>) -> bool {
         let running = self.jobs.read(cx).running_count();
-        if running == 0 {
+        let uploads = if self.mounted.is_empty() { Vec::new() } else { self.app.service.pending_uploads_blocking() };
+        if running == 0 && uploads.is_empty() {
             return true;
         }
         let verb = exit.verb();
-        let title = if running == 1 {
-            format!("{verb} while a task is running?")
-        } else {
-            format!("{verb} while {running} tasks are running?")
+        let title = match running {
+            0 => format!("{verb} while files are uploading?"),
+            1 => format!("{verb} while a task is running?"),
+            n => format!("{verb} while {n} tasks are running?"),
         };
-        let items = self
+        let mut items: Vec<ConfirmItem> = self
             .jobs
             .read(cx)
             .items()
@@ -171,8 +174,20 @@ impl Workspace {
                 }
             })
             .collect();
+        items.extend(uploads.into_iter().map(|(remote, n)| ConfirmItem {
+            icon: Some("icons/hard_drive.svg"),
+            name: remote.into(),
+            meta: format!("{n} to upload").into(),
+            progress: None,
+        }));
+        // Pending mount writes wait in rclone's VFS cache and upload on its next start.
+        let message = if running == 0 {
+            "Mounted remotes still have files to upload. They resume the next time you mount them."
+        } else {
+            exit.warning()
+        };
         let modal = cx.new(|cx| {
-            ConfirmModal::new(title, exit.warning(), verb, true, cx)
+            ConfirmModal::new(title, message, verb, true, cx)
                 .badge("icons/alert.svg", WARNING)
                 .items(items)
                 .keep("Keep running")
@@ -327,19 +342,76 @@ impl Workspace {
     }
 
     pub(crate) fn choose_download_dir(&mut self, cx: &mut Context<Self>) {
+        self.choose_dir(cx, |this, dir, cx| {
+            this.store.update(|s| s.download_dir = Some(dir));
+            cx.notify();
+        });
+    }
+
+    /// Ask for a folder; `on_pick` gets its path.
+    fn choose_dir(
+        &mut self,
+        cx: &mut Context<Self>,
+        on_pick: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
+    ) {
         let rx =
             cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(dir) = paths.into_iter().next()
             {
-                this.update(cx, |this, cx| {
-                    this.store.update(|s| s.download_dir = Some(dir.to_string_lossy().into_owned()));
-                    cx.notify();
-                })
-                .ok();
+                this.update(cx, |this, cx| on_pick(this, dir.to_string_lossy().into_owned(), cx)).ok();
             }
         })
         .detach();
+    }
+
+    /// Fill the default cache-limit fields from the store.
+    pub(crate) fn seed_mount_limits(&mut self, cx: &mut Context<Self>) {
+        let defaults = self.store.get().mount_defaults.clone();
+        self.settings.mount_size_field.update(cx, |f, cx| f.set_text(defaults.cache_max_size, cx));
+        self.settings.mount_age_field.update(cx, |f, cx| f.set_text(defaults.cache_max_age, cx));
+    }
+
+    /// Store the default cache limits whenever both fields hold values rclone
+    /// accepts; the page shows what's wrong with the others.
+    pub(crate) fn commit_mount_limits(&mut self, cx: &mut Context<Self>) {
+        let size = self.settings.mount_size_field.read(cx).text().trim().to_string();
+        let age = self.settings.mount_age_field.read(cx).text().trim().to_string();
+        let (size_error, age_error) = rspace_core::limit_errors(&size, &age);
+        // Only on change: setting an error notifies the field, which calls back here.
+        for (field, error) in
+            [(&self.settings.mount_size_field, size_error), (&self.settings.mount_age_field, age_error)]
+        {
+            let error = error.map(SharedString::from);
+            if field.read(cx).error() != error {
+                field.update(cx, |f, cx| f.set_error(error, cx));
+            }
+        }
+        let valid = size_error.is_none() && age_error.is_none();
+        let defaults = &self.store.get().mount_defaults;
+        // The fields notify on every caret blink; write only real changes.
+        if valid && (defaults.cache_max_size != size || defaults.cache_max_age != age) {
+            self.store.update(|s| {
+                s.mount_defaults.cache_max_size = size;
+                s.mount_defaults.cache_max_age = age;
+            });
+        }
+    }
+
+    pub(crate) fn choose_mount_dir(&mut self, cx: &mut Context<Self>) {
+        self.choose_dir(cx, |this, dir, cx| this.set_mount_dir(Some(dir), cx));
+    }
+
+    /// Mount remotes under `dir` (`None` = `~/rspace`). Refused while anything
+    /// is mounted: those mounts would be stranded at the old place.
+    pub(crate) fn set_mount_dir(&mut self, dir: Option<String>, cx: &mut Context<Self>) {
+        if !self.mounted.is_empty() || !self.mount_status.is_empty() {
+            self.toast("Unmount everything before moving the mount folder", true, cx);
+            return;
+        }
+        rspace_core::set_mount_dir(dir.as_ref().map(Into::into));
+        self.store.update(|s| s.mount_dir = dir);
+        cx.notify();
     }
 }

@@ -19,8 +19,11 @@ impl Workspace {
 
     /// Invalidate `dirs` in every pane's explorer: a job-touched dir may be open in
     /// more than one tab/group, so any showing it refetches and the rest drop their
-    /// stale cache.
+    /// stale cache. A mount doesn't see rspace's own changes, so it re-reads them too.
     pub(crate) fn invalidate_dirs(&mut self, dirs: &[(String, String)], cx: &mut Context<Self>) {
+        if !self.mounted.is_empty() {
+            self.app.service.refresh_mounts(dirs);
+        }
         let explorers: Vec<Entity<Explorer>> =
             self.groups.iter().flat_map(|g| g.tabs.iter().map(|t| t.pane.read(cx).explorer.clone())).collect();
         for explorer in explorers {

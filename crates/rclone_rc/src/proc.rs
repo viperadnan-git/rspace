@@ -1,5 +1,5 @@
-//! Cross-platform process control shared by the daemon and mount reapers:
-//! identifying and terminating orphaned `rclone` subprocesses left by a crash.
+//! Cross-platform process control for the daemon: identifying and terminating
+//! an orphaned `rclone rcd` left by a crash.
 
 /// TERM then (after a grace period) KILL the process.
 #[cfg(unix)]
@@ -10,18 +10,6 @@ pub(crate) fn terminate(pid: u32) {
     if is_alive(&pid) {
         kill("-KILL", &pid);
     }
-}
-
-/// Ask the process to terminate (SIGTERM) so it can clean up — rclone unmounts
-/// itself on this, where SIGKILL would orphan a hung NFS mount.
-#[cfg(unix)]
-pub(crate) fn signal_term(pid: u32) {
-    kill("-TERM", &pid.to_string());
-}
-
-#[cfg(windows)]
-pub(crate) fn signal_term(pid: u32) {
-    terminate(pid);
 }
 
 #[cfg(unix)]
@@ -64,22 +52,14 @@ pub(crate) fn cmdline_contains(pid: u32, needles: &[&str]) -> bool {
     needles.iter().all(|n| cmd.contains(&n.to_lowercase()))
 }
 
+/// SIGKILL every process left in `pid`'s group (it led one: see `Launch`).
 #[cfg(unix)]
-pub(crate) fn find_pids(needles: &[&str]) -> Vec<u32> {
-    let Ok(out) = std::process::Command::new("ps").args(["-ax", "-o", "pid=,args="]).output() else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| {
-            let lc = line.to_lowercase();
-            if needles.iter().all(|n| lc.contains(&n.to_lowercase())) {
-                line.split_whitespace().next()?.parse().ok()
-            } else {
-                None
-            }
-        })
-        .collect()
+pub(crate) fn kill_group(pid: u32) {
+    std::process::Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok();
 }
 
 #[cfg(windows)]
@@ -110,11 +90,6 @@ fn tasklist_row(pid: u32) -> Option<String> {
         .lines()
         .find(|row| row.split("\",\"").nth(1) == Some(pid.as_str()))
         .map(str::to_owned)
-}
-
-#[cfg(windows)]
-pub(crate) fn find_pids(_needles: &[&str]) -> Vec<u32> {
-    Vec::new()
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 mod logging;
 
 use anyhow::Result;
-use rspace_core::{Db, Paths, SettingsStore, mount_root};
+use rspace_core::{Db, Paths, SettingsStore, mount_root, set_mount_dir};
 use rspace_rclone_rc::{Daemon, INSTALL_URL, Rclone, Service, detect, from_path, reap_mount_orphans};
 use rspace_ui::{RcloneStatus, Startup, run};
 
@@ -60,6 +60,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    set_mount_dir(store.get().mount_dir.as_ref().map(Into::into));
     // Clear any mount left by a crashed previous run before starting fresh.
     if let Some(root) = mount_root() {
         reap_mount_orphans(&root);

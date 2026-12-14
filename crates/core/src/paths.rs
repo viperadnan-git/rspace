@@ -1,15 +1,23 @@
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, RwLock};
 
 use directories::{BaseDirs, UserDirs};
 use thiserror::Error;
 
-/// User-visible root for mountpoints (`~/rspace`); each remote mounts at
-/// `mount_root()/<remote>`. Separate from the app's state directories.
+static MOUNT_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Use `dir` for mountpoints (the `mount_dir` setting); `None` = `~/rspace`.
+/// Set at startup and when the setting changes, never while mounted.
+pub fn set_mount_dir(dir: Option<PathBuf>) {
+    *MOUNT_DIR.write().unwrap() = dir;
+}
+
+/// User-visible root for mountpoints (`~/rspace` unless set); each remote
+/// mounts at `mount_root()/<remote>`. Separate from the app's state directories.
 pub fn mount_root() -> Option<PathBuf> {
     // Resolved once: UserDirs reads files on Linux, and views ask every frame.
-    static ROOT: LazyLock<Option<PathBuf>> = LazyLock::new(|| UserDirs::new().map(|u| u.home_dir().join(APP_NAME)));
-    ROOT.clone()
+    static DEFAULT: LazyLock<Option<PathBuf>> = LazyLock::new(|| UserDirs::new().map(|u| u.home_dir().join(APP_NAME)));
+    MOUNT_DIR.read().unwrap().clone().or_else(|| DEFAULT.clone())
 }
 
 /// Where `remote` mounts: `mount_root()/<remote>`.

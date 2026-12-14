@@ -1,6 +1,7 @@
 //! gpui desktop shell: a two-pane remote browser.
 
 mod action_bar;
+mod background;
 mod bootstrap;
 mod command_palette;
 mod components;
@@ -54,7 +55,7 @@ use rspace_core::{
 };
 use rspace_rclone_rc::{
     ArgKind, ArgSpec, ArgValue, ConfigPaths, DiffEntry, DiffState, Entry, InfoOp, InfoResult, Matcher, MountConfig,
-    Operation, Provider, RemoteInfo, RemoteOption, Service, ServiceError, SyncMode, TransferMode,
+    MountError, Operation, Provider, RemoteInfo, RemoteOption, Service, ServiceError, SyncMode, TransferMode,
 };
 
 use action_bar::ActionBar;
@@ -63,6 +64,7 @@ use confirm::{ConfirmItem, ConfirmModal};
 use context_menu::{ContextMenu, MenuHeader, MenuSpec};
 use daemon::{DaemonStatus, RcHealth};
 use explorer::{Explorer, ExplorerEvent};
+use jobs::{MountFailure, MountStatus};
 use keybindings::KeybindingsView;
 use number_field::{NumberField, NumberFieldEvent};
 use picker::Picker;
@@ -185,18 +187,25 @@ impl RcloneField {
 #[derive(Clone, Copy, PartialEq)]
 enum SettingsSection {
     General,
+    Mounts,
     Rclone,
     Storage,
     About,
 }
 
 impl SettingsSection {
-    const ALL: [SettingsSection; 4] =
-        [SettingsSection::General, SettingsSection::Rclone, SettingsSection::Storage, SettingsSection::About];
+    const ALL: [SettingsSection; 5] = [
+        SettingsSection::General,
+        SettingsSection::Mounts,
+        SettingsSection::Rclone,
+        SettingsSection::Storage,
+        SettingsSection::About,
+    ];
 
     fn title(self) -> &'static str {
         match self {
             SettingsSection::General => "General",
+            SettingsSection::Mounts => "Mounts",
             SettingsSection::Rclone => "rclone",
             SettingsSection::Storage => "Storage",
             SettingsSection::About => "About",
@@ -206,8 +215,9 @@ impl SettingsSection {
     fn icon(self) -> &'static str {
         match self {
             SettingsSection::General => "icons/settings.svg",
+            SettingsSection::Mounts => "icons/hard_drive.svg",
             SettingsSection::Rclone => "icons/rclone.svg",
-            SettingsSection::Storage => "icons/hard_drive.svg",
+            SettingsSection::Storage => "icons/folder.svg",
             SettingsSection::About => "icons/info.svg",
         }
     }
@@ -242,6 +252,9 @@ struct SettingsView {
     ui_font_field: Entity<NumberField>,
     /// The custom bandwidth limit in MiB/s; committed on change.
     bwlimit_field: Entity<NumberField>,
+    /// Edit buffers for the default cache limits; committed while valid.
+    mount_size_field: Entity<TextInput>,
+    mount_age_field: Entity<TextInput>,
     storage_size: Option<(u64, u64)>,
     rclone_paths: Option<ConfigPaths>,
     rclone_cache_size: Option<u64>,
@@ -381,6 +394,12 @@ struct Workspace {
     /// Names of mounted remotes; refreshed after a mount/unmount, read by the
     /// sidebar and remote menu — kept out of the render path.
     mounted: HashSet<String>,
+    /// What mounts are doing beyond mounted-and-idle (see [`MountStatus`]).
+    mount_status: HashMap<String, MountStatus>,
+    /// Whether the startup mounts ran; they wait for the first remote list.
+    startup_mounts_done: bool,
+    /// The window was closed to the Dock or tray (see `background`).
+    hidden: bool,
     /// The single active modal overlay (palette, remote config, mount options,
     /// confirm). At most one is open; see [`ActiveModal`].
     modal: Option<ActiveModal>,
@@ -457,6 +476,7 @@ impl Workspace {
             this.set_bwlimit(Some(format!("{mib}M")), cx);
         })
         .detach();
+        let (mount_size_field, mount_age_field) = panels::mount_limit_fields(&store.get().mount_defaults, cx);
         let toasts = cx.new(|cx| Toasts::new(window, cx));
         let weak = cx.entity().downgrade();
         let settings = store.get();
@@ -483,10 +503,14 @@ impl Workspace {
         let daemon = cx.new(|cx| DaemonStatus::new(weak.clone(), service.clone(), window, cx));
         // Re-render the status bar when the daemon's health changes.
         cx.observe(&daemon, |_, _, cx| cx.notify()).detach();
-        // Closing the (only) window quits, so it gets the same running-jobs guard.
+        // Closing the (only) window quits, so it gets the same running-jobs guard,
+        // unless mounts keep the app running.
         let ws = weak.clone();
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
             ws.update(cx, |ws, cx| {
+                if ws.keep_running_on_close(window, cx) {
+                    return false;
+                }
                 let close = ws.allow_exit(Exit::Quit, cx);
                 if close {
                     ws.save_ui();
@@ -586,6 +610,8 @@ impl Workspace {
                 rclone_checking: false,
                 refresh_field,
                 ui_font_field,
+                mount_size_field,
+                mount_age_field,
                 bwlimit_field,
                 storage_size: None,
                 rclone_paths: None,
@@ -608,6 +634,9 @@ impl Workspace {
             home_focus,
             home_sel: 0,
             mounted: HashSet::new(),
+            mount_status: HashMap::new(),
+            startup_mounts_done: false,
+            hidden: false,
             modal: None,
             prompt: None,
             prompt_sub: None,
@@ -624,6 +653,7 @@ impl Workspace {
             window_active: true,
         };
         this.load_remotes(cx);
+        this.poll_mount_uploads(cx);
         Self::check_updates_on_startup(cx);
         this
     }
@@ -745,6 +775,10 @@ impl Workspace {
             SidebarEvent::Open(ix) => self.load_remote(*ix, cx),
             SidebarEvent::Menu(name, pos) => {
                 let spec = self.remote_menu_spec(name.clone());
+                self.open_menu(spec, *pos, cx);
+            }
+            SidebarEvent::MountMenu(name, pos) => {
+                let spec = self.mount_menu_spec(name.clone());
                 self.open_menu(spec, *pos, cx);
             }
             SidebarEvent::Add => self.begin_add_remote(cx),

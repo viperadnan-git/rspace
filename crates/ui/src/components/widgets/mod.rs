@@ -144,6 +144,11 @@ pub fn divider() -> impl IntoElement {
     div().h(px(1.0)).w_full().bg(rgb(SEPARATOR_ELEVATED))
 }
 
+/// `n` and the noun, plural unless one ("1 file", "3 files").
+pub fn plural(n: u64, one: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+}
+
 /// A full-height hairline for separating items along a row.
 pub fn v_divider() -> impl IntoElement {
     div().w(px(1.0)).h_full().flex_shrink_0().bg(rgb(BORDER))

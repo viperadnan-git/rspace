@@ -14,6 +14,8 @@ pub(crate) enum SidebarEvent {
     Open(usize),
     /// Right-click a remote: open its menu at the cursor.
     Menu(String, Point<Pixels>),
+    /// Right-click a row under Mounted: open the mount's menu.
+    MountMenu(String, Point<Pixels>),
     /// The "+" header button: start the add-remote flow.
     Add,
     /// A remote was dropped between rows: pin it there, or unpin it.

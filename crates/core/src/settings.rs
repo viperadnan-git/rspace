@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::mount_config::MountConfig;
 use crate::sort::{SortField, SortOrder};
 
 /// User preferences. `#[serde(default)]` keeps partial/old `settings.json`
@@ -25,6 +26,15 @@ pub struct Settings {
     pub skipped_update_version: Option<String>,
     /// Transfer rate limit (rclone bandwidth spec, e.g. `"10M"`); `None` = unlimited.
     pub bwlimit: Option<String>,
+    /// Remotes mounted when rspace starts.
+    pub mount_at_startup: Vec<String>,
+    /// Folder holding the mountpoints. `None` = `~/rspace`.
+    pub mount_dir: Option<String>,
+    /// Options for remotes mounted without their own.
+    pub mount_defaults: MountConfig,
+    /// Keep running in the background (Dock, tray) when the window closes
+    /// while anything is mounted, rather than quitting and unmounting.
+    pub keep_running: bool,
 }
 
 impl Default for Settings {
@@ -39,6 +49,10 @@ impl Default for Settings {
             ui_font_size: 16.0,
             skipped_update_version: None,
             bwlimit: None,
+            mount_at_startup: Vec::new(),
+            mount_dir: None,
+            mount_defaults: MountConfig::default(),
+            keep_running: true,
         }
     }
 }

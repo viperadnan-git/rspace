@@ -1,28 +1,64 @@
-//! Per-remote mount options modal: VFS cache mode, read-only, and cache limits,
-//! mapped to rclone mount flags. Presentational — emits the chosen config; the
-//! owning [`Workspace`] persists it and (re)mounts.
+//! Per-remote mount options: cache mode, read-only, mount at startup and cache
+//! limits. Saving a mounted remote remounts it, and the dialog stays open
+//! until that is done, showing why if it fails.
 
-use gpui::{ClickEvent, Entity, EventEmitter, FocusHandle, Focusable};
+use gpui::{ClickEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight};
 
 use super::*;
 
 actions!(mount_options, [MountSave, MountCancel]);
 use crate::text_input::TextInput;
-use rspace_rclone_rc::{CacheMode, MountConfig};
+use rspace_core::{CacheMode, MountConfig, limit_errors};
 
 pub(crate) enum MountOptionsEvent {
-    Save(MountConfig),
+    Save { config: MountConfig, at_startup: bool },
     Dismiss,
+}
+
+/// The cache modes as segmented-control options.
+pub(crate) fn mode_options() -> [(CacheMode, &'static str); 4] {
+    CacheMode::ALL.map(|m| (m, m.label()))
+}
+
+/// One line on what a cache mode is good for.
+pub(crate) fn mode_hint(mode: CacheMode) -> &'static str {
+    match mode {
+        CacheMode::Off => "Streams everything. Some apps can\u{2019}t save or seek inside files.",
+        CacheMode::Minimal => "Caches only files opened to read and write at once.",
+        CacheMode::Writes => "Caches files while they\u{2019}re written. Works with most apps.",
+        CacheMode::Full => "Also keeps what you open on this computer: fast reopening, most disk.",
+    }
+}
+
+/// The limits in a few words, for the folded "Cache limits" row.
+fn limits_summary(size: &str, age: &str) -> String {
+    let size = if size.is_empty() { "No size limit".to_string() } else { format!("Up to {size}") };
+    let age = if age.is_empty() { "kept 1h".to_string() } else { format!("kept {age}") };
+    format!("{size}, {age}")
+}
+
+/// What the dialog is opened with.
+pub(crate) struct MountOptionsSeed {
+    pub(crate) remote: String,
+    pub(crate) kind: String,
+    pub(crate) config: MountConfig,
+    pub(crate) defaults: MountConfig,
+    pub(crate) at_startup: bool,
+    pub(crate) mounted: bool,
+    pub(crate) uploads: u64,
 }
 
 pub(crate) struct MountOptionsModal {
     focus_handle: FocusHandle,
-    remote: SharedString,
+    seed: MountOptionsSeed,
     cache_mode: CacheMode,
     read_only: bool,
+    at_startup: bool,
+    limits_open: bool,
     cache_size: Entity<TextInput>,
     cache_age: Entity<TextInput>,
-    ro_focus: FocusHandle,
+    saving: bool,
+    error: Option<MountFailure>,
     focused: bool,
 }
 
@@ -35,39 +71,73 @@ impl Focusable for MountOptionsModal {
 }
 
 impl MountOptionsModal {
-    pub(crate) fn new(remote: impl Into<SharedString>, config: MountConfig, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(seed: MountOptionsSeed, cx: &mut Context<Self>) -> Self {
         let cache_size = cx.new(|cx| TextInput::new(cx, "No limit"));
-        if !config.cache_max_size.is_empty() {
-            cache_size.update(cx, |i, cx| i.set_text(config.cache_max_size.clone(), cx));
-        }
         // rclone's own default for --vfs-cache-max-age.
         let cache_age = cx.new(|cx| TextInput::new(cx, "1h"));
-        if !config.cache_max_age.is_empty() {
-            cache_age.update(cx, |i, cx| i.set_text(config.cache_max_age.clone(), cx));
-        }
-        Self {
+        let mut this = Self {
             focus_handle: cx.focus_handle(),
-            remote: remote.into(),
-            cache_mode: config.cache_mode,
-            read_only: config.read_only,
+            cache_mode: seed.config.cache_mode,
+            read_only: seed.config.read_only,
+            at_startup: seed.at_startup,
+            limits_open: false,
             cache_size,
             cache_age,
-            ro_focus: cx.focus_handle(),
+            saving: false,
+            error: None,
             focused: false,
-        }
+            seed,
+        };
+        let config = this.seed.config.clone();
+        this.load(&config, cx);
+        this
     }
 
-    fn config(&self, cx: &App) -> MountConfig {
-        MountConfig {
+    fn load(&mut self, config: &MountConfig, cx: &mut Context<Self>) {
+        self.cache_mode = config.cache_mode;
+        self.read_only = config.read_only;
+        self.cache_size.update(cx, |i, cx| i.set_text(config.cache_max_size.clone(), cx));
+        self.cache_age.update(cx, |i, cx| i.set_text(config.cache_max_age.clone(), cx));
+        cx.notify();
+    }
+
+    /// The options as entered; marks the limit fields rclone wouldn't accept.
+    fn validated(&mut self, cx: &mut Context<Self>) -> Option<MountConfig> {
+        let size = self.cache_size.read(cx).text().trim().to_string();
+        let age = self.cache_age.read(cx).text().trim().to_string();
+        let (size_error, age_error) = limit_errors(&size, &age);
+        self.cache_size.update(cx, |i, cx| i.set_error(size_error.map(Into::into), cx));
+        self.cache_age.update(cx, |i, cx| i.set_error(age_error.map(Into::into), cx));
+        if size_error.is_some() || age_error.is_some() {
+            self.limits_open = true;
+            cx.notify();
+            return None;
+        }
+        Some(MountConfig {
             cache_mode: self.cache_mode,
             read_only: self.read_only,
-            cache_max_size: self.cache_size.read(cx).text().trim().to_string(),
-            cache_max_age: self.cache_age.read(cx).text().trim().to_string(),
+            cache_max_size: size,
+            cache_max_age: age,
+        })
+    }
+
+    fn emit_save(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        if let Some(config) = self.validated(cx) {
+            self.error = None;
+            self.saving = self.seed.mounted;
+            cx.emit(MountOptionsEvent::Save { config, at_startup: self.at_startup });
+            cx.notify();
         }
     }
 
-    fn emit_save(&self, cx: &mut Context<Self>) {
-        cx.emit(MountOptionsEvent::Save(self.config(cx)));
+    /// The remount after saving failed; the options are saved regardless.
+    pub(crate) fn failed(&mut self, failure: MountFailure, cx: &mut Context<Self>) {
+        self.saving = false;
+        self.error = Some(failure);
+        cx.notify();
     }
 
     fn save(&mut self, _: &MountSave, _: &mut Window, cx: &mut Context<Self>) {
@@ -78,41 +148,227 @@ impl MountOptionsModal {
         cx.emit(MountOptionsEvent::Dismiss);
     }
 
-    fn reset(&mut self, cx: &mut Context<Self>) {
-        let defaults = MountConfig::default();
-        self.cache_mode = defaults.cache_mode;
-        self.read_only = defaults.read_only;
-        self.cache_size.update(cx, |i, cx| i.set_text(defaults.cache_max_size, cx));
-        self.cache_age.update(cx, |i, cx| i.set_text(defaults.cache_max_age, cx));
-        cx.notify();
+    fn header(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let remote = self.seed.remote.clone();
+        let path = mount_path(&remote);
+        let status = if self.seed.mounted {
+            h_flex()
+                .min_w(px(0.0))
+                .gap(rem(6.0))
+                .text_xs()
+                .text_color(rgb(FG_MUTED))
+                .child(status_dot(SUCCESS))
+                .child("Mounted at")
+                .child(div().min_w(px(0.0)).truncate().font_family(MONO_FONT).text_color(rgb(FG)).child(path))
+                .child(
+                    div()
+                        .id("mo-reveal")
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .text_color(rgb(ACCENT_TEXT))
+                        .hover(|s| s.underline())
+                        .child(crate::SHOW_IN_FILE_MANAGER)
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            if let Some(mp) = rspace_core::mountpoint(&remote) {
+                                cx.open_with_system(&mp);
+                            }
+                        })),
+                )
+        } else {
+            h_flex()
+                .min_w(px(0.0))
+                .gap(rem(6.0))
+                .text_xs()
+                .text_color(rgb(FG_MUTED))
+                .child("Appears at")
+                .child(div().min_w(px(0.0)).truncate().font_family(MONO_FONT).text_color(rgb(FG)).child(path))
+                .child("when mounted")
+        };
+        h_flex()
+            .items_start()
+            .gap(rem(12.0))
+            .child(
+                h_flex()
+                    .size(rem(32.0))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .rounded(rem(8.0))
+                    .bg(rgb(SEPARATOR_ELEVATED))
+                    .child(svg().path(remote_icon(&self.seed.kind)).size(rem(16.0)).text_color(rgb(FG))),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(rem(3.0))
+                    .child(dialog_title(format!("Mount {}", self.seed.remote)))
+                    .child(status),
+            )
+            .child(
+                icon_button("mo-close", "icons/x.svg", "Close")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(MountOptionsEvent::Dismiss))),
+            )
     }
 
-    fn mode_row(
+    fn switch_row(
         &self,
-        mode: CacheMode,
+        id: &'static str,
         title: &'static str,
-        desc: &'static str,
+        desc: String,
+        on: bool,
+        toggle: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        radio_card(SharedString::from(format!("cm-{}", mode.as_arg())), self.cache_mode == mode, title, desc).on_click(
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.cache_mode = mode;
-                cx.notify();
-            }),
+    ) -> gpui::Div {
+        h_flex()
+            .gap(rem(16.0))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(2.0))
+                    .child(div().text_size(rem(13.0)).child(title))
+                    .child(div().text_xs().text_color(rgb(FG_MUTED)).child(desc)),
+            )
+            .child(switch(id, on, None, move |this: &mut Self, cx| toggle(this, cx), cx))
+    }
+
+    fn limits(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let open = self.limits_open;
+        let summary = limits_summary(self.cache_size.read(cx).text().trim(), self.cache_age.read(cx).text().trim());
+        v_flex()
+            .child(
+                h_flex()
+                    .id("mo-limits")
+                    .h(rem(24.0))
+                    .gap(rem(6.0))
+                    .cursor_pointer()
+                    .text_size(rem(13.0))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.limits_open = !this.limits_open;
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path(if open { "icons/chevron_down.svg" } else { "icons/chevron_right.svg" })
+                            .size(rem(13.0))
+                            .text_color(rgb(FG_MUTED)),
+                    )
+                    .child(div().flex_1().child("Cache limits"))
+                    .when(!open, |el| el.child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(summary))),
+            )
+            .when(open, |el| {
+                el.child(
+                    h_flex()
+                        .items_start()
+                        .gap(rem(12.0))
+                        .pt(rem(10.0))
+                        .pl(rem(19.0))
+                        .child(div().flex_1().min_w(px(0.0)).child(form_field(
+                            "Cache size limit",
+                            "For example 10G or 500M.",
+                            false,
+                            self.cache_size.read(cx).error(),
+                            self.cache_size.clone(),
+                        )))
+                        .child(div().flex_1().min_w(px(0.0)).child(form_field(
+                            "Keep cached files for",
+                            "For example 30m or 12h.",
+                            false,
+                            self.cache_age.read(cx).error(),
+                            self.cache_age.clone(),
+                        ))),
+                )
+            })
+    }
+
+    /// Before saving a mounted remote: what saving does. After a failed
+    /// remount: why.
+    fn banner(&self) -> Option<impl IntoElement> {
+        let remote = &self.seed.remote;
+        let (icon, color, bg, lead, text, detail) = if let Some(e) = &self.error {
+            // A busy remote stays mounted with its old options until saved again.
+            let lead = Some(sentence(&e.summary));
+            ("icons/alert.svg", DANGER, DANGER_SOFT, lead, "Your options are saved.".to_string(), e.detail.clone())
+        } else if self.seed.mounted {
+            let text = match self.seed.uploads {
+                0 => format!("Saving remounts {remote}."),
+                1 => format!("Saving remounts {remote}. 1 file is still uploading; it carries on after."),
+                n => format!("Saving remounts {remote}. {n} files are still uploading; they carry on after."),
+            };
+            ("icons/info.svg", ACCENT_TEXT, ACCENT_SOFT, None, text, None)
+        } else {
+            return None;
+        };
+        Some(
+            h_flex()
+                .items_start()
+                .gap(rem(8.0))
+                .px(rem(12.0))
+                .py(rem(10.0))
+                .rounded(rem(8.0))
+                .bg(rgba(bg))
+                .text_xs()
+                .text_color(rgb(if lead.is_some() { FG } else { FG_MUTED }))
+                .child(svg().path(icon).size(rem(14.0)).mt(px(1.0)).flex_shrink_0().text_color(rgb(color)))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap(rem(4.0))
+                        .child(match lead {
+                            Some(lead) => div()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(lead))
+                                .child(text)
+                                .into_any_element(),
+                            None => div().child(text).into_any_element(),
+                        })
+                        .when_some(detail, |el, d| el.child(div().text_color(rgb(FG_MUTED)).child(d))),
+                ),
         )
     }
 }
 
 impl Workspace {
-    /// Open the mount-options modal for `remote`, seeded with its saved config.
+    /// Open the mount-options dialog for `remote`, seeded with its options.
     pub(crate) fn begin_mount_options(&mut self, remote: String, cx: &mut Context<Self>) {
-        let config = self.mount_config_for(&remote);
-        let modal = cx.new(|cx| MountOptionsModal::new(remote.clone(), config, cx));
-        let sub = cx.subscribe(&modal, move |this, _, event, cx| {
+        let seed = MountOptionsSeed {
+            kind: self.remotes.iter().find(|r| r.name == remote).map(|r| r.kind.clone()).unwrap_or_default(),
+            config: self.mount_config_for(&remote),
+            defaults: self.store.get().mount_defaults.clone(),
+            at_startup: self.mounts_at_startup(&remote),
+            mounted: self.mounted.contains(&remote),
+            uploads: match self.mount_status(&remote) {
+                Some(MountStatus::Uploading(n)) => *n,
+                _ => 0,
+            },
+            remote: remote.clone(),
+        };
+        let modal = cx.new(|cx| MountOptionsModal::new(seed, cx));
+        let sub = cx.subscribe(&modal, move |this, modal, event, cx| {
             match event {
-                MountOptionsEvent::Save(config) => {
-                    this.apply_mount_config(remote.clone(), config.clone(), cx);
-                    this.modal = None;
+                MountOptionsEvent::Save { config, at_startup } => {
+                    this.set_mount_at_startup(&remote, *at_startup, cx);
+                    let (remote, modal) = (remote.clone(), modal.downgrade());
+                    let mounted = this.mounted.contains(&remote);
+                    this.apply_mount_config(
+                        remote.clone(),
+                        config.clone(),
+                        Box::new(move |this, result, cx| match result {
+                            Ok(()) => {
+                                if this.modal_is::<MountOptionsModal>() {
+                                    this.modal = None;
+                                }
+                                if mounted {
+                                    this.toast(format!("{remote} remounted"), false, cx);
+                                }
+                                cx.notify();
+                            }
+                            Err(why) => {
+                                modal.update(cx, |m, cx| m.failed(why, cx)).ok();
+                            }
+                        }),
+                        cx,
+                    );
                 }
                 MountOptionsEvent::Dismiss => this.modal = None,
             }
@@ -125,106 +381,83 @@ impl Workspace {
 impl Render for MountOptionsModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         focus_once(&mut self.focused, &self.focus_handle, window, cx);
+        let remote = self.seed.remote.clone();
+        let save_label = match (self.seed.mounted, self.saving) {
+            (_, true) => "Remounting\u{2026}",
+            (true, false) => "Save and remount",
+            (false, false) => "Save",
+        };
+        let read_only = self.switch_row(
+            "mo-readonly",
+            "Read-only",
+            "Block changes made through the mount.".into(),
+            self.read_only,
+            |this, cx| {
+                this.read_only = !this.read_only;
+                cx.notify();
+            },
+            cx,
+        );
+        let startup = self.switch_row(
+            "mo-startup",
+            "Mount at startup",
+            format!("Mount {remote} whenever rspace opens."),
+            self.at_startup,
+            |this, cx| {
+                this.at_startup = !this.at_startup;
+                cx.notify();
+            },
+            cx,
+        );
+        let (header, limits, banner) = (self.header(cx), self.limits(cx), self.banner());
+        let default_note = format!("{} is the default", self.seed.defaults.cache_mode.label());
+        let mode = segmented(
+            "mo-mode",
+            &mode_options(),
+            self.cache_mode,
+            |this: &mut Self, mode, cx| {
+                this.cache_mode = mode;
+                cx.notify();
+            },
+            cx,
+        );
         modal_card("mount-options-card", &self.focus_handle, cx)
             .key_context("modal MountOptions")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::cancel))
-            .w(rem(520.0))
-            .gap(rem(16.0))
+            .w(rem(500.0))
+            .gap(rem(18.0))
+            .child(header)
+            .child(divider())
             .child(
-                h_flex()
-                    .items_start()
-                    .gap(rem(12.0))
-                    .child(dialog_head(
-                        None,
-                        format!("Mount options for {}", self.remote),
-                        Some(
-                            format!(
-                                "Appears as a folder at {}. Changes apply the next time you mount.",
-                                mount_path(&self.remote)
-                            )
-                            .into(),
-                        ),
-                    ))
-                    .child(
-                        icon_button("mo-close", "icons/x.svg", "Close")
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(MountOptionsEvent::Dismiss))),
-                    ),
-            )
-            .child(form_field(
-                "File cache",
-                "",
-                false,
-                None,
                 v_flex()
-                    .p(px(1.0))
-                    .rounded(rem(8.0))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .child(self.mode_row(
-                        CacheMode::Off,
-                        "Off",
-                        "No local copies. Some apps can\u{2019}t save or seek inside files.",
-                        cx,
-                    ))
-                    .child(self.mode_row(
-                        CacheMode::Minimal,
-                        "Minimal",
-                        "Caches only files opened to read and write at once.",
-                        cx,
-                    ))
-                    .child(self.mode_row(
-                        CacheMode::Writes,
-                        "Writes",
-                        "Caches files while they\u{2019}re written. Works with most apps.",
-                        cx,
-                    ))
-                    .child(self.mode_row(
-                        CacheMode::Full,
-                        "Full",
-                        "Caches everything read or written. Best for editing; uses the most disk.",
-                        cx,
-                    )),
-            ))
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap(rem(12.0))
-                    .child(div().flex_1().min_w(px(0.0)).child(form_field(
-                        "Cache size limit",
-                        "For example 10G or 500M.",
-                        false,
-                        None,
-                        self.cache_size.clone(),
-                    )))
-                    .child(div().flex_1().min_w(px(0.0)).child(form_field(
-                        "Keep cached files for",
-                        "For example 30m or 12h.",
-                        false,
-                        None,
-                        self.cache_age.clone(),
-                    ))),
+                    .gap(rem(8.0))
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .text_xs()
+                            .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(FG_MUTED)).child("File cache"))
+                            .child(div().text_color(rgb(FG_SUBTLE)).child(default_note)),
+                    )
+                    .child(mode)
+                    .child(div().text_xs().text_color(rgb(FG_MUTED)).child(mode_hint(self.cache_mode))),
             )
-            .child(
-                Checkbox::new("mo-readonly", self.read_only)
-                    .label("Read-only")
-                    .description("Block changes made through the mount.")
-                    .focus(&self.ro_focus)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.read_only = !this.read_only;
-                        cx.notify();
-                    })),
-            )
+            .child(v_flex().gap(rem(14.0)).child(read_only).child(startup))
+            .child(limits)
+            .children(banner)
             .child(
                 h_flex()
                     .w_full()
-                    .pt(rem(4.0))
                     .gap(rem(8.0))
                     .child(
-                        Button::new("mo-reset", "Reset to defaults", ButtonStyle::Ghost)
+                        Button::new("mo-reset", "Use my defaults", ButtonStyle::Ghost)
                             .tight()
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reset(cx))),
+                            .tooltip("The options from Settings \u{203a} Mounts")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                let defaults = this.seed.defaults.clone();
+                                this.load(&defaults, cx);
+                            })),
                     )
                     .child(div().flex_1())
                     .child(
@@ -232,20 +465,47 @@ impl Render for MountOptionsModal {
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(MountOptionsEvent::Dismiss))),
                     )
                     .child(
-                        Button::new("mo-save", "Save", ButtonStyle::Primary)
+                        Button::new("mo-save", save_label, ButtonStyle::Primary)
+                            .loading(self.saving)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.emit_save(cx))),
                     ),
             )
     }
 }
 
+/// `text` ending in a full stop, to run on into another sentence.
+fn sentence(text: &str) -> String {
+    if text.ends_with('.') { text.to_string() } else { format!("{text}.") }
+}
+
 /// Where `remote` mounts, with the home folder shortened to `~`.
 pub(crate) fn mount_path(remote: &str) -> String {
-    let Some(path) = rspace_core::mountpoint(remote) else {
-        return remote.to_string();
-    };
+    rspace_core::mountpoint(remote).map_or_else(|| remote.to_string(), |p| tilde(&p))
+}
+
+/// `path` with the home folder shortened to `~` (not on Windows, where `~`
+/// means nothing to users).
+pub(crate) fn tilde(path: &std::path::Path) -> String {
     match std::env::home_dir().and_then(|h| path.strip_prefix(h).ok().map(|p| p.to_path_buf())) {
+        Some(rel) if !cfg!(windows) && rel.as_os_str().is_empty() => "~".to_string(),
         Some(rel) if !cfg!(windows) => format!("~/{}", rel.display()),
         _ => path.display().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limits_summary_reads_as_a_phrase() {
+        assert_eq!(limits_summary("", ""), "No size limit, kept 1h");
+        assert_eq!(limits_summary("10G", "12h"), "Up to 10G, kept 12h");
+    }
+
+    #[test]
+    fn sentence_ends_once() {
+        assert_eq!(sentence("Couldn\u{2019}t mount a"), "Couldn\u{2019}t mount a.");
+        assert_eq!(sentence("a is in use. Try again."), "a is in use. Try again.");
     }
 }

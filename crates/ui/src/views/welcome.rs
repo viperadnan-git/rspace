@@ -14,10 +14,6 @@ const QUICK_ADD: [(Option<&str>, &str, &str); 6] = [
     (None, "Other storage", "Browse every type rclone supports"),
 ];
 
-fn plural(n: usize, one: &str) -> String {
-    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
-}
-
 /// Section label; add a trailing control as a child.
 fn section(title: &'static str) -> Div {
     h_flex()
@@ -250,7 +246,7 @@ impl Workspace {
     fn returning(&self, cursor: Option<usize>, cx: &mut Context<Self>) -> impl IntoElement {
         let mounted: Vec<RemoteInfo> =
             self.remotes.iter().filter(|r| self.mounted.contains(&r.name)).cloned().collect();
-        let mut status = plural(self.remotes.len(), "remote");
+        let mut status = plural(self.remotes.len() as u64, "remote");
         if !mounted.is_empty() {
             status.push_str(&format!(" \u{b7} {} mounted", mounted.len()));
         }

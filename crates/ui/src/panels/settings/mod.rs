@@ -6,6 +6,8 @@ use gpui::{ElementId, FontWeight};
 use super::*;
 
 mod actions;
+mod mounts;
+pub(crate) use mounts::mount_limit_fields;
 mod sections;
 
 impl Workspace {
@@ -13,6 +15,7 @@ impl Workspace {
         let section = self.settings.section;
         let page = match section {
             SettingsSection::General => self.general_section(cx).into_any_element(),
+            SettingsSection::Mounts => self.mounts_section(cx).into_any_element(),
             SettingsSection::Rclone => self.rclone_section(cx).into_any_element(),
             SettingsSection::Storage => self.storage_section(cx).into_any_element(),
             SettingsSection::About => self.about_section(cx).into_any_element(),

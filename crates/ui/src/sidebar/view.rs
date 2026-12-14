@@ -167,46 +167,130 @@ fn section_label(text: &'static str) -> impl IntoElement {
 }
 
 impl Sidebar {
-    /// Mounted remotes and where they appear on disk; a click opens the folder.
-    fn mounted_section(&self, ordered: &[RemoteInfo], mounted: &HashSet<String>, cx: &mut Context<Self>) -> Div {
+    /// Mounted remotes, plus those mounting or failed, with where they appear
+    /// on disk or what they're doing. A click opens the folder.
+    fn mounted_section(&self, rows: Vec<(String, Option<MountStatus>)>, cx: &mut Context<Self>) -> Div {
+        let unmount_all = icon_button("unmount-all", "icons/eject.svg", "Unmount all").on_click(cx.listener(
+            |this, _: &ClickEvent, _, cx| {
+                this.workspace.update(cx, |ws, cx| ws.unmount_all(cx)).ok();
+            },
+        ));
+        let any_mounted = rows.iter().any(|(_, s)| !matches!(s, Some(MountStatus::Failed(_))));
         v_flex()
             .flex_shrink_0()
             .px(rem(6.0))
-            .py(rem(8.0))
+            .py(rem(6.0))
             .border_t_1()
             .border_color(rgb(SEPARATOR))
-            .child(div().px(rem(6.0)).pb(rem(6.0)).child(section_label("Mounted")))
-            .children(ordered.iter().filter(|r| mounted.contains(&r.name)).map(|r| {
-                let name = r.name.clone();
+            .child(
                 h_flex()
-                    .id(SharedString::from(format!("mounted-{}", r.name)))
-                    .items_start()
-                    .gap(rem(8.0))
-                    .px(rem(6.0))
-                    .py(rem(4.0))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgba(OVERLAY)))
-                    .tip(crate::SHOW_IN_FILE_MANAGER)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.workspace.update(cx, |ws, cx| ws.reveal_mount(&name, cx)).ok();
-                    }))
-                    .child(status_dot(SUCCESS).mt(rem(6.0)))
+                    .h(rem(22.0))
+                    .pl(rem(6.0))
+                    .pb(rem(2.0))
+                    .justify_between()
+                    .child(section_label("Mounted"))
+                    .when(any_mounted, |el| el.child(unmount_all)),
+            )
+            .children(rows.into_iter().map(|(name, status)| self.mount_row(name, status, cx)).collect::<Vec<_>>())
+    }
+
+    fn mount_row(&self, name: String, status: Option<MountStatus>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let group = SharedString::from(format!("mount-{name}"));
+        let busy = matches!(status, Some(MountStatus::Mounting | MountStatus::Unmounting));
+        let failed = matches!(status, Some(MountStatus::Failed(_)));
+        let reason = match &status {
+            Some(MountStatus::Failed(why)) => Some(why.clone()),
+            _ => None,
+        };
+        let (line, color): (String, u32) = match &status {
+            None => (crate::mount_options::mount_path(&name), FG_SUBTLE),
+            Some(MountStatus::Mounting) => ("Mounting\u{2026}".into(), FG_SUBTLE),
+            Some(MountStatus::Unmounting) => ("Unmounting\u{2026}".into(), FG_SUBTLE),
+            Some(MountStatus::Uploading(n)) => (format!("Uploading {}", plural(*n, "file")), ACCENT_TEXT),
+            Some(MountStatus::Failed(_)) => ("Couldn\u{2019}t mount".into(), DANGER),
+        };
+        let marker = if busy {
+            spinner(SharedString::from(format!("mount-spin-{name}")), px(10.0), FG_MUTED).into_any_element()
+        } else {
+            status_dot(if failed { DANGER } else { SUCCESS }).mt(rem(2.0)).into_any_element()
+        };
+        let action = if failed {
+            let (retry, dismiss) = (name.clone(), name.clone());
+            h_flex()
+                .child(
+                    icon_button(SharedString::from(format!("retry-{name}")), "icons/rotate_ccw.svg", "Retry").on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let remote = retry.clone();
+                            this.workspace.update(cx, |ws, cx| ws.set_mount(remote, true, cx)).ok();
+                        }),
+                    ),
+                )
+                .child(icon_button(SharedString::from(format!("dismiss-{name}")), "icons/x.svg", "Dismiss").on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.workspace.update(cx, |ws, cx| ws.dismiss_mount_failure(&dismiss, cx)).ok();
+                    }),
+                ))
+                .into_any_element()
+        } else if busy {
+            div().into_any_element()
+        } else {
+            let eject = name.clone();
+            div()
+                .invisible()
+                .group_hover(group.clone(), |s| s.visible())
+                .child(icon_button(SharedString::from(format!("eject-{name}")), "icons/eject.svg", "Unmount").on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        let remote = eject.clone();
+                        this.workspace.update(cx, |ws, cx| ws.set_mount(remote, false, cx)).ok();
+                    }),
+                ))
+                .into_any_element()
+        };
+        let (open, menu) = (name.clone(), name.clone());
+        h_flex()
+            .id(SharedString::from(format!("mounted-{name}")))
+            .group(group)
+            .gap(rem(8.0))
+            .pl(rem(6.0))
+            .pr(rem(2.0))
+            .py(rem(3.0))
+            .rounded_md()
+            .hover(|s| s.bg(rgba(OVERLAY)))
+            .when(!failed && !busy, |el| {
+                el.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.workspace.update(cx, |ws, cx| ws.reveal_mount(&open, cx)).ok();
+                }))
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
+                    cx.emit(SidebarEvent::MountMenu(menu.clone(), ev.position));
+                }),
+            )
+            .child(h_flex().w(rem(10.0)).flex_shrink_0().justify_center().child(marker))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_xs()
+                    .child(div().truncate().text_color(rgb(FG)).child(name.clone()))
                     .child(
-                        v_flex().min_w(px(0.0)).text_xs().child(div().text_color(rgb(FG)).child(r.name.clone())).child(
-                            div()
-                                .truncate()
-                                .text_color(rgb(FG_SUBTLE))
-                                .child(crate::mount_options::mount_path(&r.name)),
-                        ),
-                    )
-            }))
+                        div()
+                            .id(SharedString::from(format!("mount-line-{name}")))
+                            .truncate()
+                            .text_color(rgb(color))
+                            .child(line)
+                            .when_some(reason, |el, why| el.tip(why)),
+                    ),
+            )
+            .child(action)
     }
 }
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (ordered, pinned_count, open, mounted, rail) = self
+        let (ordered, pinned_count, open, mounted, rail, mount_rows) = self
             .workspace
             .upgrade()
             .map(|ws| {
@@ -217,6 +301,7 @@ impl Render for Sidebar {
                     ws.has_open_remote(cx),
                     ws.mounted_set(),
                     ws.sidebar_rail(window),
+                    ws.mount_rows(),
                 )
             })
             .unwrap_or_default();
@@ -258,7 +343,6 @@ impl Render for Sidebar {
                 }
             })
             .collect();
-        let any_mounted = ordered.iter().any(|r| mounted.contains(&r.name));
         let add = icon_button("add-remote", "icons/plus.svg", "Add remote")
             .when(rail, |b| b.tooltip_show_delay(std::time::Duration::ZERO))
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::Add)));
@@ -329,7 +413,7 @@ impl Render for Sidebar {
                 )
             }
         })
-        .when(any_mounted, |el| el.child(self.mounted_section(&ordered, &mounted, cx)))
+        .when(!mount_rows.is_empty(), |el| el.child(self.mounted_section(mount_rows, cx)))
         .into_any_element()
     }
 }

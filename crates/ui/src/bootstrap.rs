@@ -22,6 +22,7 @@ impl AssetSource for Assets {
             };
         }
         Ok(icons!(
+            "eject",
             "folder",
             "file",
             "file_archive",
@@ -212,10 +213,11 @@ pub fn run(startup: Startup) {
         // ponytail: read once at launch; toggling the setting needs a relaunch.
         cx.set_reduce_motion(os_reduce_motion());
         keymap::bind(cx);
+        crate::background::bind(cx);
         text_input::bind_keys(cx);
         picker::bind_keys(cx);
         cx.set_menus(app_menus());
-        cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+        cx.on_action(|_: &Quit, cx: &mut App| crate::background::quit(cx));
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

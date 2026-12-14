@@ -10,8 +10,6 @@ use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep};
 
 use crate::client::RcClient;
-#[cfg(any(unix, windows))]
-use crate::mount::SharedMounts;
 
 pub type SharedDaemon = Arc<Mutex<Daemon>>;
 
@@ -131,7 +129,7 @@ async fn spawn_healthy(
     Ok((child, client))
 }
 
-/// How every rclone process (`rcd` and mounts) is launched.
+/// How `rcd` is launched.
 #[derive(Clone)]
 pub(crate) struct Launch {
     rclone: PathBuf,
@@ -159,8 +157,8 @@ impl Launch {
         // Never prompt for an encrypted config's password: rclone then fails
         // config reads with a clear error, answered by `config/unlock`.
         cmd.arg("--ask-password=false")
-            // One log file beside the app's logs (all append; rclone rotates it), at
-            // INFO so per-file transfer errors and mount failures are recorded.
+            // One log file beside the app's logs (rclone rotates it), at INFO so
+            // per-file transfer errors and mount failures are recorded.
             .args(["--log-file".as_ref(), self.log_file.as_os_str()])
             .args(["--log-level", "INFO", "--log-file-max-size", "10M", "--log-file-max-backups=3"])
             // rclone resolves a `local` remote's relative paths (and bare `loc:`)
@@ -186,66 +184,48 @@ async fn await_healthy(client: &RcClient, timeout: Duration) -> Result<(), Daemo
     Err(DaemonError::Unhealthy(timeout))
 }
 
-/// Tear down mounts and the daemon on a termination signal, then exit —
-/// `kill_on_drop` doesn't run when a signal kills the process. Acts on the
-/// shared (restart-safe) daemon. Unix: SIGINT/SIGTERM. Windows: Ctrl-* events.
+/// Resolves on the first termination signal. Unix: SIGINT/SIGTERM. Windows:
+/// Ctrl-* events.
 #[cfg(unix)]
-pub fn install_signal_cleanup(handle: &tokio::runtime::Handle, daemon: SharedDaemon, mounts: SharedMounts) {
+pub(crate) async fn termination_signal() {
     use tokio::signal::unix::{SignalKind, signal};
 
-    handle.spawn(async move {
-        let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else {
-            return;
-        };
-        tokio::select! {
-            _ = term.recv() => {}
-            _ = int.recv() => {}
-        }
-        signal_shutdown(daemon, mounts).await;
-    });
+    let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = int.recv() => {}
+    }
 }
 
 #[cfg(windows)]
-pub fn install_signal_cleanup(handle: &tokio::runtime::Handle, daemon: SharedDaemon, mounts: SharedMounts) {
+pub(crate) async fn termination_signal() {
     use tokio::signal::windows;
 
-    handle.spawn(async move {
-        let (Ok(mut cc), Ok(mut brk), Ok(mut close), Ok(mut shutdown), Ok(mut logoff)) = (
-            windows::ctrl_c(),
-            windows::ctrl_break(),
-            windows::ctrl_close(),
-            windows::ctrl_shutdown(),
-            windows::ctrl_logoff(),
-        ) else {
-            return;
-        };
-        tokio::select! {
-            _ = cc.recv() => {}
-            _ = brk.recv() => {}
-            _ = close.recv() => {}
-            _ = shutdown.recv() => {}
-            _ = logoff.recv() => {}
-        }
-        signal_shutdown(daemon, mounts).await;
-    });
+    let (Ok(mut cc), Ok(mut brk), Ok(mut close), Ok(mut shutdown), Ok(mut logoff)) = (
+        windows::ctrl_c(),
+        windows::ctrl_break(),
+        windows::ctrl_close(),
+        windows::ctrl_shutdown(),
+        windows::ctrl_logoff(),
+    ) else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        _ = cc.recv() => {}
+        _ = brk.recv() => {}
+        _ = close.recv() => {}
+        _ = shutdown.recv() => {}
+        _ = logoff.recv() => {}
+    }
 }
 
-/// Upper bound on teardown (unmounts + daemon exit) before the process gives up
-/// and exits anyway. Shared by the signal path and [`crate::Service::shutdown`].
+/// Upper bound on each teardown phase (unmounts, then daemon exit) before the
+/// process gives up and exits anyway, on quit and on a signal. A stuck lock
+/// (mid restart) is bounded too: the pid file and mount-table reap on the next
+/// launch are the backstops for any survivor.
 pub(crate) const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(4);
-
-/// Unmount everything and shut the daemon down (bounded), then exit. A stuck
-/// lock (mid restart) is bounded too — the pid file and mount-table reap on the
-/// next launch are the backstops for any survivor.
-#[cfg(any(unix, windows))]
-async fn signal_shutdown(daemon: SharedDaemon, mounts: SharedMounts) -> ! {
-    let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, async {
-        mounts.lock().await.unmount_all().await;
-        daemon.lock().await.shutdown().await;
-    })
-    .await;
-    std::process::exit(130);
-}
 
 /// Kill daemons orphaned by crashed runs: every `rcd-<owner>.pid` beside
 /// `pidfile` whose owning process is gone. A live instance's daemon is left
@@ -269,6 +249,10 @@ pub fn reap_orphan(pidfile: &Path) {
             && crate::proc::cmdline_contains(pid, &["rclone", "rcd"])
         {
             crate::proc::terminate(pid);
+            // TERM runs rclone's exit-time unmount of what it still lists, a
+            // `diskutil` that hangs (see `mount::release`) and outlives it.
+            #[cfg(unix)]
+            crate::proc::kill_group(pid);
         }
         let _ = std::fs::remove_file(&path);
     }

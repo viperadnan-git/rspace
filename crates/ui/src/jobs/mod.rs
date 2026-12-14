@@ -3,4 +3,5 @@
 use super::*;
 
 mod mounts;
+pub(crate) use mounts::{MountFailure, MountStatus};
 mod ops;
