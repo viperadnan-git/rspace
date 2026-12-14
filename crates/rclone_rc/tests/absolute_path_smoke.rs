@@ -2,7 +2,7 @@
 //! listings, operations and file fetches, while rcd runs in the home dir.
 //! Ignored by default.
 
-use rspace_rclone_rc::{ArgValue, Daemon, InfoOp, Operation, Service, detect};
+use rspace_rclone_rc::{ArgValue, Daemon, InfoOp, InfoResult, Operation, Service, detect};
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires rclone"]
@@ -39,8 +39,10 @@ async fn absolute_paths_on_a_local_remote() {
     assert_eq!(bytes, b"hi");
 
     // md5("hi")
-    let sum = service.checksum("loc", &file, "md5").await.unwrap();
-    assert_eq!(sum, "49f68a5c8493ec2c0bf489821c21fc3b");
+    let hash = [path(&file, false), ArgValue::Name("md5".into())];
+    let (method, params) = InfoOp::Hash.build(&hash).unwrap();
+    let sum = InfoOp::Hash.parse(&service.query(method, params).await.unwrap());
+    assert!(matches!(sum, Some(InfoResult::Hash(s)) if s == "49f68a5c8493ec2c0bf489821c21fc3b"));
 
     let fetched = service.fetch_to("loc", &file, &root.join("fetched")).await.unwrap();
     assert_eq!(std::fs::read(fetched).unwrap(), b"hi");

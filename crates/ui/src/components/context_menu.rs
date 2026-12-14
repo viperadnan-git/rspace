@@ -264,22 +264,16 @@ impl Render for ContextMenu {
                     .border_b_1()
                     .border_color(rgb(SEPARATOR_ELEVATED))
                     .child(
-                        h_flex()
-                            .gap(rem(8.0))
-                            .min_w(px(0.0))
-                            .when_some(h.dot, |el, c| {
-                                el.child(div().size(rem(6.0)).flex_shrink_0().rounded_full().bg(rgb(c)))
-                            })
-                            .child(
-                                div()
-                                    .min_w(px(0.0))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    // Middle, so a long file name keeps its extension.
-                                    .text_ellipsis_middle()
-                                    .text_color(rgb(FG))
-                                    .child(h.title.clone()),
-                            ),
+                        h_flex().gap(rem(8.0)).min_w(px(0.0)).when_some(h.dot, |el, c| el.child(status_dot(c))).child(
+                            div()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                // Middle, so a long file name keeps its extension.
+                                .text_ellipsis_middle()
+                                .text_color(rgb(FG))
+                                .child(h.title.clone()),
+                        ),
                     )
                     .when(!h.subtitle.is_empty(), |el| {
                         el.child(
@@ -392,11 +386,7 @@ impl Render for ContextMenu {
             // A long name in the header truncates instead of widening the menu.
             .max_w(rem(300.0))
             .p(rem(4.0))
-            .rounded_lg()
-            .bg(rgb(ELEVATED))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .shadow(menu_shadow())
+            .map(menu_chrome)
             .text_color(rgb(FG))
             .on_mouse_down_out(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(DismissEvent)))
             .children(items)

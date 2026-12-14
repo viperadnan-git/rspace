@@ -3,20 +3,21 @@
 use gpui::FontWeight;
 
 use super::*;
-use crate::status_screen::REPO_URL;
+use crate::status_screen::{REPO_URL, semver};
 use crate::update::RELEASES_URL;
 
 const RCLONE_URL: &str = "https://rclone.org";
-const BANDWIDTH: [(Option<&str>, &str); 4] =
-    [(None, "Unlimited"), (Some("1M"), "1 MiB/s"), (Some("10M"), "10 MiB/s"), (Some("50M"), "50 MiB/s")];
 
 impl Workspace {
     pub(super) fn general_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (size_keys, shortcuts) = if cfg!(target_os = "macos") {
-            ("Scales the whole app. \u{2318}+ and \u{2318}\u{2212} work anywhere; \u{2318}0 resets.", "\u{2318}/")
-        } else {
-            ("Scales the whole app. Ctrl + and Ctrl \u{2212} work anywhere; Ctrl 0 resets.", "Ctrl /")
-        };
+        let keys = |action: &dyn gpui::Action| crate::keybindings::action_keys(action, cx).unwrap_or_default();
+        let size_keys = format!(
+            "Scales the whole app. {} and {} work anywhere; {} resets.",
+            keys(&ZoomIn),
+            keys(&ZoomOut),
+            keys(&ZoomReset)
+        );
+        let shortcuts = keys(&ShowKeybindings);
         let download = self.store.get().download_dir().display().to_string();
         v_flex()
             .child(sub_heading("Interface", true))
@@ -64,13 +65,28 @@ impl Workspace {
             ))
     }
 
-    /// The bandwidth presets as chips (same values as the status-bar menu).
+    /// The bandwidth presets as chips (same values as the status-bar menu), plus
+    /// Custom: picking it applies the MiB/s field shown beneath.
     fn bandwidth_segments(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.store.get().bwlimit.clone();
-        h_flex().gap(rem(4.0)).children(BANDWIDTH.into_iter().map(|(rate, label)| {
-            chip(SharedString::from(format!("bw-{label}")), label, current.as_deref() == rate)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_bwlimit(rate.map(Into::into), cx)))
-        }))
+        let custom = custom_mib(current.as_deref()).is_some();
+        v_flex()
+            .items_end()
+            .gap(rem(8.0))
+            .child(
+                h_flex()
+                    .gap(rem(4.0))
+                    .children(BANDWIDTH.into_iter().map(|(rate, label)| {
+                        chip(SharedString::from(format!("bw-{label}")), label, current.as_deref() == rate).on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| this.set_bwlimit(rate.map(Into::into), cx)),
+                        )
+                    }))
+                    .child(chip("bw-custom", "Custom", custom).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let mib = this.settings.bwlimit_field.read(cx).value();
+                        this.set_bwlimit(Some(format!("{mib}M")), cx);
+                    }))),
+            )
+            .when(custom, |el| el.child(self.settings.bwlimit_field.clone()))
     }
 
     pub(super) fn rclone_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -117,7 +133,7 @@ impl Workspace {
             RcHealth::Restarting => (FG_SUBTLE, "Restarting\u{2026}"),
             RcHealth::Unknown => (FG_SUBTLE, "Connecting\u{2026}"),
         };
-        let version = rclone_semver(&self.version);
+        let version = semver(&self.version);
         let remotes = match self.remotes.len() {
             1 => "1 remote".to_string(),
             n => format!("{n} remotes"),
@@ -150,7 +166,7 @@ impl Workspace {
             .child(node(
                 h_flex()
                     .gap(rem(6.0))
-                    .child(div().size(rem(6.0)).rounded_full().bg(rgb(dot)))
+                    .child(status_dot(dot))
                     .child(strong(format!("rclone {version}")))
                     .into_any_element(),
                 state.into(),
@@ -228,6 +244,7 @@ impl Workspace {
                         .child(
                             Button::new(save_id, "Save and relaunch", ButtonStyle::Primary)
                                 .size(ControlSize::Small)
+                                .loading(self.settings.rclone_checking)
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm_rclone_edit(cx))),
                         ),
                 )
@@ -304,7 +321,7 @@ impl Workspace {
         let legend = |color: u32, amount: u64, what: &'static str, detail: &'static str| {
             h_flex()
                 .gap(rem(6.0))
-                .child(div().size(rem(6.0)).rounded_full().bg(rgb(color)))
+                .child(status_dot(color))
                 .child(div().text_color(rgb(FG)).child(format!("{} {what}", human_size(amount as i64))))
                 .child(div().text_color(rgb(FG_MUTED)).child(detail))
         };
@@ -370,7 +387,7 @@ impl Workspace {
                 .child(label)
                 .child(svg().path("icons/external_link.svg").size(rem(11.0)).text_color(rgb(ACCENT_TEXT)))
         };
-        let rclone = format!("{} at {}", rclone_semver(&self.version), self.settings.rclone_bin);
+        let rclone = format!("{} at {}", semver(&self.version), self.settings.rclone_bin);
         v_flex()
             .child(
                 h_flex()
@@ -436,9 +453,4 @@ impl Workspace {
             ))
             .child(row("rclone", desc(rclone), link("about-rclone", "rclone.org", RCLONE_URL.into(), false, cx), true))
     }
-}
-
-/// "rclone v1.76.0" (rclone's own first line) → "1.76.0".
-fn rclone_semver(version: &str) -> &str {
-    version.trim_start_matches("rclone").trim().trim_start_matches('v')
 }

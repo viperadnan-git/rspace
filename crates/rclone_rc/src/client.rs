@@ -272,20 +272,21 @@ fn status_error(status: u16, body: &str) -> RcError {
     }
 }
 
-/// Upper bound for control-plane calls (jobs, stats, config bookkeeping): they
-/// answer at once, so running past this means a wedged daemon.
+/// Upper bound for control-plane calls: they answer at once, so running past
+/// this means a wedged daemon.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Whether a call is control-plane and may be time-bounded. Synchronous backend
-/// work (listing, check, size, OAuth sign-in in `config/create`) takes as long
-/// as the remote needs, so it is never cut off; dropping the request cancels it
-/// in rclone instead. An `_async` submission returns a job id at once.
-fn bounded(method: &str, body: &Value) -> bool {
-    let is_async = body.get("_async").and_then(Value::as_bool).unwrap_or(false);
-    let backend = method.starts_with("operations/")
-        || method.starts_with("sync/")
-        || matches!(method, "config/create" | "config/update");
-    is_async || !backend
+/// How a call is bounded and logged; each caller knows which it makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Answers at once (job submission, config bookkeeping): time-bounded.
+    Control,
+    /// A frequent status poll: bounded like `Control`, logged at `trace`.
+    Poll,
+    /// Synchronous backend work (listing, check, OAuth sign-in in
+    /// `config/create`): takes as long as the remote needs, so it is never cut
+    /// off; dropping the request cancels it in rclone instead.
+    Backend,
 }
 
 fn rc_error_message(body: &str) -> String {
@@ -309,31 +310,43 @@ impl RcClient {
     pub fn new(base_url: String, user: String, pass: String) -> Self {
         // No client-wide read timeout: reqwest applies it to the wait for the
         // response too, which would fail any backend call running past it.
-        // Control-plane calls get a per-request bound instead (see `bounded`).
+        // Control-plane calls get a per-request bound instead (see `Kind`).
         let http = Client::builder().connect_timeout(Duration::from_secs(5)).build().unwrap_or_else(|_| Client::new());
         Self { base_url, user, pass, http }
     }
 
-    /// POST to an RC method with a JSON body, returning the decoded response.
-    /// Polls log at `trace`, other calls at `debug`, failures at `warn`.
+    /// POST a control-plane RC method (answers at once; time-bounded) with a
+    /// JSON body, returning the decoded response.
     pub async fn call<T: DeserializeOwned>(&self, method: &str, body: &Value) -> Result<T, RcError> {
+        self.send(method, body, Kind::Control).await
+    }
+
+    /// POST backend work that runs as long as the remote needs (never cut off).
+    pub async fn call_backend<T: DeserializeOwned>(&self, method: &str, body: &Value) -> Result<T, RcError> {
+        self.send(method, body, Kind::Backend).await
+    }
+
+    async fn poll<T: DeserializeOwned>(&self, method: &str, body: &Value) -> Result<T, RcError> {
+        self.send(method, body, Kind::Poll).await
+    }
+
+    /// Polls log at `trace`, other calls at `debug`, failures at `warn`.
+    async fn send<T: DeserializeOwned>(&self, method: &str, body: &Value, kind: Kind) -> Result<T, RcError> {
         let start = std::time::Instant::now();
-        let result = self.call_inner(method, body).await;
+        let result = self.send_quiet(method, body, kind).await;
         let ms = start.elapsed().as_millis() as u64;
         match &result {
             Err(e) => tracing::warn!(method, elapsed_ms = ms, error = %e, "rc call failed"),
-            Ok(_) if matches!(method, "job/status" | "core/stats" | "config/oauthstatus" | "rc/noop") => {
-                tracing::trace!(method, elapsed_ms = ms, "rc call")
-            }
+            Ok(_) if kind == Kind::Poll => tracing::trace!(method, elapsed_ms = ms, "rc call"),
             Ok(_) => tracing::debug!(method, elapsed_ms = ms, "rc call"),
         }
         result
     }
 
-    async fn call_inner<T: DeserializeOwned>(&self, method: &str, body: &Value) -> Result<T, RcError> {
+    async fn send_quiet<T: DeserializeOwned>(&self, method: &str, body: &Value, kind: Kind) -> Result<T, RcError> {
         let mut req =
             self.http.post(format!("{}/{method}", self.base_url)).basic_auth(&self.user, Some(&self.pass)).json(body);
-        if bounded(method, body) {
+        if kind != Kind::Backend {
             req = req.timeout(CONTROL_TIMEOUT);
         }
         let resp = req.send().await?;
@@ -368,14 +381,14 @@ impl RcClient {
     }
 
     pub async fn noop(&self) -> Result<(), RcError> {
-        let _: Value = self.call("rc/noop", &json!({})).await?;
+        let _: Value = self.poll("rc/noop", &json!({})).await?;
         Ok(())
     }
 
     /// Startup readiness probe: [`Self::noop`] without failure logging, since
     /// connection refusals are expected until the daemon binds its port.
     pub(crate) async fn is_ready(&self) -> bool {
-        self.call_inner::<Value>("rc/noop", &json!({})).await.is_ok()
+        self.send_quiet::<Value>("rc/noop", &json!({}), Kind::Poll).await.is_ok()
     }
 
     pub async fn list_remotes(&self) -> Result<Vec<String>, RcError> {
@@ -407,9 +420,9 @@ impl RcClient {
 
     /// Stop rclone's local OAuth callback webserver (`config/oauthstop`).
     /// Best-effort: errors when no auth runs or the method is absent (older
-    /// rclone), so it logs at debug via `call_inner` instead of `call`'s warn.
+    /// rclone), so it logs at debug instead of `call`'s warn.
     pub async fn config_oauth_stop(&self) -> Result<(), RcError> {
-        let result = self.call_inner::<Value>("config/oauthstop", &json!({})).await;
+        let result = self.send_quiet::<Value>("config/oauthstop", &json!({}), Kind::Control).await;
         if let Err(e) = &result {
             tracing::debug!(error = %e, "config/oauthstop best-effort failed");
         }
@@ -426,7 +439,7 @@ impl RcClient {
             #[serde(default, rename = "authUrl")]
             auth_url: String,
         }
-        let s: Status = self.call("config/oauthstatus", &json!({})).await?;
+        let s: Status = self.poll("config/oauthstatus", &json!({})).await?;
         Ok((s.status == "running" && !s.auth_url.is_empty()).then_some(s.auth_url))
     }
 
@@ -436,6 +449,16 @@ impl RcClient {
     pub async fn config_unlock(&self, password: &str) -> Result<(), RcError> {
         let _: Value = self.call("config/unlock", &json!({ "configPassword": password })).await?;
         Ok(())
+    }
+
+    /// The daemon's rclone version as `(major, minor, patch)` (`core/version`).
+    pub async fn version(&self) -> Result<(u32, u32, u32), RcError> {
+        #[derive(Deserialize)]
+        struct Version {
+            decomposed: (u32, u32, u32),
+        }
+        let v: Version = self.call("core/version", &json!({})).await?;
+        Ok(v.decomposed)
     }
 
     /// Set the daemon-wide transfer rate (`core/bwlimit`): `"off"` or an rclone
@@ -472,11 +495,12 @@ impl RcClient {
         parameters: Value,
         opt: Value,
     ) -> Result<ConfigStep, RcError> {
-        self.call("config/create", &json!({ "name": name, "type": kind, "parameters": parameters, "opt": opt })).await
+        self.call_backend("config/create", &json!({ "name": name, "type": kind, "parameters": parameters, "opt": opt }))
+            .await
     }
 
     pub async fn config_update(&self, name: &str, parameters: Value, opt: Value) -> Result<ConfigStep, RcError> {
-        self.call("config/update", &json!({ "name": name, "parameters": parameters, "opt": opt })).await
+        self.call_backend("config/update", &json!({ "name": name, "parameters": parameters, "opt": opt })).await
     }
 
     /// List one directory level. `fs` is the remote (e.g. `"drive:"`), `remote`
@@ -484,13 +508,14 @@ impl RcClient {
     pub async fn list(&self, fs: &str, remote: &str) -> Result<Vec<Entry>, RcError> {
         // `noMimeType`: never shown, and on some backends (S3) reading it costs
         // a request per object.
-        let r: Listing =
-            self.call("operations/list", &json!({ "fs": fs, "remote": remote, "opt": { "noMimeType": true } })).await?;
+        let r: Listing = self
+            .call_backend("operations/list", &json!({ "fs": fs, "remote": remote, "opt": { "noMimeType": true } }))
+            .await?;
         Ok(r.list)
     }
 
     pub async fn fsinfo(&self, fs: &str) -> Result<FsInfo, RcError> {
-        self.call("operations/fsinfo", &json!({ "fs": fs })).await
+        self.call_backend("operations/fsinfo", &json!({ "fs": fs })).await
     }
 
     /// Server-side file bound on longest query word; caller narrows with [`Matcher`].
@@ -498,7 +523,7 @@ impl RcClient {
         let anchor = query.split_whitespace().max_by_key(|w| w.chars().count()).unwrap_or(query);
         let pattern = format!("*{}*", glob_escape(anchor));
         let r: Listing = self
-            .call(
+            .call_backend(
                 "operations/list",
                 &json!({
                     "fs": fs,
@@ -526,7 +551,7 @@ impl RcClient {
     }
 
     pub async fn job_status(&self, jobid: u64) -> Result<JobStatus, RcError> {
-        self.call("job/status", &json!({ "jobid": jobid })).await
+        self.poll("job/status", &json!({ "jobid": jobid })).await
     }
 
     pub async fn job_stop(&self, jobid: u64) -> Result<(), RcError> {
@@ -536,7 +561,7 @@ impl RcClient {
 
     /// `short`: skip the per-file transferring/checking arrays (unused).
     pub async fn stats(&self, group: &str) -> Result<Stats, RcError> {
-        self.call("core/stats", &json!({ "group": group, "short": true })).await
+        self.poll("core/stats", &json!({ "group": group, "short": true })).await
     }
 
     pub async fn transferred(&self, group: &str) -> Result<Vec<Transfer>, RcError> {
@@ -593,23 +618,6 @@ mod error_tests {
         assert!(matches!(status_error(500, wrong), RcError::ConfigLocked));
         assert!(matches!(status_error(500, r#"{"error":"directory not found"}"#), RcError::Status { .. }));
         assert!(matches!(status_error(500, r#"{"error":"job not found"}"#), RcError::JobNotFound));
-    }
-}
-
-#[cfg(test)]
-mod timeout_tests {
-    use super::bounded;
-    use serde_json::json;
-
-    #[test]
-    fn only_control_plane_and_async_calls_are_bounded() {
-        assert!(bounded("job/status", &json!({})));
-        assert!(bounded("core/stats", &json!({})));
-        assert!(bounded("config/dump", &json!({})));
-        assert!(!bounded("operations/check", &json!({})));
-        assert!(!bounded("operations/list", &json!({})));
-        assert!(!bounded("config/create", &json!({})));
-        assert!(bounded("sync/copy", &json!({ "_async": true })));
     }
 }
 

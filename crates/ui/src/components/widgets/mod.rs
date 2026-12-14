@@ -59,6 +59,20 @@ pub trait Tip: gpui::StatefulInteractiveElement {
         self.tooltip(tooltip_text(text.into())).tooltip_show_delay(std::time::Duration::from_millis(TOOLTIP_DELAY_MS))
     }
 
+    /// `text` plus the keys bound to `action`, read from the keymap when the
+    /// tooltip shows, e.g. "Refresh (⌘R)".
+    fn tip_keyed(self, text: impl Into<SharedString>, action: impl gpui::Action) -> Self {
+        let text = text.into();
+        self.tooltip(move |_, cx| {
+            let text = match crate::keybindings::action_keys(&action, cx) {
+                Some(keys) => format!("{text} ({keys})").into(),
+                None => text.clone(),
+            };
+            cx.new(|_| Tooltip { text }).into()
+        })
+        .tooltip_show_delay(std::time::Duration::from_millis(TOOLTIP_DELAY_MS))
+    }
+
     /// A text tooltip shown at once, for icon-only controls whose name lives in it.
     fn tip_now(self, text: impl Into<SharedString>) -> Self {
         self.tooltip(tooltip_text(text.into())).tooltip_show_delay(std::time::Duration::ZERO)
@@ -192,12 +206,25 @@ pub fn key_binding(keys: impl Into<SharedString>) -> impl IntoElement {
 }
 
 /// An icon-only button; `label` is its accessible name (icons have no text).
+/// An icon-only button; `label` is its accessible name and its tooltip.
 pub fn icon_button(
     id: impl Into<gpui::ElementId>,
     icon: &'static str,
     label: impl Into<SharedString>,
 ) -> Stateful<Div> {
-    tinted_icon_button(id, icon, FG_MUTED, label)
+    let label = label.into();
+    tinted_icon_button(id, icon, FG_MUTED, label.clone()).tip(label)
+}
+
+/// [`icon_button`] whose tooltip also shows the keys bound to `action`.
+pub fn icon_button_keyed(
+    id: impl Into<gpui::ElementId>,
+    icon: &'static str,
+    label: impl Into<SharedString>,
+    action: impl gpui::Action,
+) -> Stateful<Div> {
+    let label = label.into();
+    tinted_icon_button(id, icon, FG_MUTED, label.clone()).tip_keyed(label, action)
 }
 
 fn tinted_icon_button(
@@ -222,11 +249,11 @@ fn tinted_icon_button(
 
 /// A copy button that acknowledges the copy: a green check while `copied`.
 /// Drive it with `Workspace::copy_with_feedback`.
-pub fn copy_button(id: impl Into<gpui::ElementId>, copied: bool) -> Stateful<Div> {
+pub fn copy_button(id: impl Into<gpui::ElementId>, copied: bool, label: &'static str) -> Stateful<Div> {
     if copied {
-        tinted_icon_button(id, "icons/check.svg", SUCCESS, "Copied")
+        tinted_icon_button(id, "icons/check.svg", SUCCESS, "Copied").tip("Copied")
     } else {
-        tinted_icon_button(id, "icons/copy.svg", FG_MUTED, "Copy")
+        tinted_icon_button(id, "icons/copy.svg", FG_MUTED, label).tip(label)
     }
 }
 
@@ -242,6 +269,16 @@ pub fn modal_shadow() -> Vec<gpui::BoxShadow> {
         gpui::BoxShadow::new(px(0.0), px(18.0), rgba(SHADOW).into()).blur_radius(px(48.0)),
         gpui::BoxShadow::new(px(0.0), px(2.0), rgba(SHADOW_NEAR).into()).blur_radius(px(6.0)),
     ]
+}
+
+/// The floating-surface chrome shared by menus, popovers, the palette and toasts.
+pub fn menu_chrome<E: Styled>(el: E) -> E {
+    el.rounded_lg().bg(rgb(ELEVATED)).border_1().border_color(rgb(BORDER)).shadow(menu_shadow())
+}
+
+/// A small round status light.
+pub fn status_dot(color: u32) -> Div {
+    div().size(rem(6.0)).flex_shrink_0().rounded_full().bg(rgb(color))
 }
 
 /// The shadow under menus, the palette and toasts: lighter than a modal's.
@@ -300,6 +337,28 @@ pub fn dialog_title(text: impl Into<SharedString>) -> impl IntoElement {
 
 pub fn dialog_text(text: impl Into<SharedString>) -> impl IntoElement {
     div().text_size(rem(13.0)).line_height(rem(19.0)).text_color(rgb(FG_MUTED)).child(text.into())
+}
+
+/// A layer filling its parent (position it `absolute`) that hands its laid-out
+/// bounds and the rem size to `entity` at prepaint. `f` returns whether that
+/// changed what renders; if so the entity re-renders next frame, since a notify
+/// sent mid-draw is dropped with the frame's dirty set.
+pub fn measure<T: 'static>(
+    entity: gpui::WeakEntity<T>,
+    f: impl Fn(&mut T, gpui::Bounds<Pixels>, Pixels) -> bool + 'static,
+) -> gpui::Canvas<()> {
+    gpui::canvas(
+        move |bounds, window, cx| {
+            let changed = entity.update(cx, |this, _| f(this, bounds, window.rem_size())).unwrap_or(false);
+            if changed {
+                let entity = entity.clone();
+                window.on_next_frame(move |_, cx| {
+                    entity.update(cx, |_, cx| cx.notify()).ok();
+                });
+            }
+        },
+        |_, _, _, _| {},
+    )
 }
 
 /// Focus `handle` once, tracked by `done`: a container takes initial keyboard
@@ -404,6 +463,16 @@ pub fn clamped_width(value: Option<f32>, default: f32, min: f32, max: f32) -> Pi
     px(value.unwrap_or(default).clamp(min, max))
 }
 
+/// A field's validation message: alert icon and text in the danger color.
+pub fn field_error(e: SharedString) -> Div {
+    h_flex()
+        .gap(rem(6.0))
+        .text_xs()
+        .text_color(rgb(DANGER))
+        .child(svg().path("icons/alert.svg").size(rem(12.0)).flex_shrink_0().text_color(rgb(DANGER)))
+        .child(e)
+}
+
 /// Label, control, then help below it; an error replaces the help so the
 /// layout doesn't shift.
 pub fn form_field(
@@ -425,14 +494,7 @@ pub fn form_field(
         )
         .child(control)
         .map(|el| match error {
-            Some(e) => el.child(
-                h_flex()
-                    .gap(rem(6.0))
-                    .text_xs()
-                    .text_color(rgb(DANGER))
-                    .child(svg().path("icons/alert.svg").size(rem(12.0)).flex_shrink_0().text_color(rgb(DANGER)))
-                    .child(e),
-            ),
+            Some(e) => el.child(field_error(e)),
             None => el.when(!help.is_empty(), |el| {
                 el.child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(help.to_string()))
             }),

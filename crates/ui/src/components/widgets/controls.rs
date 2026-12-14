@@ -280,67 +280,70 @@ pub fn radio(on: bool) -> impl IntoElement {
     })
 }
 
-/// A switch toggle matching Zed's settings switch: a rounded track (accent when
-/// on) with a sliding white thumb (dimmed when off). Set the handler with
-/// `on_click`, like [`Button`]; optional keyboard focus.
-#[derive(IntoElement)]
-pub struct Toggle {
-    id: ElementId,
-    focus: Option<FocusHandle>,
+/// A selectable card: radio, title and an optional description below it.
+/// Callers add the click and any trailing child.
+pub fn radio_card(
+    id: impl Into<ElementId>,
     on: bool,
-    on_click: Option<ClickHandler>,
+    title: impl Into<SharedString>,
+    desc: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    let desc = desc.into();
+    h_flex()
+        .id(id)
+        .items_start()
+        .gap(rem(10.0))
+        .px(rem(12.0))
+        .py(rem(9.0))
+        .rounded(rem(8.0))
+        .cursor_pointer()
+        .map(|el| if on { el.bg(rgba(SELECT)) } else { el.bg(rgba(OVERLAY)).hover(|s| s.bg(rgba(SELECT))) })
+        .child(div().mt(px(2.0)).child(radio(on)))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(rem(2.0))
+                .child(
+                    div()
+                        .text_size(rem(13.0))
+                        .text_color(rgb(FG))
+                        .when(on, |el| el.font_weight(FontWeight::MEDIUM))
+                        .child(title.into()),
+                )
+                .when(!desc.is_empty(), |el| {
+                    el.child(div().text_xs().text_color(rgb(if on { FG_MUTED } else { FG_SUBTLE })).child(desc))
+                }),
+        )
 }
 
-impl Toggle {
-    pub fn new(id: impl Into<ElementId>, on: bool) -> Self {
-        Self { id: id.into(), focus: None, on, on_click: None }
-    }
-
-    /// Make it keyboard-focusable (Tab order + focus ring).
-    pub fn focus(mut self, focus: Option<&FocusHandle>) -> Self {
-        self.focus = focus.cloned();
-        self
-    }
-
-    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_click = Some(Box::new(handler));
-        self
-    }
-}
-
-impl RenderOnce for Toggle {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let on = self.on;
-        let track = h_flex()
-            .id(self.id)
-            .w(rem(28.0))
-            .h(rem(16.0))
-            .px(px(2.0))
-            .flex_shrink_0()
-            .items_center()
-            .rounded_full()
-            .cursor_pointer()
-            .bg(rgb(if on { ACCENT } else { INSET }))
-            .border_1()
-            .border_color(rgb(if on { ACCENT } else { BORDER_STRONG }))
-            .when(on, |el| el.justify_end())
-            .when_some(self.on_click, |el, handler| el.on_click(move |ev, window, cx| handler(ev, window, cx)))
-            .child(div().size(rem(12.0)).rounded_full().bg(rgb(if on { ON_ACCENT } else { FG_MUTED })));
-        match self.focus {
-            Some(focus) => track.track_focus(&focus).tab_index(0).focus_visible(|s| s.border_color(rgb(ACCENT_TEXT))),
-            None => track,
-        }
-    }
-}
-
-/// A compact Zed-style switch; focusable (Tab-reachable) when given a handle,
-/// toggled by click or Enter/Space (gpui synthesizes the click on key press).
+/// A compact Zed-style switch: an accent track (inset when off) with a
+/// sliding thumb. Focusable (Tab-reachable) when given a handle, toggled by
+/// click or Enter/Space (gpui synthesizes the click on key press).
 pub fn switch<V: 'static>(
     id: impl Into<ElementId>,
     on: bool,
     focus: Option<&FocusHandle>,
     on_toggle: impl Fn(&mut V, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
-) -> Toggle {
-    Toggle::new(id, on).focus(focus).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_toggle(this, cx)))
+) -> gpui::Stateful<gpui::Div> {
+    let track = h_flex()
+        .id(id)
+        .w(rem(28.0))
+        .h(rem(16.0))
+        .px(px(2.0))
+        .flex_shrink_0()
+        .items_center()
+        .rounded_full()
+        .cursor_pointer()
+        .bg(rgb(if on { ACCENT } else { INSET }))
+        .border_1()
+        .border_color(rgb(if on { ACCENT } else { BORDER_STRONG }))
+        .when(on, |el| el.justify_end())
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_toggle(this, cx)))
+        .child(div().size(rem(12.0)).rounded_full().bg(rgb(if on { ON_ACCENT } else { FG_MUTED })));
+    match focus {
+        Some(focus) => track.track_focus(focus).tab_index(0).focus_visible(|s| s.border_color(rgb(ACCENT_TEXT))),
+        None => track,
+    }
 }

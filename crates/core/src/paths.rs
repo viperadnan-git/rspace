@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use directories::{BaseDirs, UserDirs};
 use thiserror::Error;
@@ -6,7 +7,14 @@ use thiserror::Error;
 /// User-visible root for mountpoints (`~/rspace`); each remote mounts at
 /// `mount_root()/<remote>`. Separate from the app's state directories.
 pub fn mount_root() -> Option<PathBuf> {
-    UserDirs::new().map(|u| u.home_dir().join(APP_NAME))
+    // Resolved once: UserDirs reads files on Linux, and views ask every frame.
+    static ROOT: LazyLock<Option<PathBuf>> = LazyLock::new(|| UserDirs::new().map(|u| u.home_dir().join(APP_NAME)));
+    ROOT.clone()
+}
+
+/// Where `remote` mounts: `mount_root()/<remote>`.
+pub fn mountpoint(remote: &str) -> Option<PathBuf> {
+    Some(mount_root()?.join(remote))
 }
 
 /// Where `path` on a mounted `remote` appears locally. An absolute path lies
@@ -15,7 +23,7 @@ pub fn mounted_path(remote: &str, path: &str) -> Option<PathBuf> {
     if path.starts_with('/') {
         return None;
     }
-    Some(mount_root()?.join(remote).join(path))
+    Some(mountpoint(remote)?.join(path))
 }
 
 pub const APP_NAME: &str = "rspace";

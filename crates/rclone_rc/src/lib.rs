@@ -14,7 +14,7 @@ pub use client::{
     RemoteOption, Stats, Transfer,
 };
 pub use daemon::{Daemon, DaemonError, reap_orphan};
-pub use detect::{INSTALL_URL, MIN_VERSION, NotFound, Rclone, detect, from_path, too_old};
+pub use detect::{INSTALL_URL, MIN_VERSION, NotFound, Rclone, check_path, detect, from_path, too_old};
 pub use mount::{CacheMode, MountConfig, reap_orphans as reap_mount_orphans};
 pub use ops::{ArgKind, ArgSpec, ArgValue, InfoOp, InfoResult, Operation, is_root, join, parent_of, split_parent};
 pub use service::{Service, ServiceError, TransferMode};

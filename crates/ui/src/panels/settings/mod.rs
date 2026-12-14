@@ -24,9 +24,7 @@ impl Workspace {
             .h(rem(560.0))
             .max_w(relative(0.94))
             .max_h(relative(0.9))
-            .rounded(rem(10.0))
             .bg(rgb(CANVAS))
-            .shadow(modal_shadow())
             .overflow_hidden()
             .child(self.settings_nav(section, cx))
             .child(
@@ -40,19 +38,11 @@ impl Workspace {
                             .pl(rem(32.0))
                             .pr(rem(12.0))
                             .justify_between()
+                            .child(dialog_title(section.title()))
                             .child(
-                                div()
-                                    .text_size(rem(16.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(FG))
-                                    .child(section.title()),
-                            )
-                            .child(icon_button("settings-close", "icons/x.svg", "Close settings").on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.settings.open = false;
-                                    cx.notify();
-                                }),
-                            )),
+                                icon_button("settings-close", "icons/x.svg", "Close settings")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.hide_settings(cx))),
+                            ),
                     )
                     .child(
                         v_flex()
@@ -66,15 +56,12 @@ impl Workspace {
                             .child(v_flex().w_full().max_w(rem(600.0)).child(page)),
                     ),
             );
-        self.modal_overlay(
-            false,
-            |this, cx| {
-                this.settings.open = false;
-                cx.notify();
-            },
-            card,
-            cx,
-        )
+        self.modal_overlay(false, Self::hide_settings, card, cx)
+    }
+
+    fn hide_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings.open = false;
+        cx.notify();
     }
 
     fn settings_nav(&self, current: SettingsSection, cx: &mut Context<Self>) -> impl IntoElement {
@@ -200,7 +187,7 @@ fn pill(text: &'static str, color: u32) -> impl IntoElement {
 /// Opens a folder or file in the OS file manager.
 fn reveal_button(id: impl Into<ElementId>, path: Option<String>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let label = crate::SHOW_IN_FILE_MANAGER;
-    icon_button(id, "icons/folder_open.svg", label).tip(label).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+    icon_button(id, "icons/folder_open.svg", label).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
         if let Some(p) = &path {
             cx.open_with_system(Path::new(p));
         }

@@ -39,6 +39,10 @@ impl NumberField {
         Self { focus_handle: cx.focus_handle(), input, value, min, max, step, unit }
     }
 
+    pub(crate) fn value(&self) -> u64 {
+        self.value
+    }
+
     /// The current typed value (falls back to the last committed value), clamped.
     fn typed(&self, cx: &App) -> u64 {
         self.input.read(cx).text().trim().parse::<u64>().unwrap_or(self.value).clamp(self.min, self.max)
@@ -108,13 +112,13 @@ impl Render for NumberField {
             .child(self.stepper("num-dec", "\u{2212}", -(self.step as i64), cx))
             .child(
                 h_flex()
-                    .w(rem(56.0))
                     .h_full()
-                    .px_1()
+                    .px(rem(6.0))
                     .gap(rem(3.0))
                     .justify_center()
                     .items_center()
-                    .child(div().w(rem(24.0)).child(self.input.clone()))
+                    // Wide enough for the largest allowed value, so typing never scrolls it.
+                    .child(div().w(rem(8.0 * self.max.to_string().len() as f32 + 8.0)).child(self.input.clone()))
                     .child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(self.unit)),
             )
             .child(self.stepper("num-inc", "+", self.step as i64, cx))

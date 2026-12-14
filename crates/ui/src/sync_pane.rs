@@ -25,7 +25,7 @@ fn count_dot(color: u32, n: usize, tip: &'static str) -> impl IntoElement {
         .items_center()
         .text_color(rgb(FG_MUTED))
         .tip(tip)
-        .child(div().flex_shrink_0().size(px(7.0)).rounded_full().bg(rgb(color)))
+        .child(status_dot(color).size(px(7.0)))
         .child(format!("{n}"))
 }
 
@@ -87,11 +87,11 @@ impl Render for SyncPane {
                             .child(endpoint("From", src))
                             .child(endpoint("To", dst)),
                     )
-                    .child(icon_button("sync-swap", "icons/swap.svg", "Swap sides").tip("Swap sides").on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                    .child(icon_button("sync-swap", "icons/swap.svg", "Swap sides").on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
                             this.workspace.update(cx, |ws, cx| ws.swap_panes(cx)).ok();
-                        }),
-                    )),
+                        },
+                    ))),
             )
             // Compare + clear, with the result tallied inline.
             .child(
@@ -108,11 +108,11 @@ impl Render for SyncPane {
                             })),
                     )
                     .when(has_compare && !comparing, |el| {
-                        el.child(icon_button("sync-clear", "icons/x.svg", "Clear result").tip("Clear result").on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                        el.child(icon_button("sync-clear", "icons/x.svg", "Clear result").on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
                                 this.workspace.update(cx, |ws, cx| ws.clear_compare(cx)).ok();
-                            }),
-                        ))
+                            },
+                        )))
                     })
                     .child(div().flex_1())
                     .when_some(counts, |el, (differ, src_only, dst_only, matched)| {

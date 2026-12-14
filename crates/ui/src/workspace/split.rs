@@ -55,7 +55,7 @@ impl Workspace {
     }
 
     pub(crate) fn has_compare(&self) -> bool {
-        self.sync.result.is_some()
+        matches!(self.sync.compare, Compare::Done { .. })
     }
 
     /// Make group `g` the focused one (keyboard + preview target). Only sets the
@@ -110,7 +110,7 @@ impl Workspace {
     }
 
     pub(crate) fn comparing(&self) -> bool {
-        self.sync.comparing
+        matches!(self.sync.compare, Compare::Running { .. })
     }
 
     /// `(left, right)` endpoint labels (`remote:path`) when split, for the Sync panel.
@@ -121,7 +121,6 @@ impl Workspace {
         let label = |p: &Entity<Pane>| {
             let p = p.read(cx);
             match &p.open_remote {
-                Some(r) if p.path.is_empty() => format!("{r}:"),
                 Some(r) => format!("{r}:{}", p.path),
                 None => "—".to_string(),
             }
@@ -132,7 +131,6 @@ impl Workspace {
     /// The two endpoints (`src_remote`, `src_path`, `dst_remote`, `dst_path`) for a
     /// compare or sync — left is source, right is destination. `None` (with a toast
     /// naming `action`) when the view isn't split or a pane has no folder open.
-    /// The `(remote, path)` open in the left and right panes.
     fn pane_endpoints(&mut self, action: &str, cx: &mut Context<Self>) -> Option<((String, String), (String, String))> {
         if self.groups.len() < 2 {
             return None;
@@ -155,20 +153,11 @@ impl Workspace {
     }
 
     /// `(differ, src_only, dst_only, matched)` from the last compare.
-    pub(crate) fn compare_counts(&self) -> Option<(usize, usize, usize, usize)> {
-        self.sync.result.as_ref().map(|entries| {
-            let (mut differ, mut src, mut dst, mut matched) = (0, 0, 0, 0);
-            for e in entries {
-                match e.state {
-                    DiffState::Differ => differ += 1,
-                    DiffState::SrcOnly => src += 1,
-                    DiffState::DstOnly => dst += 1,
-                    DiffState::Match => matched += 1,
-                    DiffState::Error => {}
-                }
-            }
-            (differ, src, dst, matched)
-        })
+    pub(crate) fn compare_counts(&self) -> Option<DiffCounts> {
+        match self.sync.compare {
+            Compare::Done { counts, .. } => Some(counts),
+            _ => None,
+        }
     }
 
     /// Compare the two split panes (left = source, right = destination) with
@@ -178,35 +167,32 @@ impl Workspace {
         let Some(((lr, lp), (rr, rp))) = self.pane_endpoints("compare", cx) else {
             return;
         };
-        let pair = self.shown_pair();
-        self.sync.pair = pair;
+        let Some(pair) = self.shown_pair() else { return };
         let left_ex = self.groups[0].active_tab().pane.read(cx).explorer.clone();
         let right_ex = self.groups[1].active_tab().pane.read(cx).explorer.clone();
         let (src_fs, dst_fs) = (format!("{lr}:{lp}"), format!("{rr}:{rp}"));
         let (service, mode) = (self.app.service.clone(), self.sync.mode);
-        self.sync.comparing = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let res = service.compare(mode, src_fs, dst_fs).await;
             this.update(cx, |this, cx| {
-                // The tabs changed mid-compare: that compare was cancelled.
-                if this.sync.pair != pair {
-                    return;
-                }
-                this.sync.comparing = false;
-                match res {
+                this.sync.compare = match res {
                     Ok(entries) => {
                         left_ex.update(cx, |e, cx| e.set_diff(&entries, &lp, cx));
                         right_ex.update(cx, |e, cx| e.set_diff(&entries, &rp, cx));
-                        this.sync.result = Some(entries);
+                        Compare::Done { pair, counts: diff_counts(&entries) }
                     }
-                    Err(e) => this.toast_sticky(format!("Compare failed: {e}"), true, cx),
-                }
+                    Err(e) => {
+                        this.toast_sticky(format!("Compare failed: {e}"), true, cx);
+                        Compare::Idle
+                    }
+                };
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        });
+        // Replacing a running compare drops (cancels) it.
+        self.sync.compare = Compare::Running { pair, _task: task };
+        cx.notify();
     }
 
     pub(crate) fn sync_mode(&self) -> SyncMode {
@@ -266,9 +252,7 @@ impl Workspace {
     /// Drop the compare (cancelling one in flight) and its row markers, from
     /// every tab: a pane may have switched away from the compared tab.
     pub(crate) fn clear_compare(&mut self, cx: &mut Context<Self>) {
-        self.sync.result = None;
-        self.sync.comparing = false;
-        self.sync.pair = None;
+        self.sync.compare = Compare::Idle;
         for tab in self.groups.iter().flat_map(|g| &g.tabs) {
             let explorer = tab.pane.read(cx).explorer.clone();
             explorer.update(cx, |e, cx| e.clear_diff(cx));
@@ -284,7 +268,11 @@ impl Workspace {
     /// A compare belongs to the two tabs it compared; showing any other tab in
     /// either pane cancels it. Called on every tab/group change.
     pub(crate) fn drop_stale_compare(&mut self, cx: &mut Context<Self>) {
-        if self.sync.pair.is_some() && self.sync.pair != self.shown_pair() {
+        let pair = match self.sync.compare {
+            Compare::Idle => return,
+            Compare::Running { pair, .. } | Compare::Done { pair, .. } => pair,
+        };
+        if Some(pair) != self.shown_pair() {
             self.clear_compare(cx);
         }
     }
@@ -403,4 +391,18 @@ impl Workspace {
                 })),
         )
     }
+}
+
+fn diff_counts(entries: &[DiffEntry]) -> DiffCounts {
+    let (mut differ, mut src, mut dst, mut matched) = (0, 0, 0, 0);
+    for e in entries {
+        match e.state {
+            DiffState::Differ => differ += 1,
+            DiffState::SrcOnly => src += 1,
+            DiffState::DstOnly => dst += 1,
+            DiffState::Match => matched += 1,
+            DiffState::Error => {}
+        }
+    }
+    (differ, src, dst, matched)
 }

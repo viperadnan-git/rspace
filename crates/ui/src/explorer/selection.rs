@@ -8,6 +8,11 @@ impl Explorer {
         self.entries().iter().filter(|e| self.sel.contains(&e.path)).cloned().collect()
     }
 
+    /// Total size of the selected files (folders don't report one).
+    pub(crate) fn selected_bytes(&self) -> i64 {
+        self.entries().iter().filter(|e| !e.is_dir && self.sel.contains(&e.path)).map(|e| e.size.max(0)).sum()
+    }
+
     /// The cursor row's name (used by the preview and back/forward memory).
     pub(crate) fn cursor_name(&self) -> Option<String> {
         self.entry_sel.and_then(|ix| self.entries().get(ix)).map(|e| e.name.clone())

@@ -83,6 +83,8 @@ pub const COL_DATE: f32 = 136.0;
 pub const COL_SIZE: f32 = 88.0;
 pub const COL_MIN: f32 = 72.0;
 pub const COL_MAX: f32 = 340.0;
+/// Narrowest Name column; below it the file list drops Modified, then Size.
+pub const COL_NAME_MIN: f32 = 120.0;
 /// Row/header outer horizontal padding (`px_3`), in px — referenced by the
 /// column-resize math, so keep it in sync with the layout. Columns are flush
 /// (no inter-column gap); each insets its content with its own `px_2`, so the
@@ -110,6 +112,8 @@ pub const PREVIEW_MAX: f32 = 640.0;
 pub const TASKS_H: f32 = 292.0;
 pub const TASKS_MIN: f32 = 120.0;
 pub const TASK_ROW_H: f32 = 48.0;
+/// A Tasks section label ("Running", "Finished").
+pub const TASK_LABEL_H: f32 = 28.0;
 /// Below this pane width the Tasks rows fold amount and rate into the progress column.
 pub const TASKS_WIDE_MIN: f32 = 740.0;
 pub const SIDEBAR_MAX: f32 = 480.0;

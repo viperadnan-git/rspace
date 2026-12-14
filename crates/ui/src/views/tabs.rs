@@ -27,10 +27,9 @@ impl Workspace {
             .children(tab_els)
             // New-tab button trails the last tab and scrolls with them (Chrome-style).
             .child(
-                icon_button(SharedString::from(format!("new-tab-{g}")), "icons/plus.svg", "New tab")
+                icon_button_keyed(SharedString::from(format!("new-tab-{g}")), "icons/plus.svg", "New tab", NewTab)
                     .flex_none()
                     .ml_1()
-                    .tip("New tab")
                     .on_click(
                         cx.listener(move |this, _: &ClickEvent, window, cx| this.new_tab_in_group(g, window, cx)),
                     ),
@@ -87,20 +86,25 @@ impl Workspace {
                                 .gap_1()
                                 .items_center()
                                 .child(
-                                    icon_button("toggle-split", "icons/split.svg", "Split editor")
+                                    icon_button_keyed("toggle-split", "icons/split.svg", "Split editor", ToggleSplit)
                                         .when(self.is_split(), |b| b.bg(rgba(SELECT_MUTED)))
-                                        .tip("Split editor")
                                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                             this.toggle_split(&ToggleSplit, window, cx)
                                         })),
                                 )
                                 .child(
-                                    icon_button("toggle-preview", "icons/sidebar_right.svg", "Toggle preview")
-                                        .when(self.dock.open, |b| b.bg(rgba(SELECT_MUTED)))
-                                        .tip("Preview (Space)")
-                                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    icon_button_keyed(
+                                        "toggle-preview",
+                                        "icons/sidebar_right.svg",
+                                        "Preview",
+                                        TogglePreview,
+                                    )
+                                    .when(self.dock.open, |b| b.bg(rgba(SELECT_MUTED)))
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, window, cx| {
                                             this.toggle_preview(&TogglePreview, window, cx)
-                                        })),
+                                        },
+                                    )),
                                 ),
                         ),
                 )
@@ -115,10 +119,7 @@ impl Workspace {
             let pane = tab.pane.read(cx);
             pane.open_remote.clone().map(|r| (r, pane.path.clone()))
         };
-        let icon = tab.pane.read(cx).open_remote.as_deref().map(|name| {
-            let kind = self.remotes.iter().find(|r| r.name == name).map(|r| r.kind.as_str()).unwrap_or("");
-            remote_icon(kind)
-        });
+        let icon = tab.pane.read(cx).open_remote.as_deref().map(|name| remote_icon(self.remote_kind(name)));
         let icon = icon.or(pinned.then_some("icons/pin.svg"));
         h_flex()
             .id(SharedString::from(format!("tab-{id}")))

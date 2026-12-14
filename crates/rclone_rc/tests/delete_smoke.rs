@@ -24,13 +24,13 @@ async fn delete_removes_file_and_dir() {
 
     // File: operations/deletefile.
     client
-        .call::<Value>("operations/deletefile", &json!({ "fs": fs, "remote": "file.txt" }))
+        .call_backend::<Value>("operations/deletefile", &json!({ "fs": fs, "remote": "file.txt" }))
         .await
         .expect("deletefile");
     assert!(!root.join("file.txt").exists(), "file not deleted");
 
     // Directory (with contents): operations/purge.
-    client.call::<Value>("operations/purge", &json!({ "fs": fs, "remote": "dir" })).await.expect("purge");
+    client.call_backend::<Value>("operations/purge", &json!({ "fs": fs, "remote": "dir" })).await.expect("purge");
     assert!(!root.join("dir").exists(), "dir not purged");
 
     daemon.shutdown().await;

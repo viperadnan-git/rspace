@@ -50,7 +50,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use rspace_core::{
-    Db, Paths, Settings, SettingsStore, SortField, SortOrder, UiState, dir_size, mount_root, mounted_path,
+    Db, Paths, Settings, SettingsStore, SortField, SortOrder, UiState, dir_size, mounted_path, mountpoint,
 };
 use rspace_rclone_rc::{
     ArgKind, ArgSpec, ArgValue, ConfigPaths, DiffEntry, DiffState, Entry, InfoOp, InfoResult, Matcher, MountConfig,
@@ -162,6 +162,7 @@ pub(crate) use status_screen::StatusScreen;
 #[derive(PartialEq, Clone, Copy)]
 enum CopySource {
     Error,
+    PreviewPath,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -232,10 +233,14 @@ struct SettingsView {
     /// Focus the rclone edit input once when it opens (not every frame, which
     /// would trap focus in it).
     rclone_edit_focus: bool,
+    /// The edited rclone binary is being probed (off the UI thread).
+    rclone_checking: bool,
     /// Edit buffer for `store`'s refresh interval; committed on change.
     refresh_field: Entity<NumberField>,
     /// Edit buffer for `store`'s `ui_font_size` (px); committed on change.
     ui_font_field: Entity<NumberField>,
+    /// The custom bandwidth limit in MiB/s; committed on change.
+    bwlimit_field: Entity<NumberField>,
     storage_size: Option<(u64, u64)>,
     rclone_paths: Option<ConfigPaths>,
     rclone_cache_size: Option<u64>,
@@ -270,15 +275,27 @@ struct Dock {
     size: Pixels,
 }
 
+/// `(differ, src_only, dst_only, matched)` of a compare.
+type DiffCounts = (usize, usize, usize, usize);
+
+/// The split view's compare. Each belongs to the ids of the (left, right) tabs
+/// it compared; the entries live in those explorers' diff overlays.
+enum Compare {
+    Idle,
+    /// In flight; dropping the task cancels it.
+    Running {
+        pair: (usize, usize),
+        _task: gpui::Task<()>,
+    },
+    Done {
+        pair: (usize, usize),
+        counts: DiffCounts,
+    },
+}
+
 /// Split-view compare/sync state — only meaningful with two panes open.
 struct SyncState {
-    /// Last compare result (left vs right); `None` until a compare runs, cleared
-    /// when the split collapses.
-    result: Option<Vec<DiffEntry>>,
-    /// A compare is in flight.
-    comparing: bool,
-    /// Ids of the (left, right) tabs the running or shown compare belongs to.
-    pair: Option<(usize, usize)>,
+    compare: Compare,
     /// Chosen sync direction/mode.
     mode: SyncMode,
     /// Whether bisync should resync (first run establishes the baseline).
@@ -432,6 +449,13 @@ impl Workspace {
             cx.notify();
         })
         .detach();
+        let custom_mib = panels::custom_mib(store.get().bwlimit.as_deref()).unwrap_or(5);
+        let bwlimit_field = cx.new(|cx| NumberField::new(custom_mib, 1, 9999, 1, "MiB/s", cx));
+        cx.subscribe(&bwlimit_field, |this, _, ev, cx| {
+            let NumberFieldEvent::Changed(mib) = ev;
+            this.set_bwlimit(Some(format!("{mib}M")), cx);
+        })
+        .detach();
         let toasts = cx.new(|cx| Toasts::new(window, cx));
         let weak = cx.entity().downgrade();
         let settings = store.get();
@@ -558,8 +582,10 @@ impl Workspace {
                 rclone_bin,
                 rclone_edit: None,
                 rclone_edit_focus: false,
+                rclone_checking: false,
                 refresh_field,
                 ui_font_field,
+                bwlimit_field,
                 storage_size: None,
                 rclone_paths: None,
                 rclone_cache_size: None,
@@ -593,7 +619,7 @@ impl Workspace {
             clipboard: None,
             tasks,
             sync_pane,
-            sync: SyncState { result: None, comparing: false, pair: None, mode: SyncMode::Copy, bisync_resync: false },
+            sync: SyncState { compare: Compare::Idle, mode: SyncMode::Copy, bisync_resync: false },
             window_active: true,
         };
         this.load_remotes(cx);

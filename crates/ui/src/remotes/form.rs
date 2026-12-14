@@ -19,7 +19,7 @@ impl RemoteConfigModal {
         let adding = self.mode == ConfigMode::Add;
         let basic = self.shown_options(false, cx);
         let advanced = self.shown_options(true, cx);
-        let rows = |opts: &[RemoteOption], cx: &mut Context<Self>| -> Vec<AnyElement> {
+        let rows = |opts: &[&RemoteOption], cx: &mut Context<Self>| -> Vec<AnyElement> {
             opts.iter().enumerate().map(|(i, o)| self.option_row(o, i + 1 == opts.len(), cx)).collect()
         };
         let basic_rows = rows(&basic, cx);
@@ -108,13 +108,8 @@ impl RemoteConfigModal {
         let provider = self.provider(cx);
         let control = schema::control(opt, provider.as_deref());
         let error = self.input(&opt.name).and_then(|i| i.read(cx).error());
-        let text = row_text(
-            schema::label(&opt.name).into(),
-            opt.required,
-            self.help(opt, cx),
-            self.more_toggle(opt, cx),
-            error,
-        );
+        let text =
+            row_text(schema::label(&opt.name).into(), opt.required, self.help(opt), self.more_toggle(opt, cx), error);
         let row = v_flex().py(rem(12.0)).when(!last, |el| el.border_b_1().border_color(rgb(SEPARATOR)));
         match control {
             Control::Choices => row.gap(rem(10.0)).child(text).child(self.choices(opt, provider.as_deref(), cx)),
@@ -135,7 +130,7 @@ impl RemoteConfigModal {
     }
 
     /// rclone's help, three lines unless opened, with its links clickable.
-    fn help(&self, opt: &RemoteOption, _cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn help(&self, opt: &RemoteOption) -> Option<AnyElement> {
         let text = schema::help_text(&opt.help);
         if text.is_empty() {
             return None;
@@ -245,33 +240,8 @@ impl RemoteConfigModal {
             let mut lines = ex.help.lines().map(str::trim).filter(|l| !l.is_empty());
             let title = lines.next().unwrap_or(&ex.value).to_string();
             let rest = lines.collect::<Vec<_>>().join(" ");
-            h_flex()
-                .id(SharedString::from(format!("choice-{}-{i}", opt.name)))
-                .items_start()
-                .gap(rem(10.0))
-                .px(rem(12.0))
-                .py(rem(9.0))
-                .rounded(rem(8.0))
-                .cursor_pointer()
-                .map(|el| if on { el.bg(rgba(SELECT)) } else { el.bg(rgba(OVERLAY)).hover(|s| s.bg(rgba(SELECT))) })
+            radio_card(SharedString::from(format!("choice-{}-{i}", opt.name)), on, title, rest)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.choose(&name, value.clone(), cx)))
-                .child(div().mt(px(2.0)).child(radio(on)))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .gap(rem(2.0))
-                        .child(
-                            div()
-                                .text_size(rem(13.0))
-                                .text_color(rgb(FG))
-                                .when(on, |el| el.font_weight(gpui::FontWeight::MEDIUM))
-                                .child(title),
-                        )
-                        .when(!rest.is_empty(), |el| {
-                            el.child(div().text_xs().text_color(rgb(if on { FG_MUTED } else { FG_SUBTLE })).child(rest))
-                        }),
-                )
                 .child(
                     div()
                         .mt(px(2.0))
@@ -493,14 +463,5 @@ fn row_text(
         )
         .children(help)
         .children(more)
-        .when_some(error, |el, e| {
-            el.child(
-                h_flex()
-                    .gap(rem(6.0))
-                    .text_xs()
-                    .text_color(rgb(DANGER))
-                    .child(svg().path("icons/alert.svg").size(rem(12.0)).flex_shrink_0().text_color(rgb(DANGER)))
-                    .child(e),
-            )
-        })
+        .when_some(error, |el, e| el.child(field_error(e)))
 }

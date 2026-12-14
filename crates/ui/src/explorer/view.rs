@@ -87,6 +87,7 @@ impl Explorer {
     }
 
     fn column_header(&self, size_w: Pixels, date_w: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+        let (show_size, show_date) = self.shown_columns();
         h_flex()
             .w_full()
             .flex_shrink_0()
@@ -97,8 +98,12 @@ impl Explorer {
             .border_b_1()
             .border_color(rgb(SEPARATOR))
             .child(self.col_head(SortField::Name, "Name", None, false, None, cx))
-            .child(self.col_head(SortField::Size, "Size", Some(size_w), true, Some(Column::Size), cx))
-            .child(self.col_head(SortField::Modified, "Modified", Some(date_w), false, Some(Column::Date), cx))
+            .when(show_size, |el| {
+                el.child(self.col_head(SortField::Size, "Size", Some(size_w), true, Some(Column::Size), cx))
+            })
+            .when(show_date, |el| {
+                el.child(self.col_head(SortField::Modified, "Modified", Some(date_w), false, Some(Column::Date), cx))
+            })
     }
 
     fn render_error(&self, message: String, cx: &mut Context<Self>) -> impl IntoElement {
@@ -128,12 +133,10 @@ impl Explorer {
                         .child(message),
                 )
                 .child(h_flex().w_full().justify_end().child(
-                    copy_button("copy-error", copied).tip(if copied { "Copied" } else { "Copy error" }).on_click(
-                        move |_, _, cx| {
-                            let copy = copy.clone();
-                            ws.update(cx, |ws, cx| ws.copy_with_feedback(CopySource::Error, copy, cx)).ok();
-                        },
-                    ),
+                    copy_button("copy-error", copied, "Copy error").on_click(move |_, _, cx| {
+                        let copy = copy.clone();
+                        ws.update(cx, |ws, cx| ws.copy_with_feedback(CopySource::Error, copy, cx)).ok();
+                    }),
                 )),
         )
     }
@@ -148,6 +151,7 @@ impl Render for Explorer {
         self.resolve_selection();
 
         let (size_w, date_w) = (self.col_size_width, self.col_date_width);
+        let (show_size, show_date) = self.shown_columns();
         let prompt = self.workspace.upgrade().and_then(|ws| ws.read(cx).prompt());
         let count = self.entries().len();
         let making_new = prompt.as_ref().is_some_and(|p| p.read(cx).target.is_none());
@@ -321,30 +325,34 @@ impl Render for Explorer {
                                             )
                                         }),
                                 )
-                                .child(
-                                    h_flex()
-                                        .w(size_w)
-                                        .flex_shrink_0()
-                                        .px_2()
-                                        .justify_end()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_xs()
-                                        .font_features(tabular_nums())
-                                        .text_color(rgb(if is_dir { FG_SUBTLE } else { FG_MUTED }))
-                                        .child(size_label),
-                                )
-                                .child(
-                                    div()
-                                        .w(date_w)
-                                        .flex_shrink_0()
-                                        .px_2()
-                                        .truncate()
-                                        .text_xs()
-                                        .font_features(tabular_nums())
-                                        .text_color(rgb(FG_MUTED))
-                                        .child(date_label),
-                                )
+                                .when(show_size, |row| {
+                                    row.child(
+                                        h_flex()
+                                            .w(size_w)
+                                            .flex_shrink_0()
+                                            .px_2()
+                                            .justify_end()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_xs()
+                                            .font_features(tabular_nums())
+                                            .text_color(rgb(if is_dir { FG_SUBTLE } else { FG_MUTED }))
+                                            .child(size_label),
+                                    )
+                                })
+                                .when(show_date, |row| {
+                                    row.child(
+                                        div()
+                                            .w(date_w)
+                                            .flex_shrink_0()
+                                            .px_2()
+                                            .truncate()
+                                            .text_xs()
+                                            .font_features(tabular_nums())
+                                            .text_color(rgb(FG_MUTED))
+                                            .child(date_label),
+                                    )
+                                })
                                 .into_any_element()
                         })
                         .collect::<Vec<_>>()
@@ -364,10 +372,16 @@ impl Render for Explorer {
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::select_all))
+            .relative()
             .flex_1()
             .min_h(px(0.0))
             .min_w(px(0.0))
             .overflow_hidden()
+            .child(
+                measure(cx.entity().downgrade(), |this: &mut Self, bounds, _| this.set_width(bounds.size.width))
+                    .absolute()
+                    .size_full(),
+            )
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<DragColumn>, window, cx| {
                 this.on_column_drag(e, window, cx);
             }))

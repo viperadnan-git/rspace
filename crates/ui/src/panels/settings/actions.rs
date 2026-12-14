@@ -29,21 +29,34 @@ impl Workspace {
             self.cancel_rclone_edit(cx);
             return;
         }
-        if field == RcloneField::Binary {
-            match rspace_rclone_rc::from_path(&path) {
-                None => {
-                    self.toast("That isn't a working rclone binary", true, cx);
-                    return;
-                }
-                Some(found) if !found.is_supported() => {
-                    self.toast(rspace_rclone_rc::too_old(&found.version), true, cx);
-                    return;
-                }
-                Some(_) => {}
-            }
+        if field == RcloneField::Config {
+            self.set_rclone_override(field, Some(path));
+            return cx.restart();
         }
-        self.set_rclone_override(field, Some(path));
-        cx.restart();
+        if self.settings.rclone_checking {
+            return;
+        }
+        self.settings.rclone_checking = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let checked = {
+                let path = path.clone();
+                cx.background_spawn(async move { rspace_rclone_rc::check_path(&path) }).await
+            };
+            this.update(cx, |this, cx| {
+                this.settings.rclone_checking = false;
+                match checked {
+                    Ok(_) => {
+                        this.set_rclone_override(field, Some(path));
+                        cx.restart();
+                    }
+                    Err(e) => this.toast(e, true, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Fill the edit input from a file picker (the user still confirms).

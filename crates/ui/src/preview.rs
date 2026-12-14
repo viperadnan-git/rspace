@@ -267,7 +267,11 @@ impl PreviewPane {
     /// Hash the selected file with the backend's first native hash type.
     fn calculate_checksum(&mut self, hash: String, cx: &mut Context<Self>) {
         self.load_detail(cx, async move |service, remote, path| {
-            let sum = service.checksum(&remote, &path, &hash).await.ok().filter(|s| !s.is_empty())?;
+            let args = [ArgValue::Path { remote, path, is_dir: false }, ArgValue::Name(hash.clone())];
+            let (method, params) = InfoOp::Hash.build(&args)?;
+            let InfoResult::Hash(sum) = InfoOp::Hash.parse(&service.query(method, params).await.ok()?)? else {
+                return None;
+            };
             Some((format!("{} {sum}", hash.to_uppercase()), Some(sum)))
         });
     }
@@ -369,10 +373,7 @@ impl PreviewPane {
         let Some((remote, _)) = self.explorer.read(cx).location() else {
             return String::new();
         };
-        self.workspace
-            .upgrade()
-            .and_then(|ws| ws.read(cx).remotes.iter().find(|r| r.name == remote).map(|r| r.kind.clone()))
-            .unwrap_or_default()
+        self.workspace.upgrade().map(|ws| ws.read(cx).remote_kind(&remote).to_string()).unwrap_or_default()
     }
 
     /// A big type glyph, shown when there's nothing to render (remote / dir /
@@ -412,23 +413,19 @@ impl PreviewPane {
             _ => None,
         };
         let date = human_date(&entry.mod_time);
-        let parent = rspace_rclone_rc::split_parent(&entry.path).0;
+        let full_path = self.current.as_ref().map(|p| format!("{}:{}", p.remote, entry.path));
         let label = |text: &'static str| div().w(rem(72.0)).flex_shrink_0().text_color(rgb(FG_SUBTLE)).child(text);
-        let fact = |name: &'static str, value: String| {
-            h_flex()
-                .items_start()
-                .child(label(name))
-                .child(div().flex_1().min_w(px(0.0)).truncate().text_color(rgb(FG_MUTED)).child(value))
-        };
+        // Values wrap rather than truncate: the info card shows every field in
+        // full. Path is the exception: one line, with a copy button.
+        let value = |text: String| div().flex_1().min_w(px(0.0)).text_color(rgb(FG_MUTED)).child(text);
+        let fact = |name: &'static str, text: String| h_flex().items_start().child(label(name)).child(value(text));
         v_flex()
             .flex_shrink_0()
             .gap(rem(10.0))
             .p(rem(12.0))
             .border_t_1()
             .border_color(rgb(SEPARATOR))
-            .child(
-                div().truncate().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(FG)).child(entry.name.clone()),
-            )
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(FG)).child(entry.name.clone()))
             .child(
                 v_flex()
                     .gap(rem(4.0))
@@ -437,7 +434,23 @@ impl PreviewPane {
                     .child(fact("Kind", kind))
                     .when_some(size, |el, size| el.child(fact("Size", size)))
                     .when(!date.is_empty(), |el| el.child(fact("Modified", date)))
-                    .when(!parent.is_empty(), |el| el.child(fact("Path", parent)))
+                    .when_some(full_path, |el, path| {
+                        let ws = self.workspace.clone();
+                        let copied = ws.upgrade().is_some_and(|w| w.read(cx).copied_from(CopySource::PreviewPath));
+                        el.child(
+                            h_flex().items_center().child(label("Path")).child(value(path.clone()).truncate()).child(
+                                copy_button("copy-path", copied, "Copy path").flex_shrink_0().on_click(
+                                    move |_, _, cx| {
+                                        let path = path.clone();
+                                        ws.update(cx, |ws, cx| {
+                                            ws.copy_with_feedback(CopySource::PreviewPath, path, cx)
+                                        })
+                                        .ok();
+                                    },
+                                ),
+                            ),
+                        )
+                    })
                     .when_some(checksum, |el, (text, copy)| {
                         el.child(
                             h_flex()
@@ -449,7 +462,7 @@ impl PreviewPane {
                                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                                 })
                                 .child(label("Checksum"))
-                                .child(div().flex_1().min_w(px(0.0)).truncate().text_color(rgb(FG_MUTED)).child(text)),
+                                .child(value(text)),
                         )
                     }),
             )
@@ -461,10 +474,14 @@ impl PreviewPane {
         let loading = matches!(detail, Detail::Loading);
         let idle = matches!(detail, Detail::Idle);
         let action = |id: &'static str, icon: &'static str, label: &'static str| {
+            // Grows from its content width, so a narrow pane wraps the pair onto
+            // two lines instead of clipping their labels.
             h_flex()
                 .id(id)
-                .flex_1()
+                .flex_grow(1.0)
+                .min_w(px(0.0))
                 .h(rem(26.0))
+                .px(rem(8.0))
                 .justify_center()
                 .gap(rem(6.0))
                 .rounded_md()
@@ -474,7 +491,7 @@ impl PreviewPane {
                 .text_xs()
                 .text_color(rgb(FG))
                 .child(svg().path(icon).size(rem(13.0)).flex_shrink_0().text_color(rgb(FG)))
-                .child(label)
+                .child(div().min_w(px(0.0)).truncate().child(label))
         };
         if entry.is_dir {
             return (idle || loading).then(|| {
@@ -488,14 +505,15 @@ impl PreviewPane {
             });
         }
         let hash = self.current.as_ref().and_then(|p| self.service.fs_info(&p.remote)?.hashes.first().cloned());
-        let shortcut = if cfg!(target_os = "macos") { "\u{21e7}Space" } else { "Shift Space" };
+        let shortcut = crate::keybindings::action_keys(&QuickLook, cx);
         Some(
             h_flex()
+                .flex_wrap()
                 .gap(rem(6.0))
                 .child(
                     action("quick-look", "icons/eye.svg", "Quick Look")
                         .on_click(|_, window, cx| window.dispatch_action(Box::new(QuickLook), cx))
-                        .child(div().text_color(rgb(FG_MUTED)).child(shortcut)),
+                        .children(shortcut.map(|keys| div().flex_shrink_0().text_color(rgb(FG_MUTED)).child(keys))),
                 )
                 .when_some(hash.filter(|_| idle || loading), |el, hash| {
                     el.child(

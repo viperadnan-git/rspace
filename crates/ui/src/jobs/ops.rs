@@ -49,33 +49,40 @@ impl Workspace {
         if dragged.remote.is_empty() || dragged.items.is_empty() {
             return;
         }
-        let src_remote = dragged.remote.clone();
-        let same = src_remote == dst_remote;
-        let copy = drop_is_copy(same, mods);
-        let mode = if copy { TransferMode::Copy } else { TransferMode::Move };
+        let src = &dragged.remote;
+        let mode = if drop_is_copy(*src == dst_remote, mods) { TransferMode::Copy } else { TransferMode::Move };
         for item in &dragged.items {
-            if dragged.stays(item, &dst_remote, &dst_dir) {
-                continue;
+            if !dragged.stays(item, &dst_remote, &dst_dir) {
+                self.spawn_transfer(mode, src, (&item.path, &item.name, item.is_dir), &dst_remote, &dst_dir, cx);
             }
-            let (path, name, is_dir) = (item.path.clone(), item.name.clone(), item.is_dir);
-            let dst_path = join_path(&dst_dir, &name);
-            let verb = if copy { "Copy" } else { "Move" };
-            let source = JobTarget::new(name.clone(), src_remote.clone(), path.clone(), is_dir);
-            let destination = JobTarget::new(name, dst_remote.clone(), dst_path.clone(), is_dir);
-            let command = rclone_cmd(
-                mode.cli_verb(is_dir),
-                &[&format!("{src_remote}:{path}"), &format!("{dst_remote}:{dst_path}")],
-            );
-            let args = vec![
-                ArgValue::Path { remote: src_remote.clone(), path, is_dir },
-                ArgValue::Path { remote: dst_remote.clone(), path: dst_dir.clone(), is_dir: true },
-            ];
-            let service = self.app.service.clone();
-            self.spawn_job(verb, vec![source, destination], command, true, cx, move |group| {
-                let (service, args) = (service.clone(), args.clone());
-                async move { service.run_operation(mode.operation(), args, group).await }
-            });
         }
+    }
+
+    /// One tracked copy/move job: `src_remote:path` lands in `dst_remote:dst_dir` under its own name.
+    fn spawn_transfer(
+        &mut self,
+        mode: TransferMode,
+        src_remote: &str,
+        (path, name, is_dir): (&str, &str, bool),
+        dst_remote: &str,
+        dst_dir: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let op = mode.operation();
+        let dst_path = join_path(dst_dir, name);
+        let source = JobTarget::new(name.to_string(), src_remote.to_string(), path.to_string(), is_dir);
+        let destination = JobTarget::new(name.to_string(), dst_remote.to_string(), dst_path.clone(), is_dir);
+        let command =
+            rclone_cmd(op.cli_verb(is_dir), &[&format!("{src_remote}:{path}"), &format!("{dst_remote}:{dst_path}")]);
+        let args = vec![
+            ArgValue::Path { remote: src_remote.to_string(), path: path.to_string(), is_dir },
+            ArgValue::Path { remote: dst_remote.to_string(), path: dst_dir.to_string(), is_dir: true },
+        ];
+        let service = self.app.service.clone();
+        self.spawn_job(op.label(), vec![source, destination], command, true, cx, move |group| {
+            let (service, args) = (service.clone(), args.clone());
+            async move { service.run_operation(op, args, group).await }
+        });
     }
 
     /// Run a registry [`Operation`] from resolved `args` as a tracked job — the
@@ -94,7 +101,7 @@ impl Workspace {
             ArgValue::Name(_) => None,
         });
         let (remote, path) = operand.unwrap_or_default();
-        let target = if path.is_empty() { format!("{remote}:") } else { format!("{remote}:{path}") };
+        let target = format!("{remote}:{path}");
         let label = op.label();
         let note = match op {
             Operation::Cleanup => "Removes trash and old versions on the remote.",
@@ -173,7 +180,7 @@ impl Workspace {
                     (None, None) => String::new(),
                 };
                 ToastBody::Info {
-                    icon: Some(self.remote_icon_for(remote)),
+                    icon: Some(remote_icon(self.remote_kind(remote))),
                     title: remote.to_string().into(),
                     value: (!value.is_empty()).then(|| value.into()),
                     detail: free.map(|f| format!("{} free", human_size(f)).into()),
@@ -191,6 +198,15 @@ impl Workspace {
                 value: Some(full.into()),
                 detail: Some(if is_dir { "Folder".to_string() } else { human_size(bytes) }.into()),
             },
+            InfoResult::Hash(sum) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(sum.clone()));
+                ToastBody::Info {
+                    icon: None,
+                    title: "Checksum".into(),
+                    value: Some(sum.into()),
+                    detail: Some("Copied to clipboard".into()),
+                }
+            }
             InfoResult::Link(url) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
                 ToastBody::Info {
@@ -203,8 +219,9 @@ impl Workspace {
         }
     }
 
-    fn remote_icon_for(&self, name: &str) -> &'static str {
-        self.remotes.iter().find(|r| r.name == name).map_or("icons/cloud.svg", |r| remote_icon(&r.kind))
+    /// Backend type of the remote called `name` (`RemoteInfo::kind`), or empty if unknown.
+    pub(crate) fn remote_kind(&self, name: &str) -> &str {
+        self.remotes.iter().find(|r| r.name == name).map_or("", |r| r.kind.as_str())
     }
 
     fn spawn_operation(&mut self, op: Operation, args: Vec<ArgValue>, cx: &mut Context<Self>) {
@@ -479,31 +496,10 @@ impl Workspace {
         };
         let Some(dst_remote) = self.open_remote(cx) else { return };
         for entry in &clip.entries {
-            if stays_put(&clip.remote, &entry.path, entry.is_dir, &dst_remote, &dst_dir) {
-                continue;
+            if !stays_put(&clip.remote, &entry.path, entry.is_dir, &dst_remote, &dst_dir) {
+                let item = (entry.path.as_str(), entry.name.as_str(), entry.is_dir);
+                self.spawn_transfer(clip.mode, &clip.remote, item, &dst_remote, &dst_dir, cx);
             }
-            let verb = match clip.mode {
-                TransferMode::Copy => "Copy",
-                TransferMode::Move => "Move",
-            };
-            let (src_remote, src_path, is_dir, mode) =
-                (clip.remote.clone(), entry.path.clone(), entry.is_dir, clip.mode);
-            let dst_path = join_path(&dst_dir, &entry.name);
-            let source = JobTarget::new(entry.name.clone(), src_remote.clone(), src_path.clone(), is_dir);
-            let destination = JobTarget::new(entry.name.clone(), dst_remote.clone(), dst_path.clone(), is_dir);
-            let command = rclone_cmd(
-                mode.cli_verb(is_dir),
-                &[&format!("{src_remote}:{src_path}"), &format!("{dst_remote}:{dst_path}")],
-            );
-            let args = vec![
-                ArgValue::Path { remote: src_remote.clone(), path: src_path, is_dir },
-                ArgValue::Path { remote: dst_remote.clone(), path: dst_dir.clone(), is_dir: true },
-            ];
-            let service = self.app.service.clone();
-            self.spawn_job(verb, vec![source, destination], command, true, cx, move |group| {
-                let (service, args) = (service.clone(), args.clone());
-                async move { service.run_operation(mode.operation(), args, group).await }
-            });
         }
         if matches!(clip.mode, TransferMode::Move) {
             self.clipboard = None;
@@ -549,10 +545,7 @@ impl Workspace {
     pub(crate) fn retry_selected_tasks(&mut self, ids: &[usize], cx: &mut Context<Self>) {
         let failed: Vec<usize> = {
             let jobs = self.jobs.read(cx);
-            ids.iter()
-                .copied()
-                .filter(|id| jobs.items().iter().any(|j| j.id == *id && j.done && j.error.is_some()))
-                .collect()
+            ids.iter().copied().filter(|id| jobs.items().iter().any(|j| j.id == *id && j.failed())).collect()
         };
         self.jobs.update(cx, |jobs, cx| {
             for id in &failed {
@@ -661,7 +654,6 @@ fn info_path(args: &[ArgValue]) -> String {
 /// Spinner label shown while an info op runs, e.g. "Calculating size gdrive:photos…".
 fn info_pending_label(op: InfoOp, args: &[ArgValue]) -> String {
     let target = args.iter().find_map(|a| match a {
-        ArgValue::Path { remote, path, .. } if path.is_empty() => Some(format!("{remote}:")),
         ArgValue::Path { remote, path, .. } => Some(format!("{remote}:{path}")),
         ArgValue::Name(_) => None,
     });
@@ -670,6 +662,7 @@ fn info_pending_label(op: InfoOp, args: &[ArgValue]) -> String {
         InfoOp::About => "Reading storage",
         InfoOp::Stat => "Inspecting",
         InfoOp::PublicLink => "Creating link",
+        InfoOp::Hash => "Hashing",
     };
     match target {
         Some(t) => format!("{verb} {t}\u{2026}"),

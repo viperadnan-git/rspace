@@ -197,11 +197,7 @@ impl<D: PickerDelegate> Render for Picker<D> {
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::confirm))
             .w(rem(544.0))
-            .rounded_lg()
-            .bg(rgb(ELEVATED))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .shadow(menu_shadow())
+            .map(menu_chrome)
             .overflow_hidden()
             .child(
                 h_flex()

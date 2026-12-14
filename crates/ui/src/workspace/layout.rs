@@ -139,6 +139,7 @@ impl Workspace {
         for explorer in explorers {
             explorer.update(cx, |_, cx| cx.notify());
         }
+        self.preview.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 }

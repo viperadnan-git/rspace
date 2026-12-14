@@ -132,29 +132,7 @@ impl Operation {
                 let (sr, sp, is_dir) = src.as_path()?;
                 let (dr, dd, _) = dst.as_path()?;
                 let mv = matches!(self, Operation::Move);
-                Some(if is_dir {
-                    // Paste semantics: drop the dir into the dest under its own name.
-                    let dst_path = join(dd, &basename(sp));
-                    let method = if mv { "sync/move" } else { "sync/copy" };
-                    (
-                        method,
-                        json!({ "srcFs": format!("{sr}:{sp}"), "dstFs": format!("{dr}:{dst_path}"), "createEmptySrcDirs": true, "deleteEmptySrcDirs": mv }),
-                    )
-                } else {
-                    // Single file: restrict the sync engine to exactly this file via
-                    // `only_file` so it resolves by listing the parent — works on backends
-                    // whose NewObject can't resolve a path (torbox), where copyfile fails.
-                    let (parent, leaf) = split_parent(sp);
-                    let method = if mv { "sync/move" } else { "sync/copy" };
-                    (
-                        method,
-                        json!({
-                            "srcFs": format!("{sr}:{parent}"),
-                            "dstFs": format!("{dr}:{dd}"),
-                            "_filter": { "IncludeRule": [only_file(&leaf)] },
-                        }),
-                    )
-                })
+                Some(transfer(mv, (&format!("{sr}:"), sp, is_dir), (&format!("{dr}:"), dd)))
             }
             Operation::Sync => {
                 let [src, dst] = args else { return None };
@@ -273,10 +251,13 @@ pub enum InfoOp {
     About,
     Stat,
     PublicLink,
+    /// A file's checksum of one hash type, computed by the backend.
+    Hash,
 }
 
 const SIZE_ARGS: &[ArgSpec] = &[arg(ArgKind::SourcePath, "Target")];
 const ABOUT_ARGS: &[ArgSpec] = &[arg(ArgKind::Remote, "Remote")];
+const HASH_ARGS: &[ArgSpec] = &[arg(ArgKind::SourcePath, "File"), arg(ArgKind::Name, "Hash type")];
 
 /// Parsed result of an [`InfoOp`]; the UI renders it (humanizing bytes etc.).
 #[derive(Debug, Clone)]
@@ -285,6 +266,7 @@ pub enum InfoResult {
     Quota { used: Option<i64>, total: Option<i64>, free: Option<i64> },
     Stat { name: String, bytes: i64, is_dir: bool },
     Link(String),
+    Hash(String),
 }
 
 impl InfoOp {
@@ -294,12 +276,14 @@ impl InfoOp {
             InfoOp::About => "About",
             InfoOp::Stat => "Stat",
             InfoOp::PublicLink => "Public Link",
+            InfoOp::Hash => "Checksum",
         }
     }
 
     pub fn args(self) -> &'static [ArgSpec] {
         match self {
             InfoOp::About => ABOUT_ARGS,
+            InfoOp::Hash => HASH_ARGS,
             _ => SIZE_ARGS,
         }
     }
@@ -314,6 +298,12 @@ impl InfoOp {
     }
 
     pub fn build(self, args: &[ArgValue]) -> Option<(&'static str, Value)> {
+        if let (InfoOp::Hash, [target, ArgValue::Name(hash)]) = (self, args) {
+            let (r, p, _) = target.as_path()?;
+            let mut params = fs_remote(r, p);
+            params["hashType"] = hash.as_str().into();
+            return Some(("operations/hashsumfile", params));
+        }
         let [target] = args else { return None };
         let (r, p, is_dir) = target.as_path()?;
         Some(match self {
@@ -327,6 +317,7 @@ impl InfoOp {
             InfoOp::About => ("operations/about", json!({ "fs": format!("{r}:") })),
             InfoOp::Stat => ("operations/stat", fs_remote(r, p)),
             InfoOp::PublicLink => ("operations/publiclink", fs_remote(r, p)),
+            InfoOp::Hash => return None,
         })
     }
 
@@ -350,6 +341,7 @@ impl InfoOp {
                 }
             }
             InfoOp::PublicLink => InfoResult::Link(v.get("url")?.as_str()?.to_string()),
+            InfoOp::Hash => InfoResult::Hash(v.get("hash")?.as_str().filter(|h| !h.is_empty())?.to_string()),
         })
     }
 }
@@ -383,6 +375,38 @@ pub fn join(dir: &str, name: &str) -> String {
         "" => name.to_string(),
         d if d.ends_with('/') => format!("{d}{name}"),
         d => format!("{d}/{name}"),
+    }
+}
+
+/// The rc call copying (or moving) `path` from fs root `src` into the folder
+/// `dst_dir` on fs root `dst`, keeping its name (paste semantics). A root is
+/// `"remote:"`, or `""` for a local path. A single file goes through the sync
+/// engine restricted to it by [`only_file`], so it resolves by listing its
+/// parent: that works on backends whose NewObject can't resolve a path
+/// (torbox), where `operations/copyfile` fails.
+pub(crate) fn transfer(
+    mv: bool,
+    (src, path, is_dir): (&str, &str, bool),
+    (dst, dst_dir): (&str, &str),
+) -> (&'static str, Value) {
+    let method = if mv { "sync/move" } else { "sync/copy" };
+    if is_dir {
+        let dst_path = join(dst_dir, &basename(path));
+        let params = json!({
+            "srcFs": format!("{src}{path}"),
+            "dstFs": format!("{dst}{dst_path}"),
+            "createEmptySrcDirs": true,
+            "deleteEmptySrcDirs": mv,
+        });
+        (method, params)
+    } else {
+        let (parent, leaf) = split_parent(path);
+        let params = json!({
+            "srcFs": format!("{src}{parent}"),
+            "dstFs": format!("{dst}{dst_dir}"),
+            "_filter": { "IncludeRule": [only_file(&leaf)] },
+        });
+        (method, params)
     }
 }
 

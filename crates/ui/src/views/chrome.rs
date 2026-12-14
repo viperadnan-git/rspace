@@ -55,7 +55,6 @@ impl Workspace {
 
     pub(crate) fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lead = if window.is_fullscreen() { 12.0 } else { TITLE_BAR_LEAD };
-        let palette_key = if cfg!(target_os = "macos") { "\u{2318}K" } else { "Ctrl K" };
         // Equal-width sides keep the search field centred on the window.
         let density = Density::of(window);
         let (side, search_w) = match density {
@@ -107,7 +106,7 @@ impl Workspace {
                             svg().path("icons/search.svg").size(rem(13.0)).flex_shrink_0().text_color(rgb(FG_SUBTLE)),
                         )
                         .child(div().flex_1().min_w(px(0.0)).truncate().child("Search files, remotes and commands"))
-                        .child(key_binding(palette_key)),
+                        .children(crate::keybindings::action_keys(&TogglePalette, cx).map(key_binding)),
                 )
             }))
             .child(
@@ -118,21 +117,24 @@ impl Workspace {
                     .gap_1()
                     .when(icon_only, |el| {
                         el.child(
-                            icon_button("search-button", "icons/search.svg", "Search")
-                                .tip(format!("Search ({palette_key})"))
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            icon_button_keyed("search-button", "icons/search.svg", "Search", TogglePalette).on_click(
+                                cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.toggle_palette(&TogglePalette, window, cx)
-                                })),
+                                }),
+                            ),
                         )
                     })
                     .child(
-                        icon_button("keybindings-button", "icons/keyboard.svg", "Keyboard shortcuts")
-                            .tip("Keyboard shortcuts")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_keybindings(cx))),
+                        icon_button_keyed(
+                            "keybindings-button",
+                            "icons/keyboard.svg",
+                            "Keyboard shortcuts",
+                            ShowKeybindings,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_keybindings(cx))),
                     )
                     .child(
                         icon_button("settings-button", "icons/settings.svg", "Settings")
-                            .tip("Settings")
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings(cx))),
                     ),
             )

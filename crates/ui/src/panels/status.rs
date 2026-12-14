@@ -18,7 +18,7 @@ impl Workspace {
             match exp.selection_len() {
                 0 => format!("{total} items"),
                 n => {
-                    let bytes: i64 = exp.selected_entries().iter().filter(|e| !e.is_dir).map(|e| e.size.max(0)).sum();
+                    let bytes = exp.selected_bytes();
                     let count = match density {
                         Density::Min | Density::Compact => format!("{n} selected"),
                         _ => format!("{n} of {total} selected"),
@@ -128,7 +128,7 @@ impl Workspace {
         let icon: AnyElement = if matches!(health, RcHealth::Restarting) {
             spinner("rc-spin", px(12.0), FG_MUTED).into_any_element()
         } else {
-            div().size(rem(7.0)).flex_shrink_0().rounded_full().bg(rgb(dot_color)).into_any_element()
+            status_dot(dot_color).size(rem(7.0)).into_any_element()
         };
         div()
             .relative()
@@ -148,7 +148,7 @@ impl Workspace {
                     .when(!self.version.is_empty() && !compact, |el| el.child(self.version.clone()))
                     // A limit slows every transfer; keep it visible while on.
                     .when_some(self.store.get().bwlimit.clone(), |el, rate| {
-                        el.child(div().text_xs().text_color(rgb(ACCENT_TEXT)).child(format!("{rate}/s")))
+                        el.child(div().text_xs().text_color(rgb(ACCENT_TEXT)).child(bw_label(&rate)))
                     })
                     .when(!open, |el| el.tip(tip))
                     // Only reachable while closed — the open backdrop intercepts clicks.
@@ -211,24 +211,26 @@ impl Workspace {
             })
             .separator()
             .label("Bandwidth limit");
-        let rates =
-            [(None, "Unlimited"), (Some("1M"), "1 MiB/s"), (Some("10M"), "10 MiB/s"), (Some("50M"), "50 MiB/s")];
-        rates.into_iter().fold(menu, |menu, (rate, label)| {
+        let custom = custom_mib(current.as_deref()).and(current.as_deref()).map(bw_label);
+        let menu = BANDWIDTH.into_iter().fold(menu, |menu, (rate, label)| {
             menu.radio(label, label, current.as_deref() == rate, move |this, _, cx| {
                 this.set_bwlimit(rate.map(Into::into), cx)
             })
-        })
+        });
+        // Set in Settings; listed here only while it is the active limit.
+        match custom {
+            Some(label) => menu.radio("bw-custom", label, true, |_, _, _| {}),
+            None => menu,
+        }
     }
 
     fn tasks_toggle(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         // Running work as one meter and percentage; failures as a red count. The
         // full breakdown lives in the Tasks panel.
         let jobs = self.jobs.read(cx);
-        let running: Vec<_> = jobs.items().iter().filter(|j| !j.done).collect();
-        let failed = jobs.items().iter().filter(|j| j.done && j.error.is_some()).count();
-        let (bytes, total) = running.iter().fold((0u64, 0u64), |(b, t), j| (b + j.bytes, t + j.total));
-        let share = (total > 0).then(|| (bytes as f32 / total as f32).clamp(0.0, 1.0));
-        let tip = format!("Tasks ({})", if cfg!(target_os = "macos") { "\u{2318}T" } else { "Ctrl T" });
+        let running = jobs.running_count();
+        let failed = jobs.items().iter().filter(|j| j.failed()).count();
+        let share = jobs.progress();
         // A dock toggle like Zed's bottom panel buttons: highlighted while it shows.
         let on = self.tasks_dock.open;
         let color = if on { FG } else { FG_MUTED };
@@ -242,11 +244,11 @@ impl Workspace {
             .text_color(rgb(color))
             .when(on, |el| el.bg(rgba(SELECT_MUTED)))
             .hover(|s| s.bg(rgba(OVERLAY)))
-            .tip(tip)
+            .tip_keyed("Tasks", ToggleTasks)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_tasks(!this.tasks_dock.open, cx)))
             .child(svg().path("icons/tasks.svg").size(rem(13.0)).flex_shrink_0().text_color(rgb(color)))
             .when(!compact, |el| el.child("Tasks"))
-            .when(!running.is_empty(), |el| {
+            .when(running > 0, |el| {
                 let share = share.unwrap_or(0.0);
                 el.child(
                     div()

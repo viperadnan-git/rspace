@@ -235,15 +235,14 @@ impl ActionBar {
             segs.push(last);
         }
 
-        let kind = self
-            .workspace
-            .upgrade()
-            .and_then(|ws| ws.read(cx).remotes.iter().find(|r| r.name == remote).map(|r| r.kind.clone()))
-            .unwrap_or_default();
+        let kind = self.workspace.upgrade().map(|ws| ws.read(cx).remote_kind(&remote).to_string()).unwrap_or_default();
         let n = segs.len();
         // A chevron separator precedes every crumb past the first, so crumb `p` is child
         // `2p`; the last crumb (current folder) is `2(n-1)`.
-        if navigated {
+        // Pinned to the current folder unless the user scrolled back, so a pane
+        // that narrows (preview opened, split) keeps it in view.
+        let pinned = -self.crumb_scroll.offset().x >= self.crumb_scroll.max_offset().x - px(1.0);
+        if navigated || pinned {
             self.crumb_scroll.scroll_to_item(2 * (n - 1));
         }
 
@@ -317,7 +316,7 @@ impl ActionBar {
         }
         // The empty space after the crumbs opens the path field (Finder/Explorer
         // address-bar style).
-        row.child(
+        let row = row.child(
             div()
                 .id("crumb-edit")
                 .flex_1()
@@ -325,8 +324,23 @@ impl ActionBar {
                 .h_full()
                 .cursor_text()
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.edit_path(window, cx))),
-        )
-        .into_any_element()
+        );
+        // Scrolled past the leading crumbs: fade the cut edge so it reads as "more".
+        let scrolled = self.crumb_scroll.offset().x < px(0.0);
+        div()
+            .relative()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .child(row)
+            .when(scrolled, |el| {
+                el.child(div().absolute().left_0().top_0().h_full().w(rem(28.0)).bg(gpui::linear_gradient(
+                    90.0,
+                    gpui::linear_color_stop(rgb(CANVAS), 0.0),
+                    gpui::linear_color_stop(rgba(CANVAS << 8), 1.0),
+                )))
+            })
+            .into_any_element()
     }
 }
 
@@ -351,7 +365,6 @@ impl Render for ActionBar {
                 )
             })
             .unwrap_or_default();
-        let mod_key = if cfg!(target_os = "macos") { "\u{2318}" } else { "Ctrl " };
 
         if let Some(edit) = self.path_edit.as_mut() {
             focus_once(&mut edit.focused, &edit.input.focus_handle(cx), window, cx);
@@ -389,35 +402,30 @@ impl Render for ActionBar {
             .when(fetching, |el| el.child(spinner("fetch-spinner", px(12.0), FG_MUTED)))
             // ⌘R still refreshes when the button gives way in a small window.
             .when(!search_open && !compact, |el| {
-                el.child(
-                    icon_button("refresh", "icons/refresh.svg", "Refresh")
-                        .tip(format!("Refresh ({mod_key}R)"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.explorer.update(cx, |e, cx| e.force_reload_entries(cx));
-                        })),
-                )
+                el.child(icon_button_keyed("refresh", "icons/refresh.svg", "Refresh", Reload).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.explorer.update(cx, |e, cx| e.force_reload_entries(cx));
+                    },
+                )))
             })
             // While searching, this becomes a clear button: closing search resets
             // the query, so one click both clears and closes.
             .child(
-                icon_button(
-                    "toggle-search",
-                    if search_open { "icons/x.svg" } else { "icons/search.svg" },
-                    if search_open { "Close search" } else { "Search" },
-                )
-                .when(search_open, |b| b.bg(rgba(SELECT_MUTED)))
-                .tip(if search_open { "Clear search (Esc)".to_string() } else { format!("Search ({mod_key}F)") })
+                if search_open {
+                    icon_button_keyed("toggle-search", "icons/x.svg", "Clear search", CloseSearch)
+                        .bg(rgba(SELECT_MUTED))
+                } else {
+                    icon_button_keyed("toggle-search", "icons/search.svg", "Search", ToggleSearch)
+                }
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_search(window, cx))),
             )
             // Directory actions: pinned far right, always visible.
-            .child(
-                icon_button("dir-actions", "icons/plus.svg", "New folder, upload, paste")
-                    .tip("New folder, upload, paste…")
-                    .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
-                        let pos = e.position();
-                        this.workspace.update(cx, |ws, cx| ws.open_actions_menu(pos, cx)).ok();
-                    })),
-            )
+            .child(icon_button("dir-actions", "icons/plus.svg", "New folder, upload, paste\u{2026}").on_click(
+                cx.listener(|this, e: &ClickEvent, _, cx| {
+                    let pos = e.position();
+                    this.workspace.update(cx, |ws, cx| ws.open_actions_menu(pos, cx)).ok();
+                }),
+            ))
     }
 }
 

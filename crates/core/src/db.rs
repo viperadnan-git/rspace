@@ -214,22 +214,25 @@ impl Db {
     /// folder's recorded ancestors, so browsing down to a folder leaves that
     /// folder rather than every step on the way.
     pub fn record_folder(&self, remote: &str, path: &str) {
-        let conn = self.cache.lock().unwrap();
+        let mut conn = self.cache.lock().unwrap();
+        // One transaction: a single disk sync per visit, not three.
+        let Ok(tx) = conn.transaction() else { return };
         // Delete then insert, so rowid order is visit order even within a second.
-        let _ = conn.execute(
+        let _ = tx.execute(
             "DELETE FROM folder_visits WHERE remote = ?1
                  AND (path = ?2 OR path = '' OR substr(?2, 1, length(path) + 1) = path || '/')",
             params![remote, path],
         );
-        let _ = conn.execute(
+        let _ = tx.execute(
             "INSERT INTO folder_visits (remote, path, last_used) VALUES (?1, ?2, unixepoch())",
             params![remote, path],
         );
-        let _ = conn.execute(
+        let _ = tx.execute(
             "DELETE FROM folder_visits WHERE rowid <=
                  (SELECT rowid FROM folder_visits ORDER BY rowid DESC LIMIT 1 OFFSET ?1)",
             [RECENT_FOLDERS_KEPT],
         );
+        let _ = tx.commit();
     }
 
     /// Visited folders, newest first.

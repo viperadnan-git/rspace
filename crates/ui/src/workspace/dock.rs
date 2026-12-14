@@ -80,7 +80,6 @@ impl Workspace {
                         .child(div().text_xs().text_color(rgb(FG_MUTED)).child("Preview"))
                         .child(
                             icon_button("dock-close", "icons/x.svg", "Close")
-                                .tip("Close")
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_preview(false, cx))),
                         ),
                 )

@@ -53,7 +53,7 @@ impl Sidebar {
                 .when(is_wrapper(&remote.kind), |r| {
                     r.child(div().flex_shrink_0().text_xs().text_color(rgb(FG_SUBTLE)).child(remote.kind.clone()))
                 })
-                .when(mounted, |r| r.child(dot(SUCCESS).tip("Mounted")))
+                .when(mounted, |r| r.child(status_dot(SUCCESS).id("dot").tip("Mounted")))
         };
         let tip = format!("{} · {}", remote.name, remote.kind);
         // The rail shows no names, so its tooltips come without the hover delay.
@@ -162,10 +162,6 @@ fn is_wrapper(kind: &str) -> bool {
     matches!(kind, "crypt" | "alias" | "union" | "combine" | "chunker" | "hasher" | "compress" | "cache")
 }
 
-fn dot(color: u32) -> Stateful<Div> {
-    div().id("dot").size(rem(6.0)).flex_shrink_0().rounded_full().bg(rgb(color))
-}
-
 fn section_label(text: &'static str) -> impl IntoElement {
     div().text_xs().text_color(rgb(FG_SUBTLE)).child(text)
 }
@@ -181,7 +177,7 @@ impl Sidebar {
             .border_color(rgb(SEPARATOR))
             .child(div().px(rem(6.0)).pb(rem(6.0)).child(section_label("Mounted")))
             .children(ordered.iter().filter(|r| mounted.contains(&r.name)).map(|r| {
-                let path = rspace_core::mount_root().map(|root| root.join(&r.name));
+                let name = r.name.clone();
                 h_flex()
                     .id(SharedString::from(format!("mounted-{}", r.name)))
                     .items_start()
@@ -192,12 +188,10 @@ impl Sidebar {
                     .cursor_pointer()
                     .hover(|s| s.bg(rgba(OVERLAY)))
                     .tip(crate::SHOW_IN_FILE_MANAGER)
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        if let Some(p) = &path {
-                            cx.open_with_system(p);
-                        }
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.workspace.update(cx, |ws, cx| ws.reveal_mount(&name, cx)).ok();
                     }))
-                    .child(div().mt(rem(6.0)).child(dot(SUCCESS)))
+                    .child(status_dot(SUCCESS).mt(rem(6.0)))
                     .child(
                         v_flex().min_w(px(0.0)).text_xs().child(div().text_color(rgb(FG)).child(r.name.clone())).child(
                             div()
@@ -266,7 +260,7 @@ impl Render for Sidebar {
             .collect();
         let any_mounted = ordered.iter().any(|r| mounted.contains(&r.name));
         let add = icon_button("add-remote", "icons/plus.svg", "Add remote")
-            .map(|b| if rail { b.tip_now("Add remote") } else { b.tip("Add remote") })
+            .when(rail, |b| b.tooltip_show_delay(std::time::Duration::ZERO))
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::Add)));
         let base = v_flex()
             .key_context("Sidebar")

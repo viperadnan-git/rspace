@@ -86,6 +86,9 @@ pub(crate) struct Explorer {
     /// Size / Date column widths (resizable; persisted by the workspace).
     col_date_width: Pixels,
     col_size_width: Pixels,
+    /// The explorer's width at the last prepaint (zero before the first);
+    /// decides which columns fit beside the Name column.
+    width: Pixels,
     /// Whether this explorer belongs to the active tab. Background tabs skip the
     /// folder poll so N open tabs don't fan out into N periodic RC listings.
     is_active: bool,
@@ -166,6 +169,7 @@ impl Explorer {
             pending_select: None,
             col_date_width,
             col_size_width,
+            width: px(0.0),
             is_active: false,
             diff: HashMap::new(),
             diff_dirs: HashMap::new(),
@@ -292,6 +296,23 @@ impl Explorer {
         self.col_size_width
     }
 
+    /// Which of `(Size, Modified)` fit while Name keeps `COL_NAME_MIN`;
+    /// Modified drops first. All show until the first prepaint measures.
+    pub(crate) fn shown_columns(&self) -> (bool, bool) {
+        if self.width <= px(0.0) {
+            return (true, true);
+        }
+        let name = f32::from(self.width) - 2.0 * TABLE_PAD - COL_NAME_MIN;
+        let (size, date) = (f32::from(self.col_size_width), f32::from(self.col_date_width));
+        let show_date = name >= size + date;
+        (show_date || name >= size, show_date)
+    }
+
+    /// Record the width measured at prepaint; whether it changed.
+    pub(crate) fn set_width(&mut self, width: Pixels) -> bool {
+        std::mem::replace(&mut self.width, width) != width
+    }
+
     /// Resize a column by dragging its left divider. Widths are measured from the
     /// table's right content edge (the Name column flex-grows to fill).
     pub(crate) fn on_column_drag(&mut self, e: &DragMoveEvent<DragColumn>, _: &mut Window, cx: &mut Context<Self>) {
@@ -304,7 +325,7 @@ impl Explorer {
         }
         let x = f32::from(e.event.position.x);
         let right = f32::from(e.bounds.right()) - TABLE_PAD;
-        let date_w = f32::from(self.col_date_width);
+        let date_w = if self.shown_columns().1 { f32::from(self.col_date_width) } else { 0.0 };
         let (raw, current) = match col {
             Column::Date => (right - x, &mut self.col_date_width),
             Column::Size => (right - date_w - x, &mut self.col_size_width),

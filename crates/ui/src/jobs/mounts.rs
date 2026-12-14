@@ -8,7 +8,7 @@ impl Workspace {
     /// `mounted` set is updated from it directly (no extra service round-trip).
     pub(crate) fn toggle_mount(&mut self, remote: String, cx: &mut Context<Self>) {
         let mounting = !self.mounted.contains(&remote);
-        let Some(mountpoint) = mount_root().map(|r| r.join(&remote)) else {
+        let Some(mountpoint) = mountpoint(&remote) else {
             self.toast_sticky("Cannot determine a mount location", true, cx);
             return;
         };
@@ -81,7 +81,7 @@ impl Workspace {
     /// Unmount then re-mount `remote` with its current config (to apply changed
     /// flags, which are fixed at mount time).
     fn remount(&mut self, remote: String, cx: &mut Context<Self>) {
-        let Some(mountpoint) = mount_root().map(|r| r.join(&remote)) else {
+        let Some(mountpoint) = mountpoint(&remote) else {
             return;
         };
         let config = self.mount_config_for(&remote);
@@ -99,7 +99,7 @@ impl Workspace {
     }
 
     pub(crate) fn reveal_mount(&self, remote: &str, cx: &mut Context<Self>) {
-        if let Some(mountpoint) = mount_root().map(|r| r.join(remote)) {
+        if let Some(mountpoint) = mountpoint(remote) {
             cx.open_with_system(&mountpoint);
         }
     }

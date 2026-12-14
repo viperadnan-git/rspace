@@ -168,11 +168,7 @@ impl Toasts {
             .py(rem(10.0))
             .gap(rem(10.0))
             .items_center()
-            .rounded_lg()
-            .bg(rgb(ELEVATED))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .shadow(menu_shadow())
+            .map(menu_chrome)
             .text_sm()
             .text_color(rgb(FG));
         let dismiss = icon_button(("toast-x", id), "icons/x.svg", "Dismiss")

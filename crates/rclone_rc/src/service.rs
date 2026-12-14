@@ -80,7 +80,7 @@ impl TransferMode {
     }
 }
 
-use crate::ops::{ArgValue, Operation, basename, fs_split, join, only_file, split_parent};
+use crate::ops::{ArgValue, Operation, basename, fs_split, join, split_parent, transfer};
 
 /// Bridge between the UI executor and the rclone daemon: RC calls run on the
 /// tokio runtime, results return over a oneshot the UI awaits. Cloneable.
@@ -99,6 +99,9 @@ pub struct Service {
     /// Backend capabilities per remote name, fetched with its first listing and
     /// dropped when the remote's config changes.
     fs_info: Arc<RwLock<HashMap<String, Arc<FsInfo>>>>,
+    /// Whether sync calls can return a `combined` report (rclone 1.76+); read
+    /// once from the daemon.
+    sync_reports: Arc<tokio::sync::OnceCell<bool>>,
 }
 
 impl Service {
@@ -112,6 +115,7 @@ impl Service {
             daemon: Arc::new(Mutex::new(daemon)),
             mounts: Arc::new(Mutex::new(Mounts::default())),
             fs_info: Arc::new(RwLock::new(HashMap::new())),
+            sync_reports: Arc::default(),
         }
     }
 
@@ -321,22 +325,7 @@ impl Service {
         dest: std::path::PathBuf,
         group: String,
     ) -> Result<u64, ServiceError> {
-        let name = basename(&path);
-        let dest = dest.to_string_lossy().into_owned();
-        let (method, params) = if is_dir {
-            (
-                "sync/copy",
-                serde_json::json!({ "srcFs": format!("{remote}:{path}"), "dstFs": join(&dest, &name), "createEmptySrcDirs": true }),
-            )
-        } else {
-            // Single file: listing-based copy restricted to exactly this file, so it
-            // works on backends whose NewObject can't resolve a path (e.g. torbox).
-            let (parent, leaf) = split_parent(&path);
-            (
-                "sync/copy",
-                serde_json::json!({ "srcFs": format!("{remote}:{parent}"), "dstFs": dest, "_filter": { "IncludeRule": [only_file(&leaf)] } }),
-            )
-        };
+        let (method, params) = transfer(false, (&format!("{remote}:"), &path, is_dir), ("", &dest.to_string_lossy()));
         self.submit(method, params, group).await
     }
 
@@ -405,32 +394,30 @@ impl Service {
         self.run(move |c| async move { c.fetch_object(&remote, &path, max_bytes).await }).await
     }
 
-    /// The file's `hash_type` checksum, computed by the backend.
-    pub async fn checksum(&self, remote: &str, path: &str, hash_type: &str) -> Result<String, ServiceError> {
-        let mut params = crate::ops::fs_remote(remote, path);
-        params["hashType"] = hash_type.into();
-        let v = self.query("operations/hashsumfile", params).await?;
-        Ok(v["hash"].as_str().unwrap_or_default().to_string())
-    }
-
-    /// Copy a single file to the local directory `dir`, keeping its name.
+    /// Copy a single file to the local directory `dir`, keeping its name;
+    /// waits for it, unlike the tracked [`Service::download`].
     pub async fn fetch_to(&self, remote: &str, path: &str, dir: &std::path::Path) -> Result<PathBuf, ServiceError> {
-        let (src_fs, src) = fs_split(remote, path);
-        let name = basename(path);
-        let params = serde_json::json!({
-            "srcFs": src_fs, "srcRemote": src,
-            "dstFs": dir.to_string_lossy(), "dstRemote": name,
-        });
-        self.query("operations/copyfile", params).await?;
-        Ok(dir.join(name))
+        let (method, params) = transfer(false, (&format!("{remote}:"), path, false), ("", &dir.to_string_lossy()));
+        self.query(method, params).await?;
+        Ok(dir.join(basename(path)))
     }
 
+    /// Run a synchronous rc call (an op, check, or dry run) and wait for its
+    /// result; never time-bounded, since backend work takes as long as it takes.
     pub async fn query(
         &self,
         method: &'static str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, ServiceError> {
-        self.run(move |c| async move { c.call::<serde_json::Value>(method, &params).await }).await
+        self.run(move |c| async move { c.call_backend::<serde_json::Value>(method, &params).await }).await
+    }
+
+    async fn sync_reports(&self) -> Result<bool, ServiceError> {
+        let reports = self
+            .sync_reports
+            .get_or_try_init(|| async { self.run(|c| async move { c.version().await }).await.map(|v| v >= (1, 76, 0)) })
+            .await?;
+        Ok(*reports)
     }
 
     /// Compare `src_fs` vs `dst_fs` recursively with rclone's own logic,
@@ -446,14 +433,15 @@ impl Service {
         src_fs: String,
         dst_fs: String,
     ) -> Result<Vec<crate::sync::DiffEntry>, ServiceError> {
-        if mode != crate::sync::SyncMode::Bisync {
+        if mode != crate::sync::SyncMode::Bisync && self.sync_reports().await? {
             let params = serde_json::json!({
                 "srcFs": src_fs, "dstFs": dst_fs, "combined": true, "_config": { "DryRun": true },
             });
             let v = self.query("sync/copy", params).await?;
-            if let Some(lines) = v.get("combined").and_then(serde_json::Value::as_array) {
-                return Ok(crate::sync::parse_combined(lines));
-            }
+            let lines = v.get("combined").and_then(serde_json::Value::as_array).ok_or_else(|| {
+                ServiceError::Rc(RcError::Status { status: 0, message: "could not read the comparison result".into() })
+            })?;
+            return Ok(crate::sync::parse_combined(lines));
         }
         let params = serde_json::json!({ "srcFs": src_fs, "dstFs": dst_fs, "match": true });
         let v = self.query("operations/check", params).await?;

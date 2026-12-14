@@ -76,18 +76,7 @@ impl Workspace {
     /// outside mouse-down. Used both free-anchored (menus) and attached to a
     /// trigger element (the status-bar daemon button).
     pub(crate) fn popover_surface(&self, id: &'static str, items: Vec<AnyElement>) -> Stateful<Div> {
-        v_flex()
-            .id(id)
-            .occlude()
-            .min_w(rem(180.0))
-            .p_1()
-            .rounded_md()
-            .bg(rgb(ELEVATED))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .shadow_lg()
-            .text_color(rgb(FG))
-            .children(items)
+        v_flex().id(id).occlude().min_w(rem(180.0)).p_1().map(menu_chrome).text_color(rgb(FG)).children(items)
     }
 
     /// The entry context menu, adapted to the selection. Selection-wide actions
@@ -248,7 +237,7 @@ impl Workspace {
                     command: j.command.clone(),
                     targets: j.targets.clone(),
                     running: !j.done,
-                    can_retry: j.done && j.error.is_some(),
+                    can_retry: j.failed(),
                     can_remove: j.done,
                 })
                 .collect()

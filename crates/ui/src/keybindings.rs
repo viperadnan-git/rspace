@@ -38,6 +38,13 @@ fn keys_for(command: &Command, os: OperatingSystem) -> impl IntoElement {
     h_flex().flex_shrink_0().gap_1().children(command.bindings.iter().map(|b| key_binding(binding_label(b, os))))
 }
 
+/// The keys bound to `action` in the host's notation, e.g. `⌘R`: the
+/// highest-precedence (last-added) binding, as menus show it.
+pub(crate) fn action_keys(action: &dyn gpui::Action, cx: &App) -> Option<String> {
+    let os = cx.platform_info().os;
+    cx.key_bindings().borrow().bindings_for_action(action).last().map(|b| binding_label(b, os))
+}
+
 /// A binding's keystrokes in the host's notation, e.g. `⌘C` or `ctrl-c`.
 pub(crate) fn binding_label(binding: &KeyBinding, os: OperatingSystem) -> String {
     binding.keystrokes().iter().map(|k| k.display(os).to_string()).collect::<Vec<_>>().join(" ")

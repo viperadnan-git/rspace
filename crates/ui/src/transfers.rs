@@ -87,13 +87,17 @@ pub(crate) struct Job {
     pub(crate) reload_on_done: bool,
     /// Elapsed from rclone: live `core/stats.elapsedTime`, then `job/status.duration`.
     pub(crate) elapsed_ms: u64,
-    /// Equivalent rclone CLI command, for the row's copy button.
+    /// Equivalent rclone CLI command, for the task menu's "Copy command".
     pub(crate) command: String,
     /// Re-runs the operation; used by the failed-row retry button.
     pub(crate) run: JobRun,
 }
 
 impl Job {
+    pub(crate) fn failed(&self) -> bool {
+        self.done && self.error.is_some()
+    }
+
     /// Plain-text summary for toasts and logs: `Copy report.pdf to nas`, or
     /// `Rename a.txt → b.txt` when the name changes.
     pub(crate) fn label(&self) -> String {
@@ -177,6 +181,13 @@ impl Jobs {
         self.items.iter().filter(|j| !j.done).count()
     }
 
+    /// Share of bytes done across the running jobs, if any report a size.
+    pub(crate) fn progress(&self) -> Option<f32> {
+        let running = self.items.iter().filter(|j| !j.done);
+        let (bytes, total) = running.fold((0u64, 0u64), |(b, t), j| (b + j.bytes, t + j.total));
+        (total > 0).then(|| (bytes as f32 / total as f32).clamp(0.0, 1.0))
+    }
+
     pub(crate) fn label_of(&self, id: usize) -> Option<String> {
         self.items.iter().find(|j| j.id == id).map(|j| j.label())
     }
@@ -192,9 +203,18 @@ impl Jobs {
                 let Ok(active) = this.update(cx, |this, _| this.active_jobs()) else {
                     return;
                 };
-                for (id, jobid, group) in active {
-                    let status = service.job_status(jobid).await;
-                    let stats = service.stats(group).await.ok();
+                // Every job's status and stats in flight at once, not one round trip after another.
+                let polls: Vec<_> = active
+                    .into_iter()
+                    .map(|(id, jobid, group)| {
+                        let (a, b) = (service.clone(), service.clone());
+                        let status = cx.background_spawn(async move { a.job_status(jobid).await });
+                        let stats = cx.background_spawn(async move { b.stats(group).await.ok() });
+                        (id, status, stats)
+                    })
+                    .collect();
+                for (id, status, stats) in polls {
+                    let (status, stats) = (status.await, stats.await);
                     if this.update(cx, |this, cx| this.apply_poll(id, status, stats, cx)).is_err() {
                         return;
                     }

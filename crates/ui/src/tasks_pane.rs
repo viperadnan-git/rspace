@@ -4,7 +4,7 @@
 //! [`Workspace`]; this reaches them through the weak handle. It reads the shared
 //! [`Jobs`] entity and re-renders when it changes.
 
-use gpui::{Entity, PathBuilder, WeakEntity, canvas};
+use gpui::{Entity, PathBuilder, ScrollHandle, WeakEntity, canvas};
 
 use super::*;
 
@@ -14,8 +14,19 @@ pub(crate) struct TasksPane {
     focus: FocusHandle,
     /// Multi-selection by job id; pruned against live jobs each render.
     sel: Selection<usize>,
+    /// The list's scroll; its offset picks the rows to build.
+    scroll: ScrollHandle,
     _obs: gpui::Subscription,
 }
+
+/// A row of the Tasks list: a section label, or the job at an index of `Jobs::items`.
+enum TaskRow {
+    Label(&'static str),
+    Job(usize),
+}
+
+/// Rows built beyond each edge of the view, so a fast scroll never shows a gap.
+const TASK_OVERDRAW: usize = 4;
 
 impl Focusable for TasksPane {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -26,7 +37,14 @@ impl Focusable for TasksPane {
 impl TasksPane {
     pub(crate) fn new(workspace: WeakEntity<Workspace>, jobs: Entity<Jobs>, cx: &mut Context<Self>) -> Self {
         let obs = cx.observe(&jobs, |_, _, cx| cx.notify());
-        Self { workspace, jobs, focus: cx.focus_handle(), sel: Selection::new(), _obs: obs }
+        Self {
+            workspace,
+            jobs,
+            focus: cx.focus_handle(),
+            sel: Selection::new(),
+            scroll: ScrollHandle::new(),
+            _obs: obs,
+        }
     }
 
     // --- selection ------------------------------------------------------------
@@ -239,7 +257,7 @@ impl TasksPane {
         };
 
         let action = |suffix: &str, icon: &'static str, tip: &'static str| {
-            icon_button(SharedString::from(format!("{suffix}-{id}")), icon, tip).tip(tip)
+            icon_button(SharedString::from(format!("{suffix}-{id}")), icon, tip)
         };
         let target = job.targets.last().cloned();
         let actions = h_flex()
@@ -392,15 +410,13 @@ impl TasksPane {
                     .child(summary),
             )
             .when(has_finished, |el| {
-                el.child(
-                    icon_button("clear-finished", "icons/trash.svg", "Clear finished").tip("Clear finished").on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.workspace.update(cx, |ws, cx| ws.request_clear_finished(cx)).ok();
-                        }),
-                    ),
-                )
+                el.child(icon_button("clear-finished", "icons/trash.svg", "Clear finished").on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.workspace.update(cx, |ws, cx| ws.request_clear_finished(cx)).ok();
+                    },
+                )))
             })
-            .child(icon_button("tasks-close", "icons/x.svg", "Close").tip("Close").on_click(cx.listener(
+            .child(icon_button("tasks-close", "icons/x.svg", "Close").on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| {
                     this.workspace.update(cx, |ws, cx| ws.show_tasks(false, cx)).ok();
                 },
@@ -415,23 +431,62 @@ impl Render for TasksPane {
         self.sel.retain(|id| live.contains(id));
 
         // Combined progress of the running tasks, drawn on the dock's top edge.
-        let (bytes, total) = self
-            .jobs
-            .read(cx)
-            .items()
-            .iter()
-            .filter(|j| !j.done)
-            .fold((0u64, 0u64), |(b, t), j| (b + j.bytes, t + j.total));
-        let share = (total > 0).then(|| (bytes as f32 / total as f32).clamp(0.0, 1.0));
+        let share = self.jobs.read(cx).progress();
         let narrow =
             self.workspace.upgrade().is_some_and(|ws| f32::from(ws.read(cx).center_width(window, cx)) < TASKS_WIDE_MIN);
 
         // Newest first, running above finished, each under its own label.
-        let jobs: Vec<Job> = self.jobs.read(cx).items().iter().rev().cloned().collect();
-        let (running, finished): (Vec<&Job>, Vec<&Job>) = jobs.iter().partition(|j| !j.done);
+        let items = self.jobs.read(cx).items();
+        let (running, finished): (Vec<usize>, Vec<usize>) = (0..items.len()).rev().partition(|&i| !items[i].done);
+        let empty = items.is_empty();
+        let mut rows = Vec::with_capacity(items.len() + 2);
+        for (title, ixs) in [("Running", running), ("Finished", finished)] {
+            if !ixs.is_empty() {
+                rows.push(TaskRow::Label(title));
+                rows.extend(ixs.into_iter().map(TaskRow::Job));
+            }
+        }
+        // Rows have fixed heights, so only those in view (plus overdraw) are built;
+        // spacers stand in for the rest. Every frame would otherwise build the whole
+        // history (up to hundreds of rows).
+        let rem_size = window.rem_size();
+        let height = |row: &TaskRow| match row {
+            TaskRow::Label(_) => rem(TASK_LABEL_H).to_pixels(rem_size),
+            TaskRow::Job(_) => rem(TASK_ROW_H).to_pixels(rem_size),
+        };
+        let view = self.scroll.bounds().size.height;
+        let view = if view > px(0.0) { view } else { window.viewport_size().height };
+        // gpui clamps an overshooting wheel offset only at prepaint; clamp here too
+        // or a big jump renders one blank frame.
+        let total: Pixels = rows.iter().map(height).sum();
+        let top = (-self.scroll.offset().y).clamp(px(0.0), (total - view).max(px(0.0)));
+        let mut y = px(0.0);
+        let (mut first, mut last) = (rows.len(), 0);
+        for (i, row) in rows.iter().enumerate() {
+            let h = height(row);
+            if y + h > top && y < top + view {
+                first = first.min(i);
+                last = i + 1;
+            }
+            y += h;
+        }
+        let first = first.min(last).saturating_sub(TASK_OVERDRAW);
+        let last = (last + TASK_OVERDRAW).min(rows.len());
+        let above: Pixels = rows[..first].iter().map(height).sum();
+        let below: Pixels = rows[last..].iter().map(height).sum();
+        let shown = &rows[first..last];
+        // Clone just the jobs in view: building a row needs `cx` mutably.
+        let mut jobs = shown
+            .iter()
+            .filter_map(|row| match row {
+                TaskRow::Job(i) => Some(items[*i].clone()),
+                TaskRow::Label(_) => None,
+            })
+            .collect::<Vec<Job>>()
+            .into_iter();
         let label = |text: &'static str| {
             h_flex()
-                .h(rem(28.0))
+                .h(rem(TASK_LABEL_H))
                 .flex_shrink_0()
                 .items_end()
                 .px(rem(12.0))
@@ -443,16 +498,17 @@ impl Render for TasksPane {
                 .child(text)
                 .into_any_element()
         };
-        let mut rows: Vec<AnyElement> = Vec::with_capacity(jobs.len() + 2);
-        if !running.is_empty() {
-            rows.push(label("Running"));
-            rows.extend(running.iter().map(|j| self.job_row(j, self.sel.contains(&j.id), narrow, cx)));
+        let mut built: Vec<AnyElement> = Vec::with_capacity(shown.len());
+        for row in shown {
+            built.push(match row {
+                TaskRow::Label(title) => label(title),
+                TaskRow::Job(_) => {
+                    let job = jobs.next().expect("one clone per job row");
+                    self.job_row(&job, self.sel.contains(&job.id), narrow, cx)
+                }
+            });
         }
-        if !finished.is_empty() {
-            rows.push(label("Finished"));
-            rows.extend(finished.iter().map(|j| self.job_row(j, self.sel.contains(&j.id), narrow, cx)));
-        }
-        let body = if jobs.is_empty() {
+        let body = if empty {
             centered("No tasks", FG_SUBTLE).into_any_element()
         } else {
             v_flex()
@@ -460,6 +516,7 @@ impl Render for TasksPane {
                 .flex_1()
                 .min_h(px(0.0))
                 .overflow_y_scroll()
+                .track_scroll(&self.scroll)
                 // Row handlers stop propagation, so this only sees empty space.
                 .on_mouse_down(
                     MouseButton::Left,
@@ -468,7 +525,9 @@ impl Render for TasksPane {
                         this.clear(cx);
                     }),
                 )
-                .children(rows)
+                .child(div().flex_shrink_0().h(above))
+                .children(built)
+                .child(div().flex_shrink_0().h(below))
                 .into_any_element()
         };
         v_flex()

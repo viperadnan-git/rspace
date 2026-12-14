@@ -5,13 +5,13 @@
 use super::*;
 
 /// Common first remotes: (backend, name, how you connect). The last opens the full list.
-const QUICK_ADD: [(Option<&str>, &str, &str, &str); 6] = [
-    (Some("drive"), "icons/drive.svg", "Google Drive", "Sign in with Google"),
-    (Some("dropbox"), "icons/dropbox.svg", "Dropbox", "Sign in with Dropbox"),
-    (Some("onedrive"), "icons/onedrive.svg", "OneDrive", "Personal or work account"),
-    (Some("s3"), "icons/s3.svg", "Amazon S3", "Also R2, Wasabi, MinIO"),
-    (Some("sftp"), "icons/server.svg", "SFTP", "Any server over SSH"),
-    (None, "icons/cloud.svg", "Other storage", "Browse every type rclone supports"),
+const QUICK_ADD: [(Option<&str>, &str, &str); 6] = [
+    (Some("drive"), "Google Drive", "Sign in with Google"),
+    (Some("dropbox"), "Dropbox", "Sign in with Dropbox"),
+    (Some("onedrive"), "OneDrive", "Personal or work account"),
+    (Some("s3"), "Amazon S3", "Also R2, Wasabi, MinIO"),
+    (Some("sftp"), "SFTP", "Any server over SSH"),
+    (None, "Other storage", "Browse every type rclone supports"),
 ];
 
 fn plural(n: usize, one: &str) -> String {
@@ -66,9 +66,10 @@ impl Workspace {
             .justify_center()
             .overflow_y_scroll()
             .px(rem(48.0))
-            .pt(rem(if recent_len > 0 { 28.0 } else { 32.0 }))
-            .pb(rem(24.0))
-            .child(body)
+            .py(rem(24.0))
+            // Auto margins center it vertically, yet a short window scrolls from
+            // the top instead of clipping it (as `items_center` would).
+            .child(div().my_auto().child(body))
     }
 
     /// Recent folders on remotes that still exist, with each one's remote.
@@ -165,46 +166,46 @@ impl Workspace {
                          Remotes live in your rclone config, so they work in rclone too.",
                     )),
             )
-            .child(div().grid().grid_cols(3).gap(rem(8.0)).children(QUICK_ADD.into_iter().map(
-                |(kind, icon, name, desc)| {
-                    h_flex()
-                        .id(name)
-                        .items_start()
-                        .gap(rem(10.0))
-                        .p(rem(12.0))
-                        .rounded_lg()
-                        .bg(rgb(INSET))
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(rgb(BORDER_STRONG)))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.begin_add_remote_of(kind.map(Into::into), cx)
-                        }))
-                        .child(
-                            h_flex()
-                                .size(rem(30.0))
-                                .flex_shrink_0()
-                                .justify_center()
-                                .rounded(rem(7.0))
-                                .bg(rgba(OVERLAY))
-                                .child(svg().path(icon).size(rem(16.0)).text_color(rgb(FG))),
-                        )
-                        .child(
-                            v_flex()
-                                .min_w(px(0.0))
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(rem(13.0))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(rgb(FG))
-                                        .child(name),
-                                )
-                                .child(div().text_xs().text_color(rgb(FG_MUTED)).child(desc)),
-                        )
-                },
-            )))
+            .child(div().grid().grid_cols(3).gap(rem(8.0)).children(QUICK_ADD.into_iter().map(|(kind, name, desc)| {
+                h_flex()
+                    .id(name)
+                    .items_start()
+                    .gap(rem(10.0))
+                    .p(rem(12.0))
+                    .rounded_lg()
+                    .bg(rgb(INSET))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(rgb(BORDER_STRONG)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.begin_add_remote_of(kind.map(Into::into), cx)
+                    }))
+                    .child(
+                        h_flex()
+                            .size(rem(30.0))
+                            .flex_shrink_0()
+                            .justify_center()
+                            .rounded(rem(7.0))
+                            .bg(rgba(OVERLAY))
+                            .child(
+                                svg().path(remote_icon(kind.unwrap_or_default())).size(rem(16.0)).text_color(rgb(FG)),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(rem(13.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgb(FG))
+                                    .child(name),
+                            )
+                            .child(div().text_xs().text_color(rgb(FG_MUTED)).child(desc)),
+                    )
+            })))
             .child(
                 h_flex()
                     .items_start()
@@ -357,7 +358,6 @@ impl Workspace {
 
     fn mounted_section(&self, mounted: Vec<RemoteInfo>, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex().gap(px(2.0)).child(section("Mounted")).children(mounted.into_iter().enumerate().map(|(ix, r)| {
-            let path = rspace_core::mount_root().map(|root| root.join(&r.name));
             let name = r.name.clone();
             row(("home-mounted", ix))
                 .child(row_icon(remote_icon(&r.kind)))
@@ -375,15 +375,13 @@ impl Workspace {
                 .child(
                     Button::new("home-reveal", crate::SHOW_IN_FILE_MANAGER, ButtonStyle::Secondary)
                         .size(ControlSize::Small)
-                        .on_click(move |_, _, cx| {
-                            if let Some(p) = &path {
-                                cx.open_with_system(p);
-                            }
-                        }),
+                        .on_click(cx.listener({
+                            let name = name.clone();
+                            move |this, _, _, cx| this.reveal_mount(&name, cx)
+                        })),
                 )
                 .child(
                     icon_button(("home-unmount", ix), "icons/x.svg", format!("Unmount {name}"))
-                        .tip("Unmount")
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_mount(name.clone(), cx))),
                 )
         }))

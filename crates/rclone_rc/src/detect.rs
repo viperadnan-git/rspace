@@ -70,6 +70,15 @@ pub fn from_path(path: impl Into<PathBuf>) -> Option<Rclone> {
     Some(Rclone { path, version })
 }
 
+/// A user-chosen binary: a working, supported rclone, or why it isn't one.
+pub fn check_path(path: &str) -> Result<Rclone, String> {
+    match from_path(path) {
+        None => Err(format!("No working rclone at \u{201c}{path}\u{201d}")),
+        Some(found) if !found.is_supported() => Err(too_old(&found.version)),
+        Some(found) => Ok(found),
+    }
+}
+
 /// Every plausible rclone, `PATH` first then the well-known install dirs. All
 /// of them, not just the first: `detect` runs each until one answers `version`.
 fn candidates() -> impl Iterator<Item = PathBuf> {

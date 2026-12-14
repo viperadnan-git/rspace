@@ -94,36 +94,12 @@ impl MountOptionsModal {
         desc: &'static str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let on = self.cache_mode == mode;
-        h_flex()
-            .id(SharedString::from(format!("cm-{}", mode.as_arg())))
-            .items_start()
-            .gap(rem(10.0))
-            // The 1px border is always there (transparent when off) so rows
-            // don't shift when selected.
-            .px(rem(11.0))
-            .py(rem(9.0))
-            .rounded_md()
-            .border_1()
-            .cursor_pointer()
-            .map(|el| {
-                if on {
-                    el.border_color(rgb(ACCENT_TEXT)).bg(gpui::Hsla::from(rgb(ACCENT_TEXT)).opacity(0.08))
-                } else {
-                    el.border_color(gpui::transparent_black()).hover(|s| s.bg(rgba(OVERLAY)))
-                }
-            })
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        radio_card(SharedString::from(format!("cm-{}", mode.as_arg())), self.cache_mode == mode, title, desc).on_click(
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.cache_mode = mode;
                 cx.notify();
-            }))
-            .child(div().mt(px(1.0)).child(radio(on)))
-            .child(
-                v_flex()
-                    .gap(px(2.0))
-                    .child(div().text_size(rem(13.0)).text_color(rgb(FG)).child(title))
-                    .child(div().text_xs().text_color(rgb(FG_MUTED)).child(desc)),
-            )
+            }),
+        )
     }
 }
 
@@ -265,7 +241,7 @@ impl Render for MountOptionsModal {
 
 /// Where `remote` mounts, with the home folder shortened to `~`.
 pub(crate) fn mount_path(remote: &str) -> String {
-    let Some(path) = rspace_core::paths::mount_root().map(|r| r.join(remote)) else {
+    let Some(path) = rspace_core::mountpoint(remote) else {
         return remote.to_string();
     };
     match std::env::home_dir().and_then(|h| path.strip_prefix(h).ok().map(|p| p.to_path_buf())) {

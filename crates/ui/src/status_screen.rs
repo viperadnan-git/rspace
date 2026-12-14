@@ -13,6 +13,8 @@ pub(crate) struct StatusScreen {
     focus_handle: FocusHandle,
     error: Option<SharedString>,
     show_path: bool,
+    /// An rclone probe is running (it spawns `rclone version`, off the UI thread).
+    checking: bool,
     /// Focus the screen once on open (not every frame, which would steal focus
     /// back from the path input on click).
     focused: bool,
@@ -38,6 +40,7 @@ impl StatusScreen {
             focus_handle: cx.focus_handle(),
             error: None,
             show_path: false,
+            checking: false,
             focused: false,
         }
     }
@@ -53,38 +56,60 @@ impl StatusScreen {
             cx.notify();
             return;
         }
-        match rspace_rclone_rc::from_path(&path) {
-            None => {
-                self.error = Some(format!("No working rclone at \u{201c}{path}\u{201d}").into());
-                cx.notify();
-                return;
-            }
-            Some(found) if !found.is_supported() => {
-                self.error = Some(rspace_rclone_rc::too_old(&found.version).into());
-                cx.notify();
-                return;
-            }
-            Some(_) => {}
+        if self.checking {
+            return;
         }
-        self.store.update(|s| s.rclone_path = Some(path));
-        cx.restart();
+        self.checking = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let checked = {
+                let path = path.clone();
+                cx.background_spawn(async move { rspace_rclone_rc::check_path(&path) }).await
+            };
+            this.update(cx, |this, cx| {
+                this.checking = false;
+                match checked {
+                    Ok(_) => {
+                        this.store.update(|s| s.rclone_path = Some(path));
+                        cx.restart();
+                    }
+                    Err(e) => this.error = Some(e.into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn check_again(&mut self, cx: &mut Context<Self>) {
+        if self.checking {
+            return;
+        }
         let outdated = matches!(self.rclone, RcloneStatus::Outdated { .. });
-        self.error = Some(match rspace_rclone_rc::detect() {
-            // From "missing", an outdated find still moves on to its own screen.
-            Ok(found) if found.is_supported() || !outdated => return cx.restart(),
-            Ok(found) => format!(
-                "{} — update it, or enter a newer rclone's path below.",
-                rspace_rclone_rc::too_old(&found.version)
-            )
-            .into(),
-            Err(_) => "rclone still isn't detected — install it, or enter its path below.".into(),
-        });
-        // The message lives in the path disclosure; open it so it's seen.
-        self.show_path = true;
+        self.checking = true;
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_spawn(async { rspace_rclone_rc::detect() }).await;
+            this.update(cx, |this, cx| {
+                this.checking = false;
+                this.error = Some(match found {
+                    // From "missing", an outdated find still moves on to its own screen.
+                    Ok(found) if found.is_supported() || !outdated => return cx.restart(),
+                    Ok(found) => format!(
+                        "{} — update it, or enter a newer rclone's path below.",
+                        rspace_rclone_rc::too_old(&found.version)
+                    )
+                    .into(),
+                    Err(_) => "rclone still isn't detected — install it, or enter its path below.".into(),
+                });
+                // The message lives in the path disclosure; open it so it's seen.
+                this.show_path = true;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn browse(&mut self, cx: &mut Context<Self>) {
@@ -287,6 +312,7 @@ impl StatusScreen {
                     .child(
                         Button::new("setup-recheck", "Check again", ButtonStyle::Secondary)
                             .icon("icons/refresh.svg")
+                            .loading(self.checking)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_again(cx))),
                     )
                     .when(!update, |el| el.child(caption("Looks in your PATH, Homebrew and ~/.local/bin."))),
@@ -326,6 +352,7 @@ impl StatusScreen {
                     .child(
                         Button::new("setup-retry", "Try again", ButtonStyle::Primary)
                             .icon("icons/refresh.svg")
+                            .loading(self.checking)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_again(cx))),
                     )
                     .child(
@@ -367,6 +394,7 @@ impl StatusScreen {
                     )
                     .child(
                         Button::new("setup-save", "Use", ButtonStyle::Primary)
+                            .loading(self.checking)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.do_submit(cx))),
                     ),
             ))
@@ -375,7 +403,7 @@ impl StatusScreen {
 }
 
 /// "rclone v1.68.2" → "1.68.2".
-fn semver(version: &str) -> &str {
+pub(crate) fn semver(version: &str) -> &str {
     version.trim_start_matches("rclone").trim().trim_start_matches('v')
 }
 

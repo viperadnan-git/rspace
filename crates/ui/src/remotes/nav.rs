@@ -37,7 +37,7 @@ impl RemoteConfigModal {
                     handles.push(self.name.read(cx).focus_handle(cx));
                 }
                 for opt in self.shown_options(false, cx) {
-                    handles.extend(self.option_stops(&opt, provider, cx));
+                    handles.extend(self.option_stops(opt, provider, cx));
                 }
                 let advanced = self.shown_options(true, cx);
                 if !advanced.is_empty() {

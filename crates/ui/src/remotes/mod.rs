@@ -266,13 +266,9 @@ impl RemoteConfigModal {
     }
 
     /// The options the form shows for the current provider, basic or advanced.
-    fn shown_options(&self, advanced: bool, cx: &App) -> Vec<RemoteOption> {
+    fn shown_options(&self, advanced: bool, cx: &App) -> Vec<&RemoteOption> {
         let provider = self.provider(cx);
-        self.options
-            .iter()
-            .filter(|o| o.advanced == advanced && schema::shown(o, provider.as_deref()))
-            .cloned()
-            .collect()
+        self.options.iter().filter(|o| o.advanced == advanced && schema::shown(o, provider.as_deref())).collect()
     }
 
     fn set_value(&mut self, name: &str, value: String, cx: &mut Context<Self>) {
