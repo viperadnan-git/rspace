@@ -42,9 +42,11 @@ actions!(
     ]
 );
 
-/// Events a host can subscribe to. Currently just the backspace-on-empty signal
-/// used by the multi-stage picker to step back a stage.
+/// Events a host can subscribe to.
 pub enum TextInputEvent {
+    /// The text changed (not just the caret or selection).
+    Changed,
+    /// Backspace in an empty field: the multi-stage picker steps back a stage.
     BackspaceOnEmpty,
 }
 

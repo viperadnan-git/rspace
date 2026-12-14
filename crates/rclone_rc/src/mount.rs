@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rspace_core::MountConfig;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
+use tokio::sync::{Mutex, RwLock, RwLockWriteGuard};
 
 use crate::client::{RcClient, RcError};
 
@@ -73,27 +75,80 @@ struct ActiveMount {
 /// The daemon's mounts (`mount/mount`), keyed by remote name. They live inside
 /// `rcd`: its unlocked config, bandwidth limit and `vfs/*` calls apply, and they
 /// end with it, so [`Mounts::release_all`] must run before it stops.
+///
+/// Ops on one remote run in turn, on different remotes at once. Each holds
+/// `gate` shared; replacing or stopping the daemon holds it exclusively.
 #[derive(Default)]
 pub struct Mounts {
-    active: HashMap<String, ActiveMount>,
+    gate: RwLock<()>,
+    active: std::sync::Mutex<HashMap<String, ActiveMount>>,
+    turns: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+/// What to do with a remote's mount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MountOp {
+    Mount,
+    Unmount,
+    /// Unmount, then mount with new options; a busy mount stays as it was.
+    Remount,
 }
 
 impl Mounts {
+    /// Run `op` on `remote` (`mountpoint` and `config` are for mounting);
+    /// returns its result and whether `remote` is mounted after it.
+    pub(crate) async fn run(
+        &self,
+        client: &std::sync::RwLock<RcClient>,
+        op: MountOp,
+        remote: &str,
+        mountpoint: &Path,
+        config: &MountConfig,
+    ) -> (Result<(), MountError>, bool) {
+        let _gate = self.gate.read().await;
+        let turn = self.turns.lock().unwrap().entry(remote.to_string()).or_default().clone();
+        let _turn = turn.lock().await;
+        // Read under the gate: a restart swaps it while holding the gate.
+        let client = client.read().unwrap().clone();
+        let result = async {
+            if op != MountOp::Mount {
+                self.unmount(&client, remote).await?;
+            }
+            if op != MountOp::Unmount {
+                self.mount(&client, remote, mountpoint, config).await?;
+            }
+            Ok(())
+        }
+        .await;
+        (result, self.is_mounted(remote))
+    }
+
+    /// Hold off every op, while the daemon is replaced or stopped.
+    pub(crate) async fn exclusive(&self) -> RwLockWriteGuard<'_, ()> {
+        self.gate.write().await
+    }
+
+    /// Whether the gate is free; false while the daemon is replaced or stopped.
+    pub(crate) fn idle(&self) -> bool {
+        self.gate.try_read().is_ok()
+    }
+
     /// Mount `remote:` at `mountpoint` (Windows: the next free drive letter).
     /// No-op while it is mounted; an entry whose mount went away (ejected in
     /// Finder) is mounted afresh.
-    pub(crate) async fn mount(
-        &mut self,
+    async fn mount(
+        &self,
         client: &RcClient,
         remote: &str,
         mountpoint: &Path,
         config: &MountConfig,
     ) -> Result<(), MountError> {
-        if let Some(m) = self.active.get(remote) {
-            if is_mount(&m.served) {
+        let served = self.active.lock().unwrap().get(remote).map(|m| m.served.clone());
+        if let Some(served) = served {
+            if is_mount(&served) {
                 return Ok(());
             }
-            self.active.remove(remote);
+            self.active.lock().unwrap().remove(remote);
         }
         #[cfg(not(target_os = "windows"))]
         let _ = std::fs::create_dir_all(mountpoint);
@@ -115,7 +170,7 @@ impl Mounts {
             }
         };
         tracing::info!(remote, served = %served.display(), "mounted");
-        self.active.insert(
+        self.active.lock().unwrap().insert(
             remote.to_string(),
             ActiveMount { requested: mountpoint.to_path_buf(), served, config: config.clone() },
         );
@@ -123,40 +178,48 @@ impl Mounts {
     }
 
     /// Unmount `remote`, never forced: a busy mount fails and stays mounted.
-    pub(crate) async fn unmount(&mut self, client: &RcClient, remote: &str) -> Result<(), MountError> {
-        let m = self.active.get(remote).ok_or_else(|| MountError::NotMounted(remote.to_string()))?;
-        match tokio::time::timeout(UNMOUNT_TIMEOUT, release(client, remote, &m.served)).await {
+    async fn unmount(&self, client: &RcClient, remote: &str) -> Result<(), MountError> {
+        let served = self.active.lock().unwrap().get(remote).map(|m| m.served.clone());
+        let served = served.ok_or_else(|| MountError::NotMounted(remote.to_string()))?;
+        match tokio::time::timeout(UNMOUNT_TIMEOUT, release(client, remote, &served)).await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(e),
             Err(_) => return Err(MountError::Timeout(remote.to_string())),
         }
-        let m = self.active.remove(remote).expect("checked above");
+        let m = self.active.lock().unwrap().remove(remote).expect("held by this remote's turn");
         tracing::info!(remote, "unmounted");
         let _ = tokio::task::spawn_blocking(move || remove_mountpoint(&m.requested)).await;
         Ok(())
     }
 
-    /// Unmount everything, forcing what won't go, ahead of the daemon stopping:
-    /// a mount it served would be left dead, hanging whatever touches it. The
-    /// entries are kept for [`Mounts::remount_all`].
+    /// Unmount everything at once, forcing what won't go, ahead of the daemon
+    /// stopping: a mount it served would be left dead, hanging whatever
+    /// touches it. Call under [`Mounts::exclusive`]. The entries are kept for
+    /// [`Mounts::remount_all`].
     pub(crate) async fn release_all(&self, client: &RcClient) {
-        for (remote, m) in &self.active {
-            let graceful = tokio::time::timeout(UNMOUNT_TIMEOUT, release(client, remote, &m.served)).await;
-            if !matches!(graceful, Ok(Ok(()))) {
-                tracing::warn!(remote, "graceful unmount failed; forcing");
-                let served = m.served.clone();
-                let _ = tokio::task::spawn_blocking(move || force_unmount(&served)).await;
-            }
-            let requested = m.requested.clone();
-            let _ = tokio::task::spawn_blocking(move || remove_mountpoint(&requested)).await;
+        let mut tasks = tokio::task::JoinSet::new();
+        for (remote, m) in self.active.lock().unwrap().iter() {
+            let (client, remote, served, requested) =
+                (client.clone(), remote.clone(), m.served.clone(), m.requested.clone());
+            tasks.spawn(async move {
+                let graceful = tokio::time::timeout(UNMOUNT_TIMEOUT, release(&client, &remote, &served)).await;
+                if !matches!(graceful, Ok(Ok(()))) {
+                    tracing::warn!(remote, "graceful unmount failed; forcing");
+                    let _ = tokio::task::spawn_blocking(move || force_unmount(&served)).await;
+                }
+                let _ = tokio::task::spawn_blocking(move || remove_mountpoint(&requested)).await;
+            });
         }
+        tasks.join_all().await;
     }
 
     /// Mount again what [`Mounts::release_all`] took down, on a new daemon;
-    /// returns the remotes that failed, with why.
-    pub(crate) async fn remount_all(&mut self, client: &RcClient) -> Vec<(String, MountError)> {
+    /// returns the remotes that failed, with why. Call under
+    /// [`Mounts::exclusive`].
+    pub(crate) async fn remount_all(&self, client: &RcClient) -> Vec<(String, MountError)> {
         let mut failed = Vec::new();
-        for (remote, m) in std::mem::take(&mut self.active) {
+        let released = std::mem::take(&mut *self.active.lock().unwrap());
+        for (remote, m) in released {
             if let Err(e) = self.mount(client, &remote, &m.requested, &m.config).await {
                 tracing::warn!(remote, error = %e, "remount failed");
                 failed.push((remote, e));
@@ -165,8 +228,12 @@ impl Mounts {
         failed
     }
 
+    pub(crate) fn is_mounted(&self, remote: &str) -> bool {
+        self.active.lock().unwrap().contains_key(remote)
+    }
+
     pub(crate) fn remotes(&self) -> Vec<String> {
-        self.active.keys().cloned().collect()
+        self.active.lock().unwrap().keys().cloned().collect()
     }
 }
 

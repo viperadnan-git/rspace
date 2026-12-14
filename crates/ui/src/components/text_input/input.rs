@@ -63,7 +63,7 @@ impl TextInput {
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.content = text.into();
+        self.set_content(text.into(), cx);
         let end = self.content.len();
         self.selected_range = end..end;
         self.error = None;
@@ -76,6 +76,14 @@ impl TextInput {
     }
 
     /// Set or clear the field-level validation error.
+    /// Replace the text, telling subscribers if it differs.
+    pub(super) fn set_content(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        if self.content != text {
+            self.content = text;
+            cx.emit(TextInputEvent::Changed);
+        }
+    }
+
     pub fn set_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
         self.error = error;
         cx.notify();
@@ -262,7 +270,7 @@ impl TextInput {
 
     /// Empty the field (the inline clear button) and keep focus for more typing.
     pub(super) fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.content = SharedString::default();
+        self.set_content(SharedString::default(), cx);
         self.selected_range = 0..0;
         self.selection_reversed = false;
         self.marked_range = None;

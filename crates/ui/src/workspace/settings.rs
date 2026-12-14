@@ -148,7 +148,7 @@ impl Workspace {
     /// confirm.
     pub(crate) fn allow_exit(&mut self, exit: Exit, cx: &mut Context<Self>) -> bool {
         let running = self.jobs.read(cx).running_count();
-        let uploads = if self.mounted.is_empty() { Vec::new() } else { self.app.service.pending_uploads_blocking() };
+        let uploads = if !self.any_mounted() { Vec::new() } else { self.app.service.pending_uploads_blocking() };
         if running == 0 && uploads.is_empty() {
             return true;
         }
@@ -379,19 +379,12 @@ impl Workspace {
         let size = self.settings.mount_size_field.read(cx).text().trim().to_string();
         let age = self.settings.mount_age_field.read(cx).text().trim().to_string();
         let (size_error, age_error) = rspace_core::limit_errors(&size, &age);
-        // Only on change: setting an error notifies the field, which calls back here.
         for (field, error) in
             [(&self.settings.mount_size_field, size_error), (&self.settings.mount_age_field, age_error)]
         {
-            let error = error.map(SharedString::from);
-            if field.read(cx).error() != error {
-                field.update(cx, |f, cx| f.set_error(error, cx));
-            }
+            field.update(cx, |f, cx| f.set_error(error.map(SharedString::from), cx));
         }
-        let valid = size_error.is_none() && age_error.is_none();
-        let defaults = &self.store.get().mount_defaults;
-        // The fields notify on every caret blink; write only real changes.
-        if valid && (defaults.cache_max_size != size || defaults.cache_max_age != age) {
+        if size_error.is_none() && age_error.is_none() {
             self.store.update(|s| {
                 s.mount_defaults.cache_max_size = size;
                 s.mount_defaults.cache_max_age = age;
@@ -406,7 +399,7 @@ impl Workspace {
     /// Mount remotes under `dir` (`None` = `~/rspace`). Refused while anything
     /// is mounted: those mounts would be stranded at the old place.
     pub(crate) fn set_mount_dir(&mut self, dir: Option<String>, cx: &mut Context<Self>) {
-        if !self.mounted.is_empty() || !self.mount_status.is_empty() {
+        if !self.mounts.is_empty() {
             self.toast("Unmount everything before moving the mount folder", true, cx);
             return;
         }

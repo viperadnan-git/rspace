@@ -606,7 +606,7 @@ impl Workspace {
         }
         let Some(remote) = self.open_remote(cx) else { return };
         let Some(entry) = self.explorer().read(cx).cursor_entry().filter(|e| !e.is_dir) else { return };
-        if self.mounted.contains(&remote)
+        if self.is_mounted(&remote)
             && let Some(local) = mounted_path(&remote, &entry.path)
         {
             window.preview_file(&local, &QuickLook);

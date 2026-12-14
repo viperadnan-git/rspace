@@ -26,8 +26,6 @@ pub struct Settings {
     pub skipped_update_version: Option<String>,
     /// Transfer rate limit (rclone bandwidth spec, e.g. `"10M"`); `None` = unlimited.
     pub bwlimit: Option<String>,
-    /// Remotes mounted when rspace starts.
-    pub mount_at_startup: Vec<String>,
     /// Folder holding the mountpoints. `None` = `~/rspace`.
     pub mount_dir: Option<String>,
     /// Options for remotes mounted without their own.
@@ -49,7 +47,6 @@ impl Default for Settings {
             ui_font_size: 16.0,
             skipped_update_version: None,
             bwlimit: None,
-            mount_at_startup: Vec::new(),
             mount_dir: None,
             mount_defaults: MountConfig::default(),
             keep_running: true,

@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rspace_rclone_rc::{Daemon, MountConfig, Service, ServiceError, detect};
+use rspace_rclone_rc::{Daemon, MountConfig, MountOp, Service, ServiceError, detect};
 
 fn mounted(mp: &Path) -> bool {
     let out = std::process::Command::new("mount").output().unwrap();
@@ -58,19 +58,22 @@ async fn mounts_live_in_the_daemon() {
     let daemon =
         Daemon::start(rclone.path.clone(), root.join("rcd.pid"), root.join("rclone.log"), None).await.expect("daemon");
     let service = Service::from_daemon(tokio::runtime::Handle::current(), daemon);
-    let mount = || service.mount_remote("src".into(), mp.clone(), MountConfig::default());
+    let op =
+        |op, remote: &str| service.mount_op(op, remote.into(), root.join("mnt").join(remote), MountConfig::default());
+    let mount = || op(MountOp::Mount, "src");
 
     // A bad remote fails at once with rclone's reason, leaving no folder.
-    let bad = service.mount_remote("nope".into(), root.join("mnt").join("nope"), MountConfig::default()).await;
+    let (bad, mounted_after) = op(MountOp::Mount, "nope").await;
+    assert!(!mounted_after);
     let Err(ServiceError::Mount(e)) = bad else { panic!("expected a mount error, got {bad:?}") };
     assert_eq!(e.to_string(), "Couldn\u{2019}t mount nope");
     assert!(e.detail().is_some_and(|d| d.contains("didn't find section")));
     assert!(!root.join("mnt").join("nope").exists());
 
-    mount().await.unwrap();
-    assert!(mounted(&mp) && service.is_mounted("src").await);
+    mount().await.0.unwrap();
+    assert!(mounted(&mp) && service.is_mounted("src"));
     assert_eq!(std::fs::read(mp.join("hello.txt")).unwrap(), b"hi");
-    mount().await.expect("mounting again is a no-op");
+    mount().await.0.expect("mounting again is a no-op");
 
     // Changes made past the mount (rspace's own ops) show once refreshed,
     // without waiting out the VFS directory cache.
@@ -91,8 +94,11 @@ async fn mounts_live_in_the_daemon() {
 
     // Busy: an open file keeps it mounted, never forced.
     let open = std::fs::File::open(mp.join("hello.txt")).unwrap();
-    assert!(service.unmount_remote("src".into()).await.is_err());
-    assert!(mounted(&mp) && service.is_mounted("src").await);
+    let (busy, still_mounted) = op(MountOp::Unmount, "src").await;
+    assert!(busy.is_err() && still_mounted && mounted(&mp));
+    // A remount refused as busy leaves the mount as it was.
+    let (busy, still_mounted) = op(MountOp::Remount, "src").await;
+    assert!(busy.is_err() && still_mounted && mounted(&mp));
     drop(open);
 
     // Survives a daemon restart.
@@ -106,15 +112,15 @@ async fn mounts_live_in_the_daemon() {
     let external: &[&str] = if cfg!(target_os = "macos") { &["umount"] } else { &["fusermount", "-u"] };
     let status = std::process::Command::new(external[0]).args(&external[1..]).arg(&mp).status().unwrap();
     assert!(status.success());
-    mount().await.unwrap();
+    mount().await.0.unwrap();
     assert!(mounted(&mp));
-    service.unmount_remote("src".into()).await.unwrap();
+    op(MountOp::Unmount, "src").await.0.unwrap();
     assert!(!mounted(&mp) && !mp.exists(), "unmounted and its folder removed");
-    assert!(!service.is_mounted("src").await);
+    assert!(!service.is_mounted("src"));
 
     // Shutdown takes mounts down before the daemon, forcing a busy one, without
     // hanging or leaving rclone's exit-time `diskutil` behind.
-    mount().await.unwrap();
+    mount().await.0.unwrap();
     let open = std::fs::File::open(mp.join("hello.txt")).unwrap();
     tokio::time::timeout(Duration::from_secs(10), service.shutdown()).await.expect("shutdown is bounded");
     drop(open);

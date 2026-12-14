@@ -172,7 +172,7 @@ impl Workspace {
 
     pub(crate) fn remote_menu_spec(&self, name: String) -> MenuSpec {
         let pinned = self.is_pinned(&name);
-        let mounted = self.mounted.contains(&name);
+        let mounted = self.is_mounted(&name);
 
         let spec = MenuSpec::new()
             .item("rm-open", "Open", "icons/folder_open.svg", {
@@ -194,7 +194,7 @@ impl Workspace {
                     this.toggle_mount(name.clone(), cx)
                 })
             })
-            .when(mounted, |m| unmount_row(self.mounted_rows(m, &name), &name));
+            .when(mounted, |m| self.mount_action_rows(m, &name, |_| true));
         self.mount_setting_rows(spec, &name)
             .separator()
             .item("rm-pin", if pinned { "Unpin" } else { "Pin" }, "icons/pin.svg", {
@@ -220,10 +220,10 @@ impl Workspace {
 
     /// Menu of a row under Mounted, headed by the mount's state.
     pub(crate) fn mount_menu_spec(&self, name: String) -> MenuSpec {
-        let status = self.mount_status(&name).cloned();
+        let status = self.mount_state(&name).cloned();
         let (dot, subtitle, error) = match &status {
-            Some(MountStatus::Failed(why)) => (DANGER, "Not mounted".to_string(), Some(why.clone().into())),
-            Some(MountStatus::Mounting) => (FG_SUBTLE, "Mounting\u{2026}".to_string(), None),
+            Some(MountState::Failed(why)) => (DANGER, "Not mounted".to_string(), Some(why.clone().into())),
+            Some(MountState::Mounting) => (FG_SUBTLE, "Mounting\u{2026}".to_string(), None),
             _ => (SUCCESS, crate::mount_options::mount_path(&name), None),
         };
         let spec = MenuSpec::new().header(MenuHeader {
@@ -232,26 +232,17 @@ impl Workspace {
             subtitle: subtitle.into(),
             error,
         });
-        let spec = match status {
-            Some(MountStatus::Failed(_)) => {
-                let (retry, dismiss) = (name.clone(), name.clone());
-                spec.item("mm-retry", "Retry mount", "icons/rotate_ccw.svg", move |this, _, cx| {
-                    this.set_mount(retry.clone(), true, cx)
-                })
-                .item("mm-dismiss", "Dismiss", "icons/x.svg", move |this, _, cx| {
-                    this.dismiss_mount_failure(&dismiss, cx)
-                })
-            }
-            _ if self.mounted.contains(&name) => self.mounted_rows(spec, &name),
-            _ => spec,
-        };
-        let spec = spec
+        // Unmount goes last, apart from the rest.
+        let spec = self
+            .mount_action_rows(spec, &name, |a| a != MountAction::Unmount)
             .item("mm-browse", "Browse in rspace", "icons/folder.svg", {
                 let name = name.clone();
                 move |this, w, cx| this.open_remote_in_new_tab(name.clone(), w, cx)
             })
             .separator();
-        self.mount_setting_rows(spec, &name).when(self.mounted.contains(&name), |m| unmount_row(m.separator(), &name))
+        let unmount = status.is_some_and(|s| s.actions().contains(&MountAction::Unmount));
+        self.mount_setting_rows(spec, &name)
+            .when(unmount, |m| self.mount_action_rows(m.separator(), &name, |a| a == MountAction::Unmount))
     }
 
     /// How a remote mounts: its options, and whether it mounts at startup.
@@ -266,13 +257,15 @@ impl Workspace {
         })
     }
 
-    /// Where a mounted remote is: open its folder, copy its path.
-    fn mounted_rows(&self, spec: MenuSpec, name: &str) -> MenuSpec {
-        let (reveal, copy) = (name.to_string(), name.to_string());
-        spec.item("mt-reveal", crate::SHOW_IN_FILE_MANAGER, "icons/folder_open.svg", move |this, _, cx| {
-            this.reveal_mount(&reveal, cx)
+    /// The actions `name`'s mount offers now, those `keep` picks.
+    fn mount_action_rows(&self, spec: MenuSpec, name: &str, keep: impl Fn(MountAction) -> bool) -> MenuSpec {
+        let actions = self.mount_state(name).map_or(&[][..], MountState::actions);
+        actions.iter().copied().filter(|&a| keep(a)).fold(spec, |spec, action| {
+            let name = name.to_string();
+            spec.item(SharedString::from(format!("mount-{}", action.id())), action.label(), action.icon(), {
+                move |this, _, cx| this.run_mount_action(&name, action, cx)
+            })
         })
-        .item("mt-copy", "Copy mount path", "icons/copy.svg", move |this, _, cx| this.copy_mount_path(&copy, cx))
     }
 
     /// The task-row menu, over the current task selection. One job → the full
@@ -397,9 +390,4 @@ struct TaskSnap {
     running: bool,
     can_retry: bool,
     can_remove: bool,
-}
-
-fn unmount_row(spec: MenuSpec, name: &str) -> MenuSpec {
-    let name = name.to_string();
-    spec.item("mt-unmount", "Unmount", "icons/eject.svg", move |this, _, cx| this.set_mount(name.clone(), false, cx))
 }

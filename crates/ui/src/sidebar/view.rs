@@ -169,13 +169,13 @@ fn section_label(text: &'static str) -> impl IntoElement {
 impl Sidebar {
     /// Mounted remotes, plus those mounting or failed, with where they appear
     /// on disk or what they're doing. A click opens the folder.
-    fn mounted_section(&self, rows: Vec<(String, Option<MountStatus>)>, cx: &mut Context<Self>) -> Div {
+    fn mounted_section(&self, rows: Vec<(String, MountState)>, cx: &mut Context<Self>) -> Div {
         let unmount_all = icon_button("unmount-all", "icons/eject.svg", "Unmount all").on_click(cx.listener(
             |this, _: &ClickEvent, _, cx| {
                 this.workspace.update(cx, |ws, cx| ws.unmount_all(cx)).ok();
             },
         ));
-        let any_mounted = rows.iter().any(|(_, s)| !matches!(s, Some(MountStatus::Failed(_))));
+        let any_mounted = rows.iter().any(|(_, s)| s.is_mounted());
         v_flex()
             .flex_shrink_0()
             .px(rem(6.0))
@@ -194,59 +194,39 @@ impl Sidebar {
             .children(rows.into_iter().map(|(name, status)| self.mount_row(name, status, cx)).collect::<Vec<_>>())
     }
 
-    fn mount_row(&self, name: String, status: Option<MountStatus>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn mount_row(&self, name: String, status: MountState, cx: &mut Context<Self>) -> Stateful<Div> {
         let group = SharedString::from(format!("mount-{name}"));
-        let busy = matches!(status, Some(MountStatus::Mounting | MountStatus::Unmounting));
-        let failed = matches!(status, Some(MountStatus::Failed(_)));
+        let busy = matches!(status, MountState::Mounting | MountState::Unmounting);
+        let failed = matches!(status, MountState::Failed(_));
         let reason = match &status {
-            Some(MountStatus::Failed(why)) => Some(why.clone()),
+            MountState::Failed(why) => Some(why.clone()),
             _ => None,
         };
         let (line, color): (String, u32) = match &status {
-            None => (crate::mount_options::mount_path(&name), FG_SUBTLE),
-            Some(MountStatus::Mounting) => ("Mounting\u{2026}".into(), FG_SUBTLE),
-            Some(MountStatus::Unmounting) => ("Unmounting\u{2026}".into(), FG_SUBTLE),
-            Some(MountStatus::Uploading(n)) => (format!("Uploading {}", plural(*n, "file")), ACCENT_TEXT),
-            Some(MountStatus::Failed(_)) => ("Couldn\u{2019}t mount".into(), DANGER),
+            MountState::Mounted(0) => (crate::mount_options::mount_path(&name), FG_SUBTLE),
+            MountState::Mounted(n) => (format!("Uploading {}", plural(*n, "file")), ACCENT_TEXT),
+            MountState::Mounting => ("Mounting\u{2026}".into(), FG_SUBTLE),
+            MountState::Unmounting => ("Unmounting\u{2026}".into(), FG_SUBTLE),
+            MountState::Failed(_) => ("Couldn\u{2019}t mount".into(), DANGER),
         };
         let marker = if busy {
             spinner(SharedString::from(format!("mount-spin-{name}")), px(10.0), FG_MUTED).into_any_element()
         } else {
             status_dot(if failed { DANGER } else { SUCCESS }).mt(rem(2.0)).into_any_element()
         };
-        let action = if failed {
-            let (retry, dismiss) = (name.clone(), name.clone());
-            h_flex()
-                .child(
-                    icon_button(SharedString::from(format!("retry-{name}")), "icons/rotate_ccw.svg", "Retry").on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            let remote = retry.clone();
-                            this.workspace.update(cx, |ws, cx| ws.set_mount(remote, true, cx)).ok();
-                        }),
-                    ),
-                )
-                .child(icon_button(SharedString::from(format!("dismiss-{name}")), "icons/x.svg", "Dismiss").on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.workspace.update(cx, |ws, cx| ws.dismiss_mount_failure(&dismiss, cx)).ok();
-                    }),
-                ))
-                .into_any_element()
-        } else if busy {
-            div().into_any_element()
-        } else {
-            let eject = name.clone();
-            div()
-                .invisible()
-                .group_hover(group.clone(), |s| s.visible())
-                .child(icon_button(SharedString::from(format!("eject-{name}")), "icons/eject.svg", "Unmount").on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+        // Inline, the actions a row has no other way to: the click reveals.
+        let buttons =
+            status.actions().iter().copied().filter(|&a| a != MountAction::Reveal && a != MountAction::CopyPath);
+        let action = h_flex().when(!failed, |el| el.invisible().group_hover(group.clone(), |s| s.visible())).children(
+            buttons.map(|action| {
+                let remote = name.clone();
+                icon_button(SharedString::from(format!("{}-{name}", action.id())), action.icon(), action.label())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
-                        let remote = eject.clone();
-                        this.workspace.update(cx, |ws, cx| ws.set_mount(remote, false, cx)).ok();
-                    }),
-                ))
-                .into_any_element()
-        };
+                        this.workspace.update(cx, |ws, cx| ws.run_mount_action(&remote, action, cx)).ok();
+                    }))
+            }),
+        );
         let (open, menu) = (name.clone(), name.clone());
         h_flex()
             .id(SharedString::from(format!("mounted-{name}")))

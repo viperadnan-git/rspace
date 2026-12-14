@@ -15,7 +15,7 @@ pub use client::{
 };
 pub use daemon::{Daemon, DaemonError, reap_orphan};
 pub use detect::{INSTALL_URL, MIN_VERSION, NotFound, Rclone, check_path, detect, from_path, too_old};
-pub use mount::{MountError, reap_orphans as reap_mount_orphans};
+pub use mount::{MountError, MountOp, reap_orphans as reap_mount_orphans};
 pub use ops::{ArgKind, ArgSpec, ArgValue, InfoOp, InfoResult, Operation, is_root, join, parent_of, split_parent};
 pub use rspace_core::{CacheMode, MountConfig};
 pub use service::{Service, ServiceError, TransferMode};

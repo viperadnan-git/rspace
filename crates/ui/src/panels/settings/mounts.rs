@@ -5,6 +5,7 @@ use rspace_core::MountConfig;
 
 use super::*;
 use crate::mount_options::{mode_hint, mode_options, tilde};
+use crate::text_input::TextInputEvent;
 
 /// Where the app waits while the window is closed.
 const BACKGROUND: &str = if cfg!(target_os = "macos") { "Dock" } else { "tray" };
@@ -20,7 +21,12 @@ pub(crate) fn mount_limit_fields(
             field.set_text(text, cx);
             field
         });
-        cx.observe(&field, |this, _, cx| this.commit_mount_limits(cx)).detach();
+        cx.subscribe(&field, |this, _, event, cx| {
+            if let TextInputEvent::Changed = event {
+                this.commit_mount_limits(cx);
+            }
+        })
+        .detach();
         field
     };
     // "1h" is rclone's own default for --vfs-cache-max-age.
@@ -31,7 +37,7 @@ impl Workspace {
     pub(super) fn mounts_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.store.get();
         let root = rspace_core::mount_root();
-        let busy = !self.mounted.is_empty() || !self.mount_status.is_empty();
+        let busy = !self.mounts.is_empty();
         let custom_root = settings.mount_dir.is_some();
         let keep = settings.keep_running;
         let mode = settings.mount_defaults.cache_mode;
@@ -145,7 +151,7 @@ impl Workspace {
             .child(desc("Checked remotes mount when rspace opens. The dot marks what\u{2019}s mounted now."))
             .child(div().grid().grid_cols(3).gap(rem(4.0)).children(remotes.into_iter().map(|r| {
                 let on = self.mounts_at_startup(&r.name);
-                let mounted = self.mounted.contains(&r.name);
+                let mounted = self.is_mounted(&r.name);
                 let name = r.name.clone();
                 h_flex()
                     .id(SharedString::from(format!("startup-{}", r.name)))

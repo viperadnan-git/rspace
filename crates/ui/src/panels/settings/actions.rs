@@ -83,7 +83,7 @@ impl Workspace {
     /// Refuse while mounts are live (clearing the cache would corrupt them),
     /// else confirm before deleting rclone's cache dir.
     pub(super) fn request_clear_rclone_cache(&mut self, cx: &mut Context<Self>) {
-        if !self.mounted.is_empty() {
+        if self.any_mounted() {
             self.toast("Unmount all remotes before clearing the cache", true, cx);
             return;
         }
@@ -101,7 +101,7 @@ impl Workspace {
     }
 
     fn clear_rclone_cache(&mut self, cx: &mut Context<Self>) {
-        if !self.mounted.is_empty() {
+        if self.any_mounted() {
             self.toast("Unmount all remotes before clearing the cache", true, cx);
             return;
         }

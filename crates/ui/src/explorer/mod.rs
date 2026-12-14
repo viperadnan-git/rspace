@@ -9,6 +9,8 @@ use std::pin::Pin;
 
 use gpui::{EventEmitter, WeakEntity};
 
+use crate::text_input::TextInputEvent;
+
 use super::*;
 
 /// Boxed listing future: names the fetcher's return so one `dir_fetch` builder
@@ -129,12 +131,9 @@ impl Explorer {
         let (col_date_width, col_size_width) = cols;
         let stale = Duration::from_secs(refresh_secs.max(1));
         let search_input = cx.new(|cx| TextInput::new(cx, "Search this folder").bare());
-        // Only react to actual text changes — the input also notifies on caret
-        // moves/selection, which don't affect the filter.
-        cx.observe(&search_input, |this, input, cx| {
-            let text = input.read(cx).text();
-            if text != this.search {
-                this.search = text.to_string();
+        cx.subscribe(&search_input, |this, input, event, cx| {
+            if let TextInputEvent::Changed = event {
+                this.search = input.read(cx).text().to_string();
                 cx.notify();
             }
         })

@@ -244,8 +244,7 @@ impl Workspace {
     }
 
     fn returning(&self, cursor: Option<usize>, cx: &mut Context<Self>) -> impl IntoElement {
-        let mounted: Vec<RemoteInfo> =
-            self.remotes.iter().filter(|r| self.mounted.contains(&r.name)).cloned().collect();
+        let mounted: Vec<RemoteInfo> = self.remotes.iter().filter(|r| self.is_mounted(&r.name)).cloned().collect();
         let mut status = plural(self.remotes.len() as u64, "remote");
         if !mounted.is_empty() {
             status.push_str(&format!(" \u{b7} {} mounted", mounted.len()));

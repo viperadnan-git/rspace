@@ -4,27 +4,15 @@
 
 use super::*;
 
-/// Dock menu: open a mounted remote's folder.
+/// Dock menu: an action on a remote's mount.
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = rspace, no_json)]
-pub(crate) struct RevealMount(pub String);
-
-/// Dock menu: unmount a remote.
-#[derive(Clone, PartialEq, Debug, gpui::Action)]
-#[action(namespace = rspace, no_json)]
-pub(crate) struct UnmountRemote(pub String);
+pub(crate) struct DockMountAction(pub String, pub MountAction);
 
 /// App-level handlers: a Dock or tray action arrives with the window hidden,
 /// where no view would receive it.
 pub(crate) fn bind(cx: &mut App) {
-    cx.on_action(|a: &RevealMount, cx| with_workspace(cx, |ws, _, cx| ws.reveal_mount(&a.0, cx)));
-    cx.on_action(|a: &UnmountRemote, cx| {
-        with_workspace(cx, |ws, _, cx| {
-            if ws.mounted.contains(&a.0) {
-                ws.set_mount(a.0.clone(), false, cx);
-            }
-        })
-    });
+    cx.on_action(|a: &DockMountAction, cx| with_workspace(cx, |ws, _, cx| ws.run_mount_action(&a.0, a.1, cx)));
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     tray::listen(cx);
 }
@@ -53,7 +41,7 @@ impl Workspace {
     /// Hide instead of closing while anything is mounted, unless turned off in
     /// Settings › Mounts. Returns whether the window was kept.
     pub(crate) fn keep_running_on_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.store.get().keep_running || self.mounted.is_empty() {
+        if !self.store.get().keep_running || !self.any_mounted() {
             return false;
         }
         self.save_ui();
@@ -74,42 +62,45 @@ impl Workspace {
     pub(crate) fn mounts_changed(&mut self, cx: &mut Context<Self>) {
         self.sync_dock_menu(cx);
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        tray::sync(self.tray_state());
-        if self.hidden && self.mounted.is_empty() && self.mount_status.is_empty() && !cfg!(target_os = "macos") {
+        tray::sync(self.listed_mounts());
+        if self.hidden && self.mounts.is_empty() && !cfg!(target_os = "macos") {
             cx.defer(|cx| with_workspace(cx, |ws, window, cx| ws.show_window(window, cx)));
         }
         cx.notify();
     }
 
-    /// Mirror the mounted set into the Dock menu: a submenu per remote.
+    /// Mirror the listed mounts into the Dock menu: a submenu per remote.
     fn sync_dock_menu(&self, cx: &mut App) {
         // Windows turns the Dock menu into a jump list, whose items relaunch
         // the app instead of reaching this one.
         if !cfg!(target_os = "macos") {
             return;
         }
-        let mut names: Vec<&String> = self.mounted.iter().collect();
-        names.sort();
-        let items = names
+        let items = self
+            .listed_mounts()
             .into_iter()
-            .map(|name| {
-                MenuItem::submenu(Menu::new(name.clone()).items([
-                    MenuItem::action(crate::SHOW_IN_FILE_MANAGER, RevealMount(name.clone())),
-                    MenuItem::action("Unmount", UnmountRemote(name.clone())),
-                ]))
+            .map(|(name, state)| {
+                let actions =
+                    state.actions().iter().map(|&a| MenuItem::action(a.label(), DockMountAction(name.clone(), a)));
+                MenuItem::submenu(Menu::new(mount_label(&name, &state)).items(actions))
             })
             .collect();
         cx.set_dock_menu(items);
     }
 
-    /// What the tray shows: each mount, and each failed one, with its status,
-    /// in sidebar order.
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-    fn tray_state(&self) -> Vec<(String, Option<MountStatus>)> {
-        self.mount_rows()
-            .into_iter()
-            .filter(|(name, s)| self.mounted.contains(name) || matches!(s, Some(MountStatus::Failed(_))))
-            .collect()
+    /// What the Dock menu and tray list: each mount, and each failed one,
+    /// with its state, in sidebar order.
+    fn listed_mounts(&self) -> Vec<(String, MountState)> {
+        self.mount_rows().into_iter().filter(|(_, s)| *s != MountState::Mounting).collect()
+    }
+}
+
+/// A listed mount's menu label: its name, and what's up with it.
+fn mount_label(name: &str, state: &MountState) -> String {
+    match state {
+        MountState::Mounted(n) if *n > 0 => format!("{name} \u{2014} uploading {}", plural(*n, "file")),
+        MountState::Failed(_) => format!("{name} \u{2014} couldn\u{2019}t mount"),
+        _ => name.to_string(),
     }
 }
 
@@ -178,7 +169,7 @@ mod tray {
     ];
 
     /// Each remote the tray lists, with its status.
-    type Shown = Vec<(String, Option<MountStatus>)>;
+    type Shown = Vec<(String, MountState)>;
 
     thread_local! {
         /// Created and dropped on the UI thread, which runs the event loop the
@@ -218,9 +209,9 @@ mod tray {
 
     fn handle(id: String, cx: &mut App) {
         match id.split_once(':') {
-            Some(("reveal", remote)) => with_workspace(cx, |ws, _, cx| ws.reveal_mount(remote, cx)),
-            Some(("unmount", remote)) => with_workspace(cx, |ws, _, cx| ws.set_mount(remote.to_string(), false, cx)),
-            Some(("retry", remote)) => with_workspace(cx, |ws, _, cx| ws.set_mount(remote.to_string(), true, cx)),
+            Some((action, remote)) if let Some(action) = MountAction::from_id(action) => {
+                with_workspace(cx, |ws, _, cx| ws.run_mount_action(remote, action, cx))
+            }
             _ => match id.as_str() {
                 "open" => with_workspace(cx, |ws, window, cx| ws.show_window(window, cx)),
                 "unmount-all" => with_workspace(cx, |ws, _, cx| ws.unmount_all(cx)),
@@ -273,12 +264,10 @@ mod tray {
     }
 
     /// The icon (badged while uploading, or when a mount failed) and tooltip.
-    fn look(mounts: &[(String, Option<MountStatus>)]) -> (Icon, String) {
-        let uploads: u64 = mounts
-            .iter()
-            .filter_map(|(_, s)| if let Some(MountStatus::Uploading(n)) = s { Some(*n) } else { None })
-            .sum();
-        let failed = mounts.iter().any(|(_, s)| matches!(s, Some(MountStatus::Failed(_))));
+    fn look(mounts: &[(String, MountState)]) -> (Icon, String) {
+        let uploads: u64 =
+            mounts.iter().filter_map(|(_, s)| if let MountState::Mounted(n) = s { Some(*n) } else { None }).sum();
+        let failed = mounts.iter().any(|(_, s)| matches!(s, MountState::Failed(_)));
         let (rgba, tip) = if failed {
             (ICONS[2], "rspace: a mount failed".to_string())
         } else if uploads > 0 {
@@ -289,27 +278,18 @@ mod tray {
         (Icon::from_rgba_with_scale(rgba.to_vec(), 32, 32, 2.0).expect("32x32 RGBA"), tip)
     }
 
-    fn menu(mounts: &[(String, Option<MountStatus>)]) -> Menu {
+    fn menu(mounts: &[(String, MountState)]) -> Menu {
         let menu = Menu::new();
         let _ = menu.append(&MenuItem::with_id("open", "Open rspace", true, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
-        for (name, status) in mounts {
-            let label = match status {
-                Some(MountStatus::Uploading(n)) => format!("{name} \u{2014} uploading {}", plural(*n, "file")),
-                Some(MountStatus::Failed(_)) => format!("{name} \u{2014} couldn\u{2019}t mount"),
-                _ => name.clone(),
-            };
-            let sub = Submenu::new(label, true);
-            if matches!(status, Some(MountStatus::Failed(_))) {
-                let _ = sub.append(&MenuItem::with_id(format!("retry:{name}"), "Retry mount", true, None));
-            } else {
-                let _ =
-                    sub.append(&MenuItem::with_id(format!("reveal:{name}"), crate::SHOW_IN_FILE_MANAGER, true, None));
-                let _ = sub.append(&MenuItem::with_id(format!("unmount:{name}"), "Unmount", true, None));
+        for (name, state) in mounts {
+            let sub = Submenu::new(mount_label(name, state), true);
+            for action in state.actions() {
+                let _ = sub.append(&MenuItem::with_id(format!("{}:{name}", action.id()), action.label(), true, None));
             }
             let _ = menu.append(&sub);
         }
-        if mounts.iter().any(|(_, s)| !matches!(s, Some(MountStatus::Failed(_)))) {
+        if mounts.iter().any(|(_, s)| s.is_mounted()) {
             let _ = menu.append(&PredefinedMenuItem::separator());
             let _ = menu.append(&MenuItem::with_id("unmount-all", "Unmount all", true, None));
         }

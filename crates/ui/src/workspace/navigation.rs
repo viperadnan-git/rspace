@@ -21,7 +21,7 @@ impl Workspace {
     /// more than one tab/group, so any showing it refetches and the rest drop their
     /// stale cache. A mount doesn't see rspace's own changes, so it re-reads them too.
     pub(crate) fn invalidate_dirs(&mut self, dirs: &[(String, String)], cx: &mut Context<Self>) {
-        if !self.mounted.is_empty() {
+        if self.any_mounted() {
             self.app.service.refresh_mounts(dirs);
         }
         let explorers: Vec<Entity<Explorer>> =

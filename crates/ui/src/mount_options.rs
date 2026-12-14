@@ -336,9 +336,9 @@ impl Workspace {
             config: self.mount_config_for(&remote),
             defaults: self.store.get().mount_defaults.clone(),
             at_startup: self.mounts_at_startup(&remote),
-            mounted: self.mounted.contains(&remote),
-            uploads: match self.mount_status(&remote) {
-                Some(MountStatus::Uploading(n)) => *n,
+            mounted: self.is_mounted(&remote),
+            uploads: match self.mount_state(&remote) {
+                Some(MountState::Mounted(n)) => *n,
                 _ => 0,
             },
             remote: remote.clone(),
@@ -349,7 +349,7 @@ impl Workspace {
                 MountOptionsEvent::Save { config, at_startup } => {
                     this.set_mount_at_startup(&remote, *at_startup, cx);
                     let (remote, modal) = (remote.clone(), modal.downgrade());
-                    let mounted = this.mounted.contains(&remote);
+                    let mounted = this.is_mounted(&remote);
                     this.apply_mount_config(
                         remote.clone(),
                         config.clone(),

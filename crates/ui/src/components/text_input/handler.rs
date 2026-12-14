@@ -47,7 +47,7 @@ impl EntityInputHandler for TextInput {
             .or_else(|| self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         let Range { start, end } = self.clamp_range(range);
-        self.content = (self.content[..start].to_owned() + new_text + &self.content[end..]).into();
+        self.set_content((self.content[..start].to_owned() + new_text + &self.content[end..]).into(), cx);
         let at = start + new_text.len();
         self.selected_range = at..at;
         self.marked_range = None;
@@ -68,7 +68,7 @@ impl EntityInputHandler for TextInput {
             .or_else(|| self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         let Range { start, end } = self.clamp_range(range);
-        self.content = (self.content[..start].to_owned() + new_text + &self.content[end..]).into();
+        self.set_content((self.content[..start].to_owned() + new_text + &self.content[end..]).into(), cx);
         self.marked_range = (!new_text.is_empty()).then(|| start..start + new_text.len());
         self.selected_range = new_selected_range_utf16
             .map(|r| self.range_from_utf16(&r))

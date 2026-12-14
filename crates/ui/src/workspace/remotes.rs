@@ -74,7 +74,9 @@ impl Workspace {
                         this.remote_paths.remove(&name);
                         this.pinned.retain(|n| n != &name);
                         this.app.db.save_pinned(&this.pinned);
-                        this.store.update(|s| s.mount_at_startup.retain(|n| n != &name));
+                        this.app.db.forget_mount(&name);
+                        this.mount_configs.remove(&name);
+                        this.mount_at_startup.remove(&name);
                         this.load_remotes(cx);
                     }
                     Err(e) => this.toast(format!("Couldn't delete \"{name}\": {e}"), true, cx),
@@ -111,7 +113,7 @@ impl Workspace {
     }
 
     pub(crate) fn mounted_set(&self) -> HashSet<String> {
-        self.mounted.clone()
+        self.mounted_remotes().into_iter().collect()
     }
 
     fn sidebar_cursor_name(&self, cx: &App) -> Option<String> {

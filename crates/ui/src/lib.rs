@@ -55,7 +55,7 @@ use rspace_core::{
 };
 use rspace_rclone_rc::{
     ArgKind, ArgSpec, ArgValue, ConfigPaths, DiffEntry, DiffState, Entry, InfoOp, InfoResult, Matcher, MountConfig,
-    MountError, Operation, Provider, RemoteInfo, RemoteOption, Service, ServiceError, SyncMode, TransferMode,
+    MountError, MountOp, Operation, Provider, RemoteInfo, RemoteOption, Service, ServiceError, SyncMode, TransferMode,
 };
 
 use action_bar::ActionBar;
@@ -64,7 +64,7 @@ use confirm::{ConfirmItem, ConfirmModal};
 use context_menu::{ContextMenu, MenuHeader, MenuSpec};
 use daemon::{DaemonStatus, RcHealth};
 use explorer::{Explorer, ExplorerEvent};
-use jobs::{MountFailure, MountStatus};
+use jobs::{MountAction, MountFailure, MountState};
 use keybindings::KeybindingsView;
 use number_field::{NumberField, NumberFieldEvent};
 use picker::Picker;
@@ -358,6 +358,8 @@ struct Workspace {
     /// Per-remote mount config (cache mode, read-only, limits); cached from the
     /// DB, edited via the mount-options modal, read when mounting.
     mount_configs: HashMap<String, MountConfig>,
+    /// Remotes mounted when rspace starts; cached from the DB.
+    mount_at_startup: HashSet<String>,
     /// Pane groups: one, or two side by side when split. Each owns its own tab
     /// strip and tabs. Always non-empty; capped at two.
     groups: Vec<PaneGroup>,
@@ -391,11 +393,8 @@ struct Workspace {
     /// Home's keyboard focus and its cursor in the recent list.
     home_focus: FocusHandle,
     home_sel: usize,
-    /// Names of mounted remotes; refreshed after a mount/unmount, read by the
-    /// sidebar and remote menu — kept out of the render path.
-    mounted: HashSet<String>,
-    /// What mounts are doing beyond mounted-and-idle (see [`MountStatus`]).
-    mount_status: HashMap<String, MountStatus>,
+    /// Each remote with a mount, or one being made or that failed.
+    mounts: HashMap<String, MountState>,
     /// Whether the startup mounts ran; they wait for the first remote list.
     startup_mounts_done: bool,
     /// The window was closed to the Dock or tray (see `background`).
@@ -447,6 +446,7 @@ impl Workspace {
             .into_iter()
             .filter_map(|(name, json)| serde_json::from_str(&json).ok().map(|c| (name, c)))
             .collect();
+        let mount_at_startup = db.load_mount_at_startup().into_iter().collect();
         let sidebar_width = clamped_width(ui.sidebar_width, SIDEBAR_W, SIDEBAR_MIN, SIDEBAR_MAX);
         let preview_width = clamped_width(ui.preview_width, PREVIEW_W, PREVIEW_MIN, PREVIEW_MAX);
         let col_date_width = clamped_width(ui.col_date_width, COL_DATE, COL_MIN, COL_MAX);
@@ -618,6 +618,7 @@ impl Workspace {
                 rclone_cache_size: None,
             },
             mount_configs,
+            mount_at_startup,
             groups: vec![PaneGroup::new(tab)],
             active_group: 0,
             active_explorer: first_explorer,
@@ -633,8 +634,7 @@ impl Workspace {
             recent_folders,
             home_focus,
             home_sel: 0,
-            mounted: HashSet::new(),
-            mount_status: HashMap::new(),
+            mounts: HashMap::new(),
             startup_mounts_done: false,
             hidden: false,
             modal: None,

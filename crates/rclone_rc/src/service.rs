@@ -11,7 +11,10 @@ use std::path::PathBuf;
 use crate::RcError;
 use crate::client::{ConfigPaths, ConfigStep, Entry, FsInfo, JobStatus, Provider, RcClient, RemoteInfo, Stats};
 use crate::daemon::{Daemon, SHUTDOWN_TIMEOUT, SharedDaemon};
-use crate::mount::{MountError, Mounts};
+
+/// Bound on one mount's `vfs/stats`, a status not worth a wait.
+const UPLOADS_TIMEOUT: Duration = Duration::from_secs(2);
+use crate::mount::{MountError, MountOp, Mounts};
 use rspace_core::MountConfig;
 
 /// Aborts a spawned task when dropped — used so an unfinished interactive
@@ -97,8 +100,8 @@ pub struct Service {
     handle: Handle,
     client: Arc<RwLock<RcClient>>,
     daemon: SharedDaemon,
-    /// Lock order: `mounts` before `daemon`.
-    mounts: Arc<Mutex<Mounts>>,
+    /// Lock order: [`Mounts::exclusive`] before `daemon`.
+    mounts: Arc<Mounts>,
     /// Backend capabilities per remote name, fetched with its first listing and
     /// dropped when the remote's config changes.
     fs_info: Arc<RwLock<HashMap<String, Arc<FsInfo>>>>,
@@ -116,7 +119,7 @@ impl Service {
             handle,
             client,
             daemon: Arc::new(Mutex::new(daemon)),
-            mounts: Arc::new(Mutex::new(Mounts::default())),
+            mounts: Arc::default(),
             fs_info: Arc::new(RwLock::new(HashMap::new())),
             sync_reports: Arc::default(),
         }
@@ -149,8 +152,8 @@ impl Service {
         let (mounts, daemon, client) = (self.mounts.clone(), self.daemon.clone(), self.client.clone());
         let (tx, rx) = oneshot::channel();
         self.handle.spawn(async move {
-            let mut mounts = mounts.lock().await;
-            // Swapped under the lock: a settings change waiting on it must use the new client.
+            // Swapped under the gate: a mount op waiting on it must use the new client.
+            let _gate = mounts.exclusive().await;
             let mut daemon = daemon.lock().await;
             mounts.release_all(daemon.client()).await;
             let sent = match daemon.restart().await {
@@ -174,7 +177,10 @@ impl Service {
     /// Unmount everything, then stop the daemon; each bounded, so a hung
     /// unmount (dead NFS server) or a daemon that won't exit can't stall quit.
     pub async fn shutdown(&self) {
-        let release = async { self.mounts.lock().await.release_all(&self.client()).await };
+        let release = async {
+            let _gate = self.mounts.exclusive().await;
+            self.mounts.release_all(&self.client()).await
+        };
         if tokio::time::timeout(SHUTDOWN_TIMEOUT, release).await.is_err() {
             tracing::warn!("unmounting timed out; stopping the daemon anyway");
         }
@@ -183,49 +189,31 @@ impl Service {
         }
     }
 
-    /// Mount `remote:` at `mountpoint` in the daemon with `config`'s VFS options
-    /// (no macFUSE, no sudo).
-    pub async fn mount_remote(
+    /// Run `op` on `remote:`, mounting at `mountpoint` with `config`'s VFS
+    /// options (no macFUSE, no sudo). Returns the result and whether `remote`
+    /// is mounted after it: a failed remount may leave it unmounted.
+    pub async fn mount_op(
         &self,
+        op: MountOp,
         remote: String,
         mountpoint: PathBuf,
         config: MountConfig,
-    ) -> Result<(), ServiceError> {
+    ) -> (Result<(), ServiceError>, bool) {
         let this = self.clone();
-        self.spawn_mounts(async move {
-            let mut mounts = this.mounts.lock().await;
-            // Read under the lock: a restart holds it while it swaps the client.
-            mounts.mount(&this.client(), &remote, &mountpoint, &config).await
-        })
-        .await
+        let (tx, rx) = oneshot::channel();
+        self.handle.spawn(async move {
+            let (result, mounted) = this.mounts.run(&this.client, op, &remote, &mountpoint, &config).await;
+            let _ = tx.send((result.map_err(ServiceError::Mount), mounted));
+        });
+        rx.await.unwrap_or((Err(ServiceError::Cancelled), false))
+    }
+
+    pub fn is_mounted(&self, remote: &str) -> bool {
+        self.mounts.is_mounted(remote)
     }
 
     pub async fn config_paths(&self) -> Result<ConfigPaths, ServiceError> {
         self.run(|c| async move { c.config_paths().await }).await
-    }
-
-    pub async fn unmount_remote(&self, remote: String) -> Result<(), ServiceError> {
-        let this = self.clone();
-        self.spawn_mounts(async move {
-            let mut mounts = this.mounts.lock().await;
-            mounts.unmount(&this.client(), &remote).await
-        })
-        .await
-    }
-
-    async fn spawn_mounts(
-        &self,
-        op: impl std::future::Future<Output = Result<(), MountError>> + Send + 'static,
-    ) -> Result<(), ServiceError> {
-        let (tx, rx) = oneshot::channel();
-        self.handle.spawn(async move {
-            let _ = tx.send(op.await.map_err(ServiceError::Mount));
-        });
-        rx.await.map_err(|_| ServiceError::Cancelled)?
-    }
-
-    pub async fn is_mounted(&self, remote: &str) -> bool {
-        self.mounts.lock().await.remotes().iter().any(|r| r == remote)
     }
 
     /// Freshen mounted views of `dirs` (remote, path) after rspace changed them
@@ -234,7 +222,7 @@ impl Service {
     pub fn refresh_mounts(&self, dirs: &[(String, String)]) {
         let (this, dirs) = (self.clone(), dirs.to_vec());
         self.handle.spawn(async move {
-            let mounted = this.mounts.lock().await.remotes();
+            let mounted = this.mounts.remotes();
             let mut by_remote: HashMap<String, Vec<String>> = HashMap::new();
             for (remote, dir) in dirs {
                 if mounted.contains(&remote) && !dir.starts_with('/') {
@@ -249,36 +237,39 @@ impl Service {
         });
     }
 
-    /// Files each mount has yet to upload (`vfs/stats`), for those with any.
-    /// Empty while a mount change holds the lock: it is a status, not worth a wait.
-    pub async fn pending_uploads(&self) -> Vec<(String, u64)> {
-        let (mounts, client) = (self.mounts.clone(), self.client.clone());
-        let (tx, rx) = oneshot::channel();
-        self.handle.spawn(async move {
-            let Ok(remotes) = mounts.try_lock().map(|m| m.remotes()) else {
-                let _ = tx.send(Vec::new());
-                return;
-            };
-            let client = client.read().unwrap().clone();
-            let check = async {
-                let mut pending = Vec::new();
-                for remote in remotes {
-                    match crate::mount::pending_uploads(&client, &remote).await {
-                        Ok(0) => {}
-                        Ok(n) => pending.push((remote, n)),
-                        Err(e) => tracing::warn!(remote, error = %e, "vfs/stats failed"),
+    /// Files each mount has yet to upload (`vfs/stats`), for those with any;
+    /// `None` while the daemon is being replaced.
+    pub async fn pending_uploads(&self) -> Option<Vec<(String, u64)>> {
+        if !self.mounts.idle() {
+            return None;
+        }
+        let client = self.client();
+        let mut tasks = tokio::task::JoinSet::new();
+        for remote in self.mounts.remotes() {
+            let client = client.clone();
+            tasks.spawn_on(
+                async move {
+                    let stats = tokio::time::timeout(UPLOADS_TIMEOUT, crate::mount::pending_uploads(&client, &remote));
+                    match stats.await {
+                        Ok(Ok(n)) => Some((remote, n)),
+                        Ok(Err(e)) => {
+                            tracing::warn!(remote, error = %e, "vfs/stats failed");
+                            None
+                        }
+                        Err(_) => None,
                     }
-                }
-                pending
-            };
-            let _ = tx.send(tokio::time::timeout(Duration::from_secs(2), check).await.unwrap_or_default());
-        });
-        rx.await.unwrap_or_default()
+                },
+                &self.handle,
+            );
+        }
+        let mut pending: Vec<_> = tasks.join_all().await.into_iter().flatten().filter(|(_, n)| *n > 0).collect();
+        pending.sort();
+        Some(pending)
     }
 
     /// [`Self::pending_uploads`] for the quit guard, which must answer at once.
     pub fn pending_uploads_blocking(&self) -> Vec<(String, u64)> {
-        self.handle.block_on(self.pending_uploads())
+        self.handle.block_on(self.pending_uploads()).unwrap_or_default()
     }
 
     async fn run<T, Fut>(&self, call: impl FnOnce(RcClient) -> Fut + Send + 'static) -> Result<T, ServiceError>

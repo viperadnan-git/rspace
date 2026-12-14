@@ -100,7 +100,7 @@ impl<D: PickerDelegate> Picker<D> {
         let edit_sub = cx.observe(&query, |_, _, cx| cx.notify());
         // Backspace on an empty query steps back a stage.
         let back_sub = cx.subscribe_in(&query, window, |this, _, event: &TextInputEvent, window, cx| {
-            let TextInputEvent::BackspaceOnEmpty = event;
+            let TextInputEvent::BackspaceOnEmpty = event else { return };
             if this.delegate.back(window, cx) {
                 this.reset_for_stage(window, cx);
             }

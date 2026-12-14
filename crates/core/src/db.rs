@@ -109,6 +109,9 @@ impl Db {
              CREATE TABLE IF NOT EXISTS mount_config (
                  name   TEXT PRIMARY KEY,
                  config TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS mount_at_startup (
+                 name TEXT PRIMARY KEY
              );",
         )
     }
@@ -208,6 +211,35 @@ impl Db {
              ON CONFLICT(name) DO UPDATE SET config = excluded.config",
             params![name, config],
         );
+    }
+
+    /// Remotes mounted when rspace starts.
+    pub fn load_mount_at_startup(&self) -> Vec<String> {
+        let conn = self.data.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare("SELECT name FROM mount_at_startup") else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
+    pub fn set_mount_at_startup(&self, name: &str, on: bool) {
+        let conn = self.data.lock().unwrap();
+        let sql = if on {
+            "INSERT OR IGNORE INTO mount_at_startup (name) VALUES (?1)"
+        } else {
+            "DELETE FROM mount_at_startup WHERE name = ?1"
+        };
+        let _ = conn.execute(sql, [name]);
+    }
+
+    /// Drop what is kept about a deleted remote's mount.
+    pub fn forget_mount(&self, name: &str) {
+        let conn = self.data.lock().unwrap();
+        let _ = conn.execute("DELETE FROM mount_config WHERE name = ?1", [name]);
+        let _ = conn.execute("DELETE FROM mount_at_startup WHERE name = ?1", [name]);
     }
 
     /// Record a visit to `path` on `remote` (`""` = its top level). Drops the
@@ -397,6 +429,21 @@ mod tests {
         assert!(db.command_rank().is_empty());
         assert_eq!(db.load_pinned(), vec!["gdrive".to_string()]);
         assert_eq!(db.load_ui().preview_width, Some(320.0));
+    }
+
+    #[test]
+    fn forget_mount_drops_its_config_and_startup() {
+        let db = memory();
+        for name in ["a", "b"] {
+            db.save_mount_config(name, "{}");
+            db.set_mount_at_startup(name, true);
+        }
+        db.set_mount_at_startup("b", true);
+        db.forget_mount("a");
+        assert_eq!(db.load_mount_configs(), vec![("b".to_string(), "{}".to_string())]);
+        assert_eq!(db.load_mount_at_startup(), vec!["b".to_string()]);
+        db.set_mount_at_startup("b", false);
+        assert!(db.load_mount_at_startup().is_empty());
     }
 
     #[test]
