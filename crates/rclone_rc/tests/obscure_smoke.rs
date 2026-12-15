@@ -45,6 +45,7 @@ async fn passwords_round_trip() {
         .await
         .unwrap();
     assert_eq!(stored("password").await, ours);
-    let out = std::process::Command::new(&rclone.path).args(["reveal", &ours]).output().unwrap();
+    // `--`: an obscured value may start with `-`, which rclone would read as a flag.
+    let out = std::process::Command::new(&rclone.path).args(["reveal", "--", &ours]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "answered");
 }
