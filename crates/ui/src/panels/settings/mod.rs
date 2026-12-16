@@ -27,7 +27,6 @@ impl Workspace {
             .h(rem(560.0))
             .max_w(relative(0.94))
             .max_h(relative(0.9))
-            .bg(rgb(CANVAS))
             .overflow_hidden()
             .child(self.settings_nav(section, cx))
             .child(
@@ -44,7 +43,7 @@ impl Workspace {
                             .child(dialog_title(section.title()))
                             .child(
                                 icon_button("settings-close", "icons/x.svg", "Close settings")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.hide_settings(cx))),
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_screen(None, cx))),
                             ),
                     )
                     .child(
@@ -59,12 +58,7 @@ impl Workspace {
                             .child(v_flex().w_full().max_w(rem(600.0)).child(page)),
                     ),
             );
-        self.modal_overlay(false, Self::hide_settings, card, cx)
-    }
-
-    fn hide_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings.open = false;
-        cx.notify();
+        self.modal_overlay(false, |this, cx| this.set_screen(None, cx), card, cx)
     }
 
     fn settings_nav(&self, current: SettingsSection, cx: &mut Context<Self>) -> impl IntoElement {
@@ -196,7 +190,9 @@ fn reveal_button(id: impl Into<ElementId>, path: Option<String>, cx: &mut Contex
         let Some(p) = &path else { return };
         match std::fs::create_dir_all(p) {
             Ok(()) => cx.open_with_system(Path::new(p)),
-            Err(e) => this.toast(format!("Couldn\u{2019}t open {p}: {e}"), true, cx),
+            Err(e) => {
+                this.toast(ToastBody::failed(format!("Couldn\u{2019}t open {p}")).detail(e.to_string()), cx);
+            }
         }
     }))
 }

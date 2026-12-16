@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use gpui::{Action, FocusHandle, WeakEntity, Window};
-use rspace_rclone_rc::split_parent;
+use rspace_rclone_rc::{is_web_url, split_parent};
 
 use super::*;
 use crate::fuzzy::fuzzy_match;
@@ -103,7 +103,7 @@ enum Candidate {
         name: String,
         is_dir: bool,
     },
-    /// Confirm the typed free text as a [`ArgKind::Name`] argument.
+    /// Confirm the typed free text as a [`ArgKind::Name`] or [`ArgKind::Url`] argument.
     UseName(String),
     /// Pick a whole remote as a [`ArgKind::Remote`] argument (no folder descent).
     PickRemote {
@@ -311,12 +311,12 @@ impl CommandPaletteDelegate {
         });
     }
 
-    /// Free-text stage: the typed value is the argument (no completion).
-    fn match_name(&mut self, query: &str) {
+    /// Free-text stage: the typed value is the argument (no completion), once `valid`.
+    fn match_name(&mut self, query: &str, valid: impl Fn(&str) -> bool) {
         self.loaded_key = None;
         self.rows.clear();
         let name = query.trim();
-        if !name.is_empty() {
+        if valid(name) {
             self.rows.push(Row { candidate: Candidate::UseName(name.to_string()), positions: Vec::new() });
         }
     }
@@ -384,11 +384,6 @@ impl CommandPaletteDelegate {
         }
         Confirmed::Dismiss
     }
-}
-
-/// A 15px svg glyph for a palette row icon.
-fn glyph(path: &'static str, color: u32) -> impl IntoElement {
-    gpui::svg().path(path).size(rem(15.0)).flex_shrink_0().text_color(rgb(color))
 }
 
 /// A palette row's icon + label, shrinkable so the label truncates.
@@ -466,7 +461,8 @@ impl PickerDelegate for CommandPaletteDelegate {
 
     fn update_matches(&mut self, query: &str, _: &mut Window, cx: &mut Context<Picker<Self>>) {
         match self.current_arg() {
-            Some(arg) if matches!(arg.kind, ArgKind::Name) => self.match_name(query),
+            Some(arg) if matches!(arg.kind, ArgKind::Name) => self.match_name(query, |name| !name.is_empty()),
+            Some(arg) if matches!(arg.kind, ArgKind::Url) => self.match_name(query, is_web_url),
             Some(arg) if matches!(arg.kind, ArgKind::Remote) => self.match_remote_arg(query),
             Some(arg) => self.match_path(query, arg.kind, cx),
             // Command stage: `@` jumps to a remote, `/` to a path, else commands.
@@ -535,7 +531,7 @@ impl PickerDelegate for CommandPaletteDelegate {
             | Candidate::PickRemote { name, kind }
             | Candidate::GotoRemote { name, kind } => item
                 .child(icon_row(
-                    glyph(remote_icon(kind), FG_MUTED),
+                    glyph(remote_icon(kind), 15.0, FG_MUTED),
                     highlighted_label(name, &row.positions, FG, ACCENT_TEXT),
                 ))
                 .into_any_element(),
@@ -549,7 +545,7 @@ impl PickerDelegate for CommandPaletteDelegate {
                 .into_any_element(),
             Candidate::UseFolder { remote, dir } => item
                 .child(icon_row(
-                    glyph("icons/check.svg", ACCENT_TEXT),
+                    glyph("icons/check.svg", 15.0, ACCENT_TEXT),
                     h_flex()
                         .gap_2()
                         .min_w(px(0.0))
@@ -566,7 +562,7 @@ impl PickerDelegate for CommandPaletteDelegate {
                 .into_any_element(),
             Candidate::UseName(name) => item
                 .child(icon_row(
-                    glyph("icons/check.svg", ACCENT_TEXT),
+                    glyph("icons/check.svg", 15.0, ACCENT_TEXT),
                     div()
                         .flex_1()
                         .min_w(px(0.0))

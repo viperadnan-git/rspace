@@ -115,6 +115,9 @@ impl DaemonStatus {
     pub(crate) fn restart(&mut self, crashed: bool, cx: &mut Context<Self>) {
         self.health = RcHealth::Restarting;
         cx.notify();
+        // Only a crash: a requested restart comes from inside a workspace update.
+        let stranded =
+            crashed && self.workspace.read_with(cx, |ws, cx| ws.jobs.read(cx).running_count() > 0).unwrap_or(false);
         let service = self.service.clone();
         cx.spawn(async move |this, cx| {
             let result = service.restart_daemon().await;
@@ -124,7 +127,16 @@ impl DaemonStatus {
                         this.workspace
                             .update(cx, |ws, cx| {
                                 if crashed {
-                                    ws.toast("rclone stopped unexpectedly and was restarted", false, cx);
+                                    let mut body = ToastBody::notice("rclone stopped and was restarted");
+                                    if stranded {
+                                        let show = Workspace::toast_action(cx, |ws, cx| {
+                                            ws.set_screen(Some(Screen::Tasks), cx)
+                                        });
+                                        body = body
+                                            .detail("Tasks that were running have failed. Try them again from Tasks.")
+                                            .action("Show tasks", show);
+                                    }
+                                    ws.toast(body, cx);
                                 }
                                 ws.mounts_lost(failed, cx);
                             })

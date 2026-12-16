@@ -71,12 +71,7 @@ impl Workspace {
     /// growing the guard with another special case. The search field is listed
     /// explicitly because it lives on the action bar, outside the explorer subtree.
     pub(crate) fn any_pane_focused(&self, window: &Window, cx: &App) -> bool {
-        let mut handles = vec![
-            self.sidebar.focus_handle(cx),
-            self.tasks.focus_handle(cx),
-            self.focus.clone(),
-            self.home_focus.clone(),
-        ];
+        let mut handles = vec![self.sidebar.focus_handle(cx), self.focus.clone(), self.home_focus.clone()];
         // Either group's visible pane can own the keyboard, plus its search and
         // path fields (which live on the action bar, outside the explorer subtree).
         for group in &self.groups {
@@ -154,8 +149,6 @@ impl Workspace {
     }
 
     pub(crate) fn reveal_target(&mut self, target: JobTarget, window: &mut Window, cx: &mut Context<Self>) {
-        // The Tasks dock sits beside the explorer, so revealing a target can
-        // navigate without closing it.
         let local = target.is_local();
         self.reveal_target_in_explorer(target, cx);
         if !local {
@@ -169,7 +162,11 @@ impl Workspace {
     pub(crate) fn reveal_target_in_explorer(&mut self, target: JobTarget, cx: &mut Context<Self>) {
         if target.is_local() {
             cx.reveal_path(std::path::Path::new(&target.path));
-        } else if target.is_dir {
+            return;
+        }
+        // It would cover the folder.
+        self.set_screen(None, cx);
+        if target.is_dir {
             self.navigate(target.remote, target.path, None, cx);
         } else {
             let containing_dir = parent_of(&target.path).to_string();

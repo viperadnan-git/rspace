@@ -14,4 +14,5 @@ pub mod prompt;
 pub mod text_input;
 pub mod toast;
 pub mod update_modal;
+pub mod well;
 pub mod widgets;

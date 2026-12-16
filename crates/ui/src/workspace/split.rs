@@ -75,7 +75,7 @@ impl Workspace {
     /// exists only while split, so unsplit it explains itself instead.
     pub(crate) fn toggle_sync_popover(&mut self, cx: &mut Context<Self>) {
         if !self.is_split() {
-            self.toast("Split the view to compare two folders", false, cx);
+            self.toast(ToastBody::notice("Split the view to compare two folders"), cx);
             return;
         }
         self.menu = if self.sync_popover_open() { None } else { Some(ActiveMenu::SyncPopover) };
@@ -146,7 +146,7 @@ impl Workspace {
         match (lr, rr) {
             (Some(lr), Some(rr)) => Some(((lr, lp), (rr, rp))),
             _ => {
-                self.toast_sticky(format!("Open a folder in both panes to {action}"), true, cx);
+                self.toast(ToastBody::notice(format!("Open a folder in both panes to {action}")), cx);
                 None
             }
         }
@@ -156,6 +156,16 @@ impl Workspace {
     pub(crate) fn compare_counts(&self) -> Option<DiffCounts> {
         match self.sync.compare {
             Compare::Done { counts, .. } => Some(counts),
+            _ => None,
+        }
+    }
+
+    /// The last compare's counts, if they still say what a one-way sync from
+    /// `src` to `dst` would do.
+    fn fresh_counts(&self, src: &str, dst: &str, cx: &App) -> Option<DiffCounts> {
+        let unchanged = self.sync.compared_at.is_some() && self.sync.compared_at == self.jobs.read(cx).settled_writes();
+        match &self.sync.compare {
+            Compare::Done { folders: (a, b), counts, .. } if unchanged && a == src && b == dst => Some(*counts),
             _ => None,
         }
     }
@@ -171,6 +181,7 @@ impl Workspace {
         let left_ex = self.groups[0].active_tab().pane.read(cx).explorer.clone();
         let right_ex = self.groups[1].active_tab().pane.read(cx).explorer.clone();
         let (src_fs, dst_fs) = (format!("{lr}:{lp}"), format!("{rr}:{rp}"));
+        let folders = (src_fs.clone(), dst_fs.clone());
         let (service, mode) = (self.app.service.clone(), self.sync.mode);
         let task = cx.spawn(async move |this, cx| {
             let res = service.compare(mode, src_fs, dst_fs).await;
@@ -179,10 +190,10 @@ impl Workspace {
                     Ok(entries) => {
                         left_ex.update(cx, |e, cx| e.set_diff(&entries, &lp, cx));
                         right_ex.update(cx, |e, cx| e.set_diff(&entries, &rp, cx));
-                        Compare::Done { pair, counts: diff_counts(&entries) }
+                        Compare::Done { pair, folders, counts: diff_counts(&entries) }
                     }
                     Err(e) => {
-                        this.toast_sticky(format!("Compare failed: {e}"), true, cx);
+                        this.toast(ToastBody::failed("Couldn\u{2019}t compare the folders").detail(e.to_string()), cx);
                         Compare::Idle
                     }
                 };
@@ -191,6 +202,7 @@ impl Workspace {
             .ok();
         });
         // Replacing a running compare drops (cancels) it.
+        self.sync.compared_at = self.jobs.read(cx).settled_writes();
         self.sync.compare = Compare::Running { pair, _task: task };
         cx.notify();
     }
@@ -225,28 +237,101 @@ impl Workspace {
         let Some((src, dst)) = self.pane_endpoints("sync", cx) else {
             return;
         };
-        if mode.destructive() {
-            let message = match mode {
-                SyncMode::Mirror => {
-                    "Make the right folder match the left, deleting anything extra on the right. This can't be undone."
+        let accept = {
+            let (src, dst) = (src.clone(), dst.clone());
+            move |this: &mut Self, cx: &mut Context<Self>| this.spawn_sync(mode, src, dst, resync, cx)
+        };
+        match mode {
+            SyncMode::Copy => accept(self, cx),
+            SyncMode::Bisync => {
+                let modal = self.bisync_modal(&src, &dst, resync, cx);
+                self.show_confirm(modal, accept, cx);
+            }
+            SyncMode::Mirror => {
+                let counts = self.fresh_counts(&format!("{}:{}", src.0, src.1), &format!("{}:{}", dst.0, dst.1), cx);
+                let modal = self.sync_modal(&src, &dst, counts, cx);
+                if counts.is_none() {
+                    modal.update(cx, |m, _| m.set_aside("Compare first"));
                 }
-                SyncMode::Bisync if resync => {
-                    "Reconcile both folders and establish a new baseline (resync). Existing differences are resolved by preferring the left."
-                }
-                SyncMode::Bisync => "Reconcile both folders two-way, applying each side's changes to the other.",
-                SyncMode::Copy => "",
-            };
-            self.ask_confirm(
-                format!("{}?", mode.label()),
-                message.to_string(),
-                mode.label(),
-                true,
-                move |this, cx| this.spawn_sync(mode, src, dst, resync, cx),
-                cx,
-            );
-        } else {
-            self.spawn_sync(mode, src, dst, resync, cx);
+                let compare = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.menu = Some(ActiveMenu::SyncPopover);
+                    this.run_compare(cx);
+                };
+                self.show_confirm_or(modal, accept, compare, cx);
+            }
         }
+    }
+
+    /// Confirms making `dst` match `src`. `counts` (from a compare) says exactly
+    /// what changes; without it the dialog warns in general terms.
+    pub(crate) fn sync_modal(
+        &self,
+        src: &(String, String),
+        dst: &(String, String),
+        counts: Option<DiffCounts>,
+        cx: &mut Context<Self>,
+    ) -> Entity<ConfirmModal> {
+        let deletes = counts.map(|(_, _, dst_only, _)| dst_only);
+        let message = match counts {
+            Some(_) => "Makes the second folder match the first.",
+            None => {
+                "Makes the second folder match the first. Anything that\u{2019}s only in the second folder is deleted."
+            }
+        };
+        let label = match deletes {
+            Some(n) if n > 0 => format!("Sync and delete {}", plural(n as u64, "file")),
+            _ => "Sync".to_string(),
+        };
+        let safe = deletes == Some(0);
+        let mut rows = self.folder_rows(src, dst, false);
+        if let Some((differ, src_only, dst_only, _)) = counts {
+            rows.push(WellRow::Counts { copy: src_only, replace: differ, delete: dst_only });
+        }
+        let remote = dst.0.clone();
+        let typed = counts.is_none() && dst.1.is_empty();
+        cx.new(|cx| {
+            let modal = ConfirmModal::new(format!("Sync to {remote}?"), message, label, !safe, cx)
+                .badge("icons/alert.svg", if safe { WARNING } else { DANGER })
+                .well(rows);
+            // A whole remote could lose everything, and nothing says how much.
+            if typed { modal.require_text(remote, "", cx) } else { modal }
+        })
+    }
+
+    fn bisync_modal(
+        &self,
+        src: &(String, String),
+        dst: &(String, String),
+        resync: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<ConfirmModal> {
+        let (title, message, label, color) = if resync {
+            (
+                "Resync these folders?",
+                "Starts Bisync over: each side gets the files it\u{2019}s missing, and nothing is deleted. \
+                 Where a file differs, the first folder\u{2019}s version is kept.",
+                "Resync",
+                ACCENT_TEXT,
+            )
+        } else {
+            (
+                "Bisync these folders?",
+                "Copies changes both ways. A file deleted on one side is deleted on the other.",
+                "Bisync",
+                WARNING,
+            )
+        };
+        let rows = self.folder_rows(src, dst, true);
+        cx.new(|cx| ConfirmModal::new(title, message, label, false, cx).badge("icons/swap.svg", color).well(rows))
+    }
+
+    /// The two folders of a sync, each saying whether it changes.
+    fn folder_rows(&self, src: &(String, String), dst: &(String, String), both: bool) -> Vec<WellRow> {
+        let place = |(remote, path): &(String, String), changes: bool| {
+            let meta = if changes { "Changes" } else { "Stays as it is" };
+            self.remote_row(remote, path, meta)
+        };
+        vec![place(src, both), WellRow::Arrow { both }, place(dst, true)]
     }
 
     /// Drop the compare (cancelling one in flight) and its row markers, from

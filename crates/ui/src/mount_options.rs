@@ -442,7 +442,7 @@ impl Workspace {
                                     this.modal = None;
                                 }
                                 if mounted {
-                                    this.toast(format!("{remote} remounted"), false, cx);
+                                    this.toast(ToastBody::done(format!("{remote} remounted")), cx);
                                 }
                                 cx.notify();
                             }

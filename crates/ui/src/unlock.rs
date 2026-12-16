@@ -193,7 +193,9 @@ impl Workspace {
             }
             UnlockEvent::Dismiss => {
                 this.modal = None;
-                this.toast("The rclone config is locked; remotes are unavailable.", true, cx);
+                let body = ToastBody::notice("Your rclone config is locked")
+                    .detail("Remotes are unavailable until you unlock it.");
+                this.toast(body, cx);
                 cx.notify();
             }
         });

@@ -132,7 +132,7 @@ impl Paths {
         self.data.join("rspace.db")
     }
 
-    /// Disposable history: recent remotes, command usage, job log.
+    /// Disposable history: recent folders, command usage.
     pub fn history_db_path(&self) -> PathBuf {
         self.cache.join("history.db")
     }

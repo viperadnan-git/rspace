@@ -1,6 +1,6 @@
 //! App-internal SQLite state, split across two files by lifecycle:
 //! `data/rspace.db` (kept: layout state + pinned remotes) and
-//! `cache/history.db` (disposable: recent folders, command usage, job log;
+//! `cache/history.db` (disposable: recent folders, command usage;
 //! wiped by [`Db::clear_history`]). Preferences live in `settings.json`.
 //! All access is best-effort — failures swallow and reads default.
 
@@ -17,8 +17,6 @@ pub struct UiState {
     pub sidebar_width: Option<f32>,
     /// The right (preview) dock's width.
     pub preview_width: Option<f32>,
-    /// The bottom Tasks dock's height.
-    pub tasks_height: Option<f32>,
     pub col_date_width: Option<f32>,
     pub col_size_width: Option<f32>,
     /// Main-window geometry when last moved or resized; `None` = default.

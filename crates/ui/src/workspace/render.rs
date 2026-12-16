@@ -11,12 +11,17 @@ impl Render for Workspace {
         // the explorer subtree) owns its focus; `focusable_panes` is the registry
         // the guard consults, so a new pane is added there, not as a special case.
         if self.modal.is_some() || self.prompt.is_some() || self.menu_owns_focus() {
-        } else if self.settings.open {
+        } else if self.screen == Some(Screen::Settings) {
             // Settings inputs own their focus; focus a freshly-opened rclone edit
             // input once, then leave it be (re-focusing each frame would trap it).
             if let Some((_, input)) = self.settings.rclone_edit.clone() {
                 let handle = input.read(cx).focus_handle(cx);
                 focus_once(&mut self.settings.rclone_edit_focus, &handle, window, cx);
+            }
+        } else if self.screen == Some(Screen::Tasks) {
+            let tasks = self.tasks.focus_handle(cx);
+            if !tasks.contains_focused(window, cx) {
+                tasks.focus(window, cx);
             }
         } else if !self.any_pane_focused(window, cx) {
             // Focus lost (e.g. a modal closed): route to the active pane.
@@ -84,13 +89,6 @@ impl Render for Workspace {
                         let w = px(from_right.clamp(PREVIEW_MIN, PREVIEW_MAX));
                         this.set_dock_width(w, cx);
                     }
-                    ResizeTarget::Tasks => {
-                        // Docked bottom, above the status bar; the panes keep at least a third.
-                        let status = f32::from(rem(STATUS_BAR_H).to_pixels(window.rem_size()));
-                        let from_bottom = f32::from(viewport.height) - f32::from(e.event.position.y) - status;
-                        let max = (f32::from(viewport.height) * 2.0 / 3.0).max(TASKS_MIN);
-                        this.set_tasks_height(px(from_bottom.clamp(TASKS_MIN, max)), cx);
-                    }
                     ResizeTarget::PaneSplit => this.resize_split(x, window, cx),
                 }
             }))
@@ -101,8 +99,7 @@ impl Render for Workspace {
             .text_sm()
             .child(self.render_title_bar(window, cx))
             .child(
-                // Three columns: sidebar | the panes over the Tasks dock | the
-                // preview dock.
+                // Three columns: sidebar | the panes | the preview dock.
                 div()
                     .flex()
                     .flex_row()
@@ -110,19 +107,19 @@ impl Render for Workspace {
                     .min_h(px(0.0))
                     .w_full()
                     .child(self.render_sidebar(window, cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .min_h(px(0.0))
-                            .child(self.render_explorer(window, cx))
-                            .children(self.render_tasks_dock(cx)),
-                    )
+                    .child(self.render_explorer(window, cx))
                     .children(self.render_dock(cx)),
             )
             .child(self.render_status_bar(window, cx))
+            .map(|el| match self.screen {
+                Some(Screen::Settings) => el.child(self.render_settings(cx)),
+                Some(Screen::Tasks) => {
+                    el.child(self.modal_overlay(false, |this, cx| this.set_screen(None, cx), self.tasks.clone(), cx))
+                }
+                None => el,
+            })
+            // After the Tasks dialog, whose rows open a menu over it.
             .children(self.render_active_menu(cx))
-            .when(self.settings.open, |el| el.child(self.render_settings(cx)))
             .children(self.render_modal(cx))
             .child(self.toasts.clone())
     }

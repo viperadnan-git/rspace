@@ -57,7 +57,7 @@ impl Workspace {
                     Button::new("settings-shortcuts", "Show all", ButtonStyle::Secondary)
                         .size(ControlSize::Small)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.settings.open = false;
+                            this.set_screen(None, cx);
                             this.open_keybindings(cx);
                         })),
                 ),
@@ -367,7 +367,7 @@ impl Workspace {
                 h_flex()
                     .gap(rem(24.0))
                     .text_xs()
-                    .child(legend(ACCENT_TEXT, clearable, "clearable", "history, job log, old logs"))
+                    .child(legend(ACCENT_TEXT, clearable, "clearable", "history, old logs"))
                     .child(legend(BORDER_STRONG, kept, "kept", "preferences, pinned remotes")),
             )
     }

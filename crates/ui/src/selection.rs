@@ -1,7 +1,7 @@
 //! A reusable multi-selection: a set of item ids plus a shift-range anchor.
 //! Stores ids (not indices) so the set survives reordering/refresh; the owner
 //! supplies the current render order for range/all. Used by the file list and the
-//! Tasks panel — each pairs it with its own cursor/scroll concerns.
+//! Tasks dialog — each pairs it with its own cursor/scroll concerns.
 
 use std::collections::HashSet;
 use std::hash::Hash;

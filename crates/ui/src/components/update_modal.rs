@@ -57,16 +57,11 @@ impl Render for UpdateModal {
             )
             .when_some(self.notes.clone(), |el, notes| {
                 el.child(
-                    div()
+                    dialog_band()
                         .id("update-notes")
                         .h(rem(120.0))
                         .overflow_y_scroll()
-                        .px(rem(12.0))
                         .py(rem(10.0))
-                        .rounded_md()
-                        .bg(rgb(CANVAS))
-                        .border_1()
-                        .border_color(rgb(BORDER))
                         .text_xs()
                         .line_height(rem(19.0))
                         .text_color(rgb(FG_MUTED))

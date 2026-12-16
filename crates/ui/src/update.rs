@@ -2,7 +2,7 @@
 //! (Install / Later / Skip); artifacts are signature-verified with the embedded
 //! public key. Manual checks fall back to the releases page.
 
-use cargo_packager_updater::{Config, check_update};
+use cargo_packager_updater::{Config, Error, Update, check_update};
 
 use crate::components::update_modal::{UpdateChoice, UpdateModal};
 
@@ -24,35 +24,42 @@ struct Available {
     notes: Option<String>,
 }
 
-fn updater_config() -> Option<Config> {
-    if UPDATER_PUBKEY.is_empty() {
-        return None;
-    }
-    Some(Config { endpoints: vec![UPDATE_ENDPOINT.parse().ok()?], pubkey: UPDATER_PUBKEY.into(), ..Default::default() })
+fn updater_config() -> Result<Config, Error> {
+    Ok(Config { endpoints: vec![UPDATE_ENDPOINT.parse()?], pubkey: UPDATER_PUBKEY.into(), ..Default::default() })
+}
+
+/// The release newer than this build, if any.
+fn newer() -> Result<Option<Update>, Error> {
+    check_update(env!("CARGO_PKG_VERSION").parse()?, updater_config()?)
 }
 
 /// Blocking; run off the main thread.
-fn check() -> Option<Available> {
-    let current = env!("CARGO_PKG_VERSION").parse().ok()?;
-    let update = check_update(current, updater_config()?).ok()??;
-    Some(Available { version: update.version.to_string(), notes: update.body.clone() })
+fn check() -> Result<Option<Available>, Error> {
+    Ok(newer()?.map(|u| Available { version: u.version.to_string(), notes: u.body.clone() }))
 }
 
 /// Blocking; run off the main thread.
 fn install() -> bool {
-    let Some(config) = updater_config() else { return false };
-    let Ok(current) = env!("CARGO_PKG_VERSION").parse() else { return false };
-    matches!(check_update(current, config), Ok(Some(update)) if update.download_and_install().is_ok())
+    matches!(newer(), Ok(Some(update)) if update.download_and_install().is_ok())
 }
 
 impl Workspace {
     pub(crate) fn check_for_updates(&mut self, _: &CheckForUpdates, _: &mut Window, cx: &mut Context<Self>) {
-        self.toast("Checking for updates\u{2026}", false, cx);
+        let toast = self.toast(ToastBody::working("Checking for updates\u{2026}"), cx);
         cx.spawn(async move |this, cx| {
             let found = cx.background_executor().spawn(async { check() }).await;
             this.update(cx, |this, cx| match found {
-                Some(a) => this.prompt_update(a, cx),
-                None => this.toast("rspace is up to date", false, cx),
+                Ok(Some(a)) => {
+                    this.toasts.update(cx, |t, cx| t.dismiss(toast, cx));
+                    this.prompt_update(a, cx);
+                }
+                Ok(None) => this.resolve_toast(toast, ToastBody::notice("rspace is up to date"), cx),
+                Err(e) => {
+                    let body = ToastBody::failed("Couldn\u{2019}t check for updates")
+                        .detail(e.to_string())
+                        .action("Open releases page", |_, cx| cx.open_url(RELEASES_URL));
+                    this.resolve_toast(toast, body, cx);
+                }
             })
             .ok();
         })
@@ -64,7 +71,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let found = cx.background_executor().spawn(async { check() }).await;
             this.update(cx, |this, cx| {
-                if let Some(a) = found {
+                if let Ok(Some(a)) = found {
                     let skipped = this.store.get().skipped_update_version.clone();
                     if skipped.as_deref() != Some(a.version.as_str()) {
                         this.prompt_update(a, cx);
@@ -83,7 +90,7 @@ impl Workspace {
         let sub = cx.subscribe(&modal, move |this, _, choice, cx| {
             this.modal = None;
             match choice {
-                UpdateChoice::Install => this.install_update(cx),
+                UpdateChoice::Install => this.install_update(&version, cx),
                 UpdateChoice::Later => {}
                 UpdateChoice::Skip => this.store.update(|s| s.skipped_update_version = Some(version.clone())),
             }
@@ -92,35 +99,28 @@ impl Workspace {
         self.show_modal(ActiveModal::new(modal).subscribe(sub), cx);
     }
 
-    fn install_update(&mut self, cx: &mut Context<Self>) {
-        self.toast("Downloading update\u{2026}", false, cx);
+    fn install_update(&mut self, version: &str, cx: &mut Context<Self>) {
+        let name = format!("rspace {version}");
+        let toast = self.toast(ToastBody::working(format!("Downloading {name}\u{2026}")), cx);
         cx.spawn(async move |this, cx| {
             let ok = cx.background_executor().spawn(async { install() }).await;
             this.update(cx, |this, cx| {
-                if ok {
-                    let ws = cx.entity().downgrade();
-                    let restart = ToastAction {
-                        label: "Restart".into(),
-                        run: std::rc::Rc::new(move |_, cx| {
-                            ws.update(cx, |ws, cx| {
-                                if ws.allow_exit(Exit::Restart, cx) {
-                                    Exit::Restart.run(cx);
-                                }
-                            })
-                            .ok();
-                        }),
-                    };
-                    let body = ToastBody::Message {
-                        message: "Update installed \u{2014} restart rspace to apply".into(),
-                        detail: None,
-                        danger: false,
-                        action: Some(restart),
-                    };
-                    this.toasts.update(cx, |t, cx| t.toast_body(body, true, cx));
+                let body = if ok {
+                    let restart = Self::toast_action(cx, |this, cx| {
+                        if this.allow_exit(Exit::Restart, cx) {
+                            Exit::Restart.run(cx);
+                        }
+                    });
+                    ToastBody::done(format!("{name} is installed"))
+                        .detail("Restart to start using it.")
+                        .action("Restart", restart)
+                        .sticky()
                 } else {
-                    this.toast("Update failed \u{2014} download from the releases page", true, cx);
-                    cx.open_url(RELEASES_URL);
-                }
+                    ToastBody::failed(format!("Couldn\u{2019}t install {name}"))
+                        .detail("Download it from the releases page instead.")
+                        .action("Open releases page", |_, cx| cx.open_url(RELEASES_URL))
+                };
+                this.resolve_toast(toast, body, cx);
             })
             .ok();
         })
@@ -136,7 +136,7 @@ mod tests {
     #[test]
     #[ignore = "network"]
     fn updater_sees_the_published_release() {
-        let config = updater_config().expect("pubkey embedded");
+        let config = updater_config().expect("valid endpoint");
         let update = check_update("0.0.1".parse().unwrap(), config).expect("check succeeds");
         assert!(update.is_some(), "an update is available vs 0.0.1");
     }

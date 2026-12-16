@@ -11,9 +11,8 @@ impl Workspace {
     ) -> impl IntoElement {
         let edge = px(-RESIZE_HANDLE_W / 2.0);
         let handle = div().id(id).absolute().occlude();
-        // Sidebar: its right edge; preview dock: its left edge; Tasks dock: its top edge.
+        // Sidebar: its right edge; preview dock: its left edge.
         let handle = match target {
-            ResizeTarget::Tasks => handle.left(px(0.0)).top(edge).w_full().h(px(RESIZE_HANDLE_W)).cursor_row_resize(),
             ResizeTarget::Dock => handle.top(px(0.0)).left(edge).w(px(RESIZE_HANDLE_W)).h_full().cursor_col_resize(),
             _ => handle.top(px(0.0)).right(edge).w(px(RESIZE_HANDLE_W)).h_full().cursor_col_resize(),
         };
@@ -28,7 +27,6 @@ impl Workspace {
                         match target {
                             ResizeTarget::Sidebar => this.sidebar.update(cx, |s, cx| s.reset_width(cx)),
                             ResizeTarget::Dock => this.reset_dock_width(cx),
-                            ResizeTarget::Tasks => this.set_tasks_height(px(TASKS_H), cx),
                             // The split divider has its own reset (see `pane_divider`).
                             ResizeTarget::PaneSplit => {}
                         }

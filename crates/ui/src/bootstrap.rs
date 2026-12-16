@@ -22,7 +22,10 @@ impl AssetSource for Assets {
             };
         }
         Ok(icons!(
+            "arrow_down",
             "eject",
+            "loader",
+            "move_vertical",
             "folder",
             "file",
             "file_archive",
@@ -180,7 +183,7 @@ fn app_menus() -> Vec<Menu> {
             MenuItem::action("Reload", Reload),
             MenuItem::separator(),
             MenuItem::action("Toggle Preview", TogglePreview),
-            MenuItem::action("Toggle Tasks Panel", ToggleTasks),
+            MenuItem::action("Toggle Tasks", ToggleTasks),
             MenuItem::action("Toggle Sync Panel", ToggleSync),
             MenuItem::action("Toggle Split", ToggleSplit),
             MenuItem::action("Toggle Search", ToggleSearch),

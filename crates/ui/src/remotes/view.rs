@@ -38,7 +38,6 @@ impl Render for RemoteConfigModal {
             .h(rem(DIALOG_H))
             .max_w(relative(0.94))
             .max_h(relative(0.9))
-            .bg(rgb(CANVAS))
             .overflow_hidden()
             .child(self.header(cx))
             .when_some(self.error.clone(), |el, e| {

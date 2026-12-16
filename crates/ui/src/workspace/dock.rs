@@ -1,7 +1,5 @@
-//! The two docks, independent of each other: the right dock holds the preview
-//! (resizable width), the bottom dock under the panes holds Tasks (resizable
-//! height). Each panel's state lives in its own entity; this owns visibility,
-//! size and chrome.
+//! The preview dock on the right: whether it shows, its width and chrome. The
+//! preview's state lives in its own entity.
 
 use super::*;
 
@@ -39,20 +37,6 @@ impl Workspace {
         self.set_dock_width(px(PREVIEW_W), cx);
     }
 
-    pub(crate) fn show_tasks(&mut self, open: bool, cx: &mut Context<Self>) {
-        if self.tasks_dock.open != open {
-            self.tasks_dock.open = open;
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn set_tasks_height(&mut self, height: Pixels, cx: &mut Context<Self>) {
-        if self.tasks_dock.size != height {
-            self.tasks_dock.size = height;
-            cx.notify();
-        }
-    }
-
     /// The preview dock, if open: width, resize edge, header, body.
     pub(crate) fn render_dock(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         self.dock.open.then(|| {
@@ -85,22 +69,6 @@ impl Workspace {
                 )
                 // A flex-column body so the preview's `flex_1` content gets vertical space.
                 .child(v_flex().flex_1().min_h(px(0.0)).overflow_hidden().child(self.preview()))
-        })
-    }
-
-    /// The Tasks dock under the panes, if open. The panel draws its own header.
-    pub(crate) fn render_tasks_dock(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        self.tasks_dock.open.then(|| {
-            v_flex()
-                .relative()
-                .w_full()
-                .h(self.tasks_dock.size)
-                .flex_shrink_0()
-                .bg(rgb(INSET))
-                .border_t_1()
-                .border_color(rgb(BORDER))
-                .child(self.resize_handle("tasks-resize", ResizeTarget::Tasks, cx))
-                .child(self.tasks.clone())
         })
     }
 }

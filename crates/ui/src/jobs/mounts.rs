@@ -107,11 +107,10 @@ impl MountFailure {
     }
 
     fn toast(&self) -> ToastBody {
-        ToastBody::Message {
-            message: self.summary.clone().into(),
-            detail: self.detail.clone().map(Into::into),
-            danger: true,
-            action: None,
+        let body = ToastBody::failed(self.summary.clone());
+        match &self.detail {
+            Some(detail) => body.detail(detail.clone()),
+            None => body,
         }
     }
 }
@@ -133,7 +132,7 @@ impl Workspace {
     /// tracks the result.
     pub(crate) fn set_mount(&mut self, remote: String, mounting: bool, cx: &mut Context<Self>) {
         let verb = if mounting { "Mounting" } else { "Unmounting" };
-        let pending = self.toast_pending(format!("{verb} {remote}\u{2026}"), cx);
+        let pending = self.toast(ToastBody::working(format!("{verb} {remote}\u{2026}")), cx);
         let ok_msg = format!("{remote} {}", if mounting { "mounted" } else { "unmounted" });
         let at = mountpoint(&remote);
         self.run_mount(
@@ -142,10 +141,10 @@ impl Workspace {
             if mounting { MountOp::Mount } else { MountOp::Unmount },
             Box::new(move |this, result, cx| {
                 let body = match result {
-                    Ok(()) => ToastBody::message(ok_msg, false),
+                    Ok(()) => ToastBody::done(ok_msg),
                     Err(e) => e.toast(),
                 };
-                this.resolve_toast(pending, body, true, cx);
+                this.resolve_toast(pending, body, cx);
             }),
             cx,
         );
@@ -161,7 +160,7 @@ impl Workspace {
                 MountOp::Unmount,
                 Box::new(|this, result, cx| {
                     if let Err(e) = result {
-                        this.toasts.update(cx, |t, cx| t.toast_body(e.toast(), false, cx));
+                        this.toast(e.toast(), cx);
                     }
                 }),
                 cx,
@@ -173,10 +172,15 @@ impl Workspace {
     /// state meanwhile.
     fn run_mount(&mut self, remote: String, at: Option<PathBuf>, op: MountOp, done: MountDone, cx: &mut Context<Self>) {
         let Some(mountpoint) = at else {
-            let failure = MountFailure { summary: "Cannot determine a mount location".into(), detail: None };
+            let failure = MountFailure { summary: "Couldn\u{2019}t find a place to mount".into(), detail: None };
             done(self, Err(failure), cx);
             return;
         };
+        if self.settings.clearing_cache && op != MountOp::Unmount {
+            let summary = "The rclone cache is being cleared. Mount again when that\u{2019}s done.".into();
+            done(self, Err(MountFailure { summary, detail: None }), cx);
+            return;
+        }
         let uploads = match self.mount_state(&remote) {
             Some(MountState::Mounted(n)) => *n,
             _ => 0,
@@ -384,7 +388,7 @@ impl Workspace {
         }
         for (remote, e) in failed {
             let failure = MountFailure::from_mount(&e);
-            self.toasts.update(cx, |t, cx| t.toast_body(failure.toast(), true, cx));
+            self.toast(failure.toast(), cx);
             self.mounts.insert(remote, MountState::Failed(failure.reason()));
         }
         self.mounts_changed(cx);

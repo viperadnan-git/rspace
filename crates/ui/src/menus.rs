@@ -32,7 +32,7 @@ impl Workspace {
                     .snap_to_window_with_margin(px(8.0))
                     .child(menu.clone()),
             )
-            .priority(2)
+            .priority(3)
             .into_any_element(),
             ActiveMenu::RcPopover { .. } | ActiveMenu::SyncPopover => self.rc_popover_backdrop(cx).into_any_element(),
         })
@@ -97,6 +97,10 @@ impl Workspace {
             sel.iter().map(|e| format!("{}:{}", remote, e.path)).collect()
         };
 
+        let can_link = InfoOp::PublicLink
+            .required_feature()
+            .is_none_or(|f| self.app.service.fs_info(&remote).is_some_and(|info| info.has(f)));
+
         let subtitle = if !single {
             String::new()
         } else if entry.is_dir {
@@ -148,6 +152,12 @@ impl Workspace {
                 "icons/copy.svg",
                 move |this, _, cx| this.copy_to_clipboard(paths.join("\n"), cx),
             )
+            .when(single && can_link, |m| {
+                let target = ArgValue::Path { remote, path: entry.path, is_dir: entry.is_dir };
+                m.item("ctx-copy-link", "Copy public link", "icons/external_link.svg", move |this, _, cx| {
+                    this.run_info_op(InfoOp::PublicLink, vec![target.clone()], cx)
+                })
+            })
             .separator()
             .danger("ctx-delete", count("Delete"), "icons/trash.svg", |this, _, cx| this.request_delete_selected(cx))
             .keyed(DeleteEntry)
@@ -317,7 +327,9 @@ impl Workspace {
                 })
                 .separator()
                 .when(t.running, |m| {
-                    m.danger("task-cancel", "Cancel", "icons/x.svg", move |this, _, cx| this.request_cancel_job(id, cx))
+                    m.danger("task-cancel", "Cancel", "icons/x.svg", move |this, _, cx| {
+                        this.request_cancel_tasks(&[id], cx)
+                    })
                 })
                 .when(t.can_retry, |m| {
                     m.item("task-retry", "Retry", "icons/refresh.svg", move |this, _, cx| this.retry_job(id, cx))
@@ -341,7 +353,7 @@ impl Workspace {
                 .when(cancel_n > 0, |m| {
                     let ids = ids.clone();
                     m.danger("task-cancel-all", format!("Cancel {cancel_n}"), "icons/x.svg", move |this, _, cx| {
-                        this.cancel_selected_tasks(ids.clone(), cx)
+                        this.request_cancel_tasks(&ids, cx)
                     })
                 })
                 .when(!commands.is_empty(), |m| {
@@ -365,6 +377,7 @@ impl Workspace {
         MenuSpec::new()
             .item("bg-new-folder", "New folder", "icons/new_folder.svg", |this, _, cx| this.begin_new_folder(cx))
             .item("bg-upload", "Upload", "icons/upload.svg", |this, _, cx| this.begin_upload(cx))
+            .item("bg-copy-url", Operation::CopyUrl.label(), "icons/globe.svg", |this, _, cx| this.begin_copy_url(cx))
             .when(self.clipboard.is_some(), |m| {
                 m.item("bg-paste", "Paste", "icons/clipboard.svg", |this, _, cx| this.paste_clipboard(cx))
             })

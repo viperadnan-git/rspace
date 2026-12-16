@@ -16,9 +16,11 @@ use crate::theme::*;
 mod controls;
 mod format;
 mod icons;
+mod progress;
 pub use controls::*;
 pub use format::*;
 pub use icons::*;
+pub use progress::*;
 
 /// A length expressed in rems for a px value at the base rem size, so it scales
 /// with the UI zoom. Use for content sizing (icons, control heights, widths);
@@ -142,11 +144,6 @@ pub fn nav_item(id: usize, label: impl Into<SharedString>, selected: bool, focus
 /// A hairline between sections of an elevated surface (modal, card, picker).
 pub fn divider() -> impl IntoElement {
     div().h(px(1.0)).w_full().bg(rgb(SEPARATOR_ELEVATED))
-}
-
-/// `n` and the noun, plural unless one ("1 file", "3 files").
-pub fn plural(n: u64, one: &str) -> String {
-    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
 }
 
 /// A full-height hairline for separating items along a row.
@@ -281,6 +278,18 @@ pub fn menu_chrome<E: Styled>(el: E) -> E {
     el.rounded_lg().bg(rgb(ELEVATED)).border_1().border_color(rgb(BORDER)).shadow(menu_shadow())
 }
 
+/// The strip naming what a dialog affects, edge to edge between its sections.
+/// For a direct child of [`modal_card`], whose padding it cancels.
+pub fn dialog_band() -> Div {
+    v_flex()
+        .mx(rem(-DIALOG_PAD))
+        .px(rem(DIALOG_PAD))
+        .bg(rgb(INSET))
+        .border_t_1()
+        .border_b_1()
+        .border_color(rgb(SEPARATOR))
+}
+
 /// A small round status light.
 pub fn status_dot(color: u32) -> Div {
     div().size(rem(6.0)).flex_shrink_0().rounded_full().bg(rgb(color))
@@ -303,14 +312,16 @@ pub fn modal_card<V: 'static>(
     modal_surface(id)
         .role(gpui::Role::Dialog)
         .aria_label(title)
-        .p_5()
+        .p(rem(DIALOG_PAD))
         .rounded(rem(10.0))
-        .bg(rgb(ELEVATED))
+        .bg(rgb(CANVAS))
         .border_1()
         .border_color(rgb(BORDER))
         .shadow(modal_shadow())
         .on_mouse_down(MouseButton::Left, cx.listener(move |_, _: &MouseDownEvent, window, cx| focus.focus(window, cx)))
 }
+
+const DIALOG_PAD: f32 = 20.0;
 
 /// The tinted icon that heads a dialog: what kind of decision this is.
 pub fn dialog_badge(icon: &'static str, color: u32) -> impl IntoElement {
@@ -323,19 +334,27 @@ pub fn dialog_badge(icon: &'static str, color: u32) -> impl IntoElement {
         .child(svg().path(icon).size(rem(18.0)).text_color(rgb(color)))
 }
 
-/// A dialog's heading: optional badge, title, and an optional line under it.
+/// A dialog's heading: optional badge beside the title and an optional line under it.
 pub fn dialog_head(
     badge: Option<(&'static str, u32)>,
     title: impl Into<SharedString>,
     subtitle: Option<SharedString>,
 ) -> Div {
-    v_flex()
+    h_flex()
         .flex_1()
         .min_w(px(0.0))
-        .gap(rem(4.0))
-        .when_some(badge, |el, (icon, color)| el.child(div().mb(rem(8.0)).child(dialog_badge(icon, color))))
-        .child(dialog_title(title))
-        .when_some(subtitle, |el, s| el.child(dialog_text(s)))
+        .gap(rem(12.0))
+        // A lone title centers on the badge; a subtitle may wrap past it.
+        .when(subtitle.is_some(), |el| el.items_start())
+        .when_some(badge, |el, (icon, color)| el.child(dialog_badge(icon, color)))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(rem(4.0))
+                .child(dialog_title(title))
+                .when_some(subtitle, |el, s| el.child(dialog_text(s))),
+        )
 }
 
 pub fn dialog_title(text: impl Into<SharedString>) -> impl IntoElement {
@@ -440,24 +459,6 @@ pub fn nav_button(id: &'static str, icon: &'static str, enabled: bool) -> Statef
         .rounded_md()
         .child(svg().path(icon).size(rem(15.0)).text_color(rgb(if enabled { FG } else { FG_SUBTLE })));
     if enabled { b.cursor_pointer().hover(|s| s.bg(rgba(OVERLAY))) } else { b }
-}
-
-/// A notification-style count badge: a soft rounded pill with the number, tinted
-/// by state (`fg` text on `bg` fill).
-pub fn notification_badge(n: usize, fg: u32, bg: u32) -> impl IntoElement {
-    h_flex()
-        .h(rem(15.0))
-        .min_w(rem(15.0))
-        .px(px(4.0))
-        .flex_shrink_0()
-        .justify_center()
-        .items_center()
-        .rounded_full()
-        .bg(rgba(bg))
-        .text_color(rgb(fg))
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .child(n.to_string())
 }
 
 pub fn centered(text: &'static str, color: u32) -> Div {

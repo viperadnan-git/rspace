@@ -75,8 +75,21 @@ impl Workspace {
         self.show_modal(ActiveModal::new(view).subscribe(sub), cx);
     }
 
+    /// Show `screen` in place of the one open, or close it.
+    pub(crate) fn set_screen(&mut self, screen: Option<Screen>, cx: &mut Context<Self>) {
+        if self.screen != screen {
+            self.screen = screen;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_tasks(&mut self, cx: &mut Context<Self>) {
+        let open = self.screen == Some(Screen::Tasks);
+        self.set_screen((!open).then_some(Screen::Tasks), cx);
+    }
+
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings.open = true;
+        self.set_screen(Some(Screen::Settings), cx);
         // Re-seed both edit buffers: they commit on Enter, so an abandoned edit
         // would still be on screen.
         let font_px = self.ui_font_size().round() as u64;
@@ -158,27 +171,12 @@ impl Workspace {
             1 => format!("{verb} while a task is running?"),
             n => format!("{verb} while {n} tasks are running?"),
         };
-        let mut items: Vec<ConfirmItem> = self
-            .jobs
-            .read(cx)
-            .items()
-            .iter()
-            .filter(|j| !j.done)
-            .map(|j| {
-                let share = if j.total > 0 { j.bytes as f32 / j.total as f32 } else { 0.0 };
-                ConfirmItem {
-                    icon: None,
-                    name: j.label().into(),
-                    meta: format!("{}%", (share * 100.0).round() as u32).into(),
-                    progress: Some(share),
-                }
-            })
-            .collect();
-        items.extend(uploads.into_iter().map(|(remote, n)| ConfirmItem {
-            icon: Some("icons/hard_drive.svg"),
+        let jobs = self.jobs.read(cx).items().iter();
+        let mut rows: Vec<WellRow> = jobs.filter(|j| !j.done).map(Job::well_row).collect();
+        rows.extend(uploads.into_iter().map(|(remote, n)| WellRow::Item {
+            icon: "icons/hard_drive.svg",
             name: remote.into(),
             meta: format!("{n} to upload").into(),
-            progress: None,
         }));
         // Pending mount writes wait in rclone's VFS cache and upload on its next start.
         let message = if running == 0 {
@@ -189,7 +187,7 @@ impl Workspace {
         let modal = cx.new(|cx| {
             ConfirmModal::new(title, message, verb, true, cx)
                 .badge("icons/alert.svg", WARNING)
-                .items(items)
+                .well(WellRow::capped(rows))
                 .keep("Keep running")
         });
         self.show_confirm(modal, move |_, cx| exit.run(cx), cx);
@@ -197,65 +195,60 @@ impl Workspace {
     }
 
     pub(crate) fn action_uninstall(&mut self, _: &Uninstall, _: &mut Window, cx: &mut Context<Self>) {
-        self.ask_confirm(
-            "Uninstall rspace?",
-            "Removes rspace and all its data — settings, pinned remotes, history, logs, and cache. Your rclone config and cloud files are left untouched.",
-            "Uninstall",
-            true,
-            |this, cx| {
-                rspace_core::uninstall::run(&this.app.paths);
-                cx.quit(); // the quit hook stops mounts and the daemon
-            },
-            cx,
-        );
+        let mut rows = vec![
+            WellRow::Removed("Preferences and pinned remotes"),
+            WellRow::Removed("History, logs and cache"),
+            WellRow::Rule,
+            WellRow::Kept("Your rclone config"),
+            WellRow::Kept("Files on your remotes"),
+        ];
+        // Windows can't delete a running program.
+        if !cfg!(windows) {
+            rows.insert(0, WellRow::Removed("The rspace app"));
+        }
+        let modal = cx.new(|cx| {
+            ConfirmModal::new("Uninstall rspace?", "rspace closes when it\u{2019}s done.", "Uninstall", true, cx)
+                .badge("icons/trash.svg", DANGER)
+                .well(rows)
+        });
+        let uninstall = |this: &mut Self, cx: &mut Context<Self>| {
+            rspace_core::uninstall::run(&this.app.paths);
+            cx.quit(); // the quit hook stops mounts and the daemon
+        };
+        self.show_confirm(modal, uninstall, cx);
     }
 
     pub(crate) fn action_toggle_tasks(&mut self, _: &ToggleTasks, _: &mut Window, cx: &mut Context<Self>) {
-        self.show_tasks(!self.tasks_dock.open, cx);
+        self.toggle_tasks(cx);
     }
 
-    pub(crate) fn ask_confirm(
-        &mut self,
-        title: impl Into<SharedString>,
-        message: impl Into<SharedString>,
-        confirm_label: impl Into<SharedString>,
-        danger: bool,
-        action: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let modal = cx.new(|cx| ConfirmModal::new(title, message, confirm_label, danger, cx));
-        self.show_confirm(modal, action, cx);
-    }
-
-    /// Like [`Self::ask_confirm`], but accept unlocks only once the user types
-    /// `require` verbatim — for irreversible whole-remote actions, where one
-    /// stray Return would erase everything.
-    pub(crate) fn ask_confirm_typed(
-        &mut self,
-        title: impl Into<SharedString>,
-        message: impl Into<SharedString>,
-        confirm_label: impl Into<SharedString>,
-        require: impl Into<SharedString>,
-        action: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let modal = cx.new(|cx| ConfirmModal::new(title, message, confirm_label, true, cx).require_text(require, cx));
-        self.show_confirm(modal, action, cx);
-    }
-
+    /// Show `modal` and run `accept` if it's confirmed.
     pub(crate) fn show_confirm(
         &mut self,
         modal: Entity<ConfirmModal>,
-        action: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        accept: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let mut action = Some(action);
+        self.show_confirm_or(modal, accept, |_, _| {}, cx);
+    }
+
+    /// Like [`Self::show_confirm`], with `aside` for the modal's alternative.
+    pub(crate) fn show_confirm_or(
+        &mut self,
+        modal: Entity<ConfirmModal>,
+        accept: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        aside: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let mut actions = Some((accept, aside));
         let sub = cx.subscribe(&modal, move |this, _, event, cx| {
             this.modal = None;
-            if let confirm::ConfirmEvent::Accepted = event
-                && let Some(action) = action.take()
-            {
-                action(this, cx);
+            if let Some((accept, aside)) = actions.take() {
+                match event {
+                    confirm::ConfirmEvent::Accepted => accept(this, cx),
+                    confirm::ConfirmEvent::Aside => aside(this, cx),
+                    confirm::ConfirmEvent::Dismissed => {}
+                }
             }
             cx.notify();
         });
@@ -296,15 +289,17 @@ impl Workspace {
         if cx.stop_active_drag(window) {
             return;
         }
-        if self.settings.open
+        // A dialog over Settings or Tasks closes alone.
+        if self.modal.is_some() && self.screen.is_some() {
+            self.close_modal(cx);
+            return;
+        }
+        if self.screen.is_some()
             || matches!(self.menu, Some(ActiveMenu::Items { .. }))
             || self.modal.is_some()
             || self.prompt.is_some()
-            || self.tasks_dock.open
         {
-            self.settings.open = false;
-            // Esc dismisses the transient Tasks dock, but leaves the Preview be.
-            self.show_tasks(false, cx);
+            self.screen = None;
             self.prompt = None;
             self.close_modal(cx);
             self.close_menus();
@@ -334,7 +329,8 @@ impl Workspace {
         let service = self.app.service.clone();
         cx.spawn(async move |this, cx| {
             if let Err(e) = service.set_bwlimit(rate).await {
-                this.update(cx, |this, cx| this.toast(format!("Couldn't set bandwidth limit: {e}"), true, cx)).ok();
+                let body = ToastBody::failed("Couldn\u{2019}t change the speed limit").detail(e.to_string());
+                this.update(cx, |this, cx| this.toast(body, cx)).ok();
             }
         })
         .detach();
@@ -383,7 +379,7 @@ impl Workspace {
     /// is mounted: those mounts would be stranded at the old place.
     pub(crate) fn set_mount_dir(&mut self, dir: Option<String>, cx: &mut Context<Self>) {
         if !self.mounts.is_empty() {
-            self.toast("Unmount everything before moving the mount folder", true, cx);
+            self.toast_unmount_first("Unmount all remotes to move the mount folder", cx);
             return;
         }
         rspace_core::set_mount_dir(dir.as_ref().map(Into::into));

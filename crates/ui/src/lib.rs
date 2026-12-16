@@ -33,7 +33,7 @@ mod workspace;
 
 // Re-exported at the crate root so `use <c>::…` resolves from anywhere.
 pub(crate) use components::{
-    confirm, context_menu, image_view, number_field, picker, prompt, text_input, toast, widgets,
+    confirm, context_menu, image_view, number_field, picker, prompt, text_input, toast, well, widgets,
 };
 pub(crate) use drag::*;
 
@@ -61,7 +61,7 @@ use rspace_rclone_rc::{
 
 use action_bar::ActionBar;
 use command_palette::CommandPaletteDelegate;
-use confirm::{ConfirmItem, ConfirmModal};
+use confirm::{ConfirmModal, FieldCheck};
 use context_menu::{ContextMenu, MenuHeader, MenuSpec};
 use daemon::{DaemonStatus, RcHealth};
 use explorer::{Explorer, ExplorerEvent};
@@ -79,8 +79,9 @@ use sync_pane::SyncPane;
 use tasks_pane::TasksPane;
 use text_input::TextInput;
 use theme::*;
-use toast::{ToastAction, ToastBody, Toasts};
-use transfers::{Job, JobTarget, Jobs, JobsEvent};
+use toast::{ToastBody, Toasts};
+use transfers::{Job, JobKind, JobTarget, Jobs, JobsEvent};
+use well::WellRow;
 use widgets::*;
 use workspace::modal::ActiveModal;
 use workspace::pane::{Pane, PaneGroup};
@@ -236,7 +237,6 @@ struct Location {
 /// from `store`, written back on commit) and read-only fetches for display.
 /// Rendered by `panels::settings`, orchestrated by `workspace::settings`.
 struct SettingsView {
-    open: bool,
     section: SettingsSection,
     /// The rclone binary path in use (fetched, shown in the rclone setting).
     rclone_bin: String,
@@ -259,6 +259,15 @@ struct SettingsView {
     storage_size: Option<(u64, u64)>,
     rclone_paths: Option<ConfigPaths>,
     rclone_cache_size: Option<u64>,
+    /// rclone's cache is being deleted, which must not happen under a mount.
+    clearing_cache: bool,
+}
+
+/// A full dialog over the panes; one shows at a time.
+#[derive(Clone, Copy, PartialEq)]
+enum Screen {
+    Settings,
+    Tasks,
 }
 
 /// The one transient popover/menu open over the workspace — at most one at a
@@ -283,8 +292,7 @@ struct Clipboard {
     mode: TransferMode,
 }
 
-/// A dock: whether it shows and its persisted size along its free axis (the
-/// right preview dock's width, the bottom Tasks dock's height).
+/// The preview dock: whether it shows and its persisted width.
 struct Dock {
     open: bool,
     size: Pixels,
@@ -304,6 +312,8 @@ enum Compare {
     },
     Done {
         pair: (usize, usize),
+        /// The folders compared, `remote:path`; the tabs may have moved on since.
+        folders: (String, String),
         counts: DiffCounts,
     },
 }
@@ -315,6 +325,9 @@ struct SyncState {
     mode: SyncMode,
     /// Whether bisync should resync (first run establishes the baseline).
     bisync_resync: bool,
+    /// [`Jobs::settled_writes`] when the compare began; its counts hold only
+    /// while that is unchanged.
+    compared_at: Option<usize>,
 }
 
 /// The app's shared, cheap-to-clone dependencies; cloned out to async tasks as
@@ -353,7 +366,7 @@ struct Workspace {
     _sidebar_sub: gpui::Subscription,
     /// The one open right-click menu / popover, if any (see [`ActiveMenu`]).
     menu: Option<ActiveMenu>,
-    /// The settings panel and its local state (visibility, rclone-override edit,
+    /// The settings panel and its local state (rclone-override edit,
     /// fetched storage/cache info, refresh-interval field).
     settings: SettingsView,
     /// Per-remote mount config (cache mode, read-only, limits); cached from the
@@ -406,17 +419,21 @@ struct Workspace {
     prompt: Option<Entity<PromptModal>>,
     prompt_sub: Option<gpui::Subscription>,
     toasts: Entity<Toasts>,
+    /// The toast that further tasks of its kind add to while it shows.
+    finished: Option<workspace::toasts::Finished>,
     jobs: Entity<Jobs>,
-    /// The right dock (preview) and the bottom dock (tasks), independent.
+    /// The right dock (preview).
     dock: Dock,
-    tasks_dock: Dock,
+    /// The full dialog open over the panes, if any. Confirmations stack on top
+    /// of it as `modal`.
+    screen: Option<Screen>,
     /// The preview panel (owns its subject, fetch, and cache). Workspace-level
     /// and re-targeted onto the focused pane's explorer on switch.
     preview: Entity<PreviewPane>,
     /// The rcd status item (owns daemon health + popover).
     daemon: Entity<DaemonStatus>,
     clipboard: Option<Clipboard>,
-    /// The Tasks panel (own entity; owns its selection + focus). Reads `jobs`.
+    /// The Tasks dialog (own entity; owns its selection + focus). Reads `jobs`.
     tasks: Entity<TasksPane>,
     /// The Sync panel (compare/sync controls for a split), shown in a status-bar
     /// popover. Reads workspace state.
@@ -452,8 +469,6 @@ impl Workspace {
         let preview_width = clamped_width(ui.preview_width, PREVIEW_W, PREVIEW_MIN, PREVIEW_MAX);
         let col_date_width = clamped_width(ui.col_date_width, COL_DATE, COL_MIN, COL_MAX);
         let col_size_width = clamped_width(ui.col_size_width, COL_SIZE, COL_MIN, COL_MAX);
-        // Docks always start closed; only their sizes persist.
-        let tasks_height = px(ui.tasks_height.unwrap_or(TASKS_H).max(TASKS_MIN));
         let jobs = cx.new(|_| Jobs::new(service.clone()));
         jobs.update(cx, |jobs, cx| jobs.start_polling(cx));
         let refresh_field = cx.new(|cx| NumberField::new(store.get().refresh_secs, 1, 120, 1, "sec", cx));
@@ -558,39 +573,7 @@ impl Workspace {
         });
         cx.subscribe(&jobs, |this, _, event, cx| match event {
             JobsEvent::Invalidate(dirs) => this.invalidate_dirs(dirs, cx),
-            JobsEvent::Finished { verb, label, ok, error, dst } => {
-                let ws = cx.entity().downgrade();
-                let body = if *ok {
-                    // A completed bisync establishes the baseline; consume the one-shot
-                    // resync so the next run reconciles instead of resyncing again.
-                    if verb.as_ref() == SyncMode::Bisync.label() {
-                        this.sync.bisync_resync = false;
-                    }
-                    let show = dst.clone().map(|t| ToastAction {
-                        label: "Show".into(),
-                        run: std::rc::Rc::new(move |_, cx| {
-                            ws.update(cx, |ws, cx| ws.reveal_target_in_explorer(t.clone(), cx)).ok();
-                        }),
-                    });
-                    ToastBody::Message { message: label.clone(), detail: None, danger: false, action: show }
-                } else {
-                    // Surface rclone's own reason, not just "failed".
-                    ToastBody::Message {
-                        message: format!("{label} failed").into(),
-                        detail: error.clone(),
-                        danger: true,
-                        action: Some(ToastAction {
-                            label: "Details".into(),
-                            run: std::rc::Rc::new(move |_, cx| {
-                                ws.update(cx, |ws, cx| ws.show_tasks(true, cx)).ok();
-                            }),
-                        }),
-                    }
-                };
-                this.toasts.update(cx, |t, cx| t.toast_body(body, !*ok, cx));
-                this.notify_transfer(label, *ok, error.as_ref(), cx);
-                cx.notify();
-            }
+            JobsEvent::Finished(job) => this.on_job_finished(job, cx),
         })
         .detach();
         let app = AppState { service, db, paths };
@@ -603,7 +586,6 @@ impl Workspace {
             _sidebar_sub: sidebar_sub,
             menu: None,
             settings: SettingsView {
-                open: false,
                 section: SettingsSection::General,
                 rclone_bin,
                 rclone_edit: None,
@@ -617,6 +599,7 @@ impl Workspace {
                 storage_size: None,
                 rclone_paths: None,
                 rclone_cache_size: None,
+                clearing_cache: false,
             },
             mount_configs,
             mount_at_startup,
@@ -642,15 +625,16 @@ impl Workspace {
             prompt: None,
             prompt_sub: None,
             toasts,
+            finished: None,
             jobs,
             dock: Dock { open: false, size: preview_width },
-            tasks_dock: Dock { open: false, size: tasks_height },
+            screen: None,
             preview,
             daemon,
             clipboard: None,
             tasks,
             sync_pane,
-            sync: SyncState { compare: Compare::Idle, mode: SyncMode::Copy, bisync_resync: false },
+            sync: SyncState { compare: Compare::Idle, mode: SyncMode::Copy, bisync_resync: false, compared_at: None },
             window_active: true,
         };
         this.load_remotes(cx);

@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod info;
 mod mounts;
 pub(crate) use mounts::{MountAction, MountFailure, MountState};
 mod ops;
+mod tasks;

@@ -14,7 +14,9 @@ impl Workspace {
                         this.mount_at_startup(cx);
                     }
                     Err(e) if e.is_config_locked() => this.unlock_config(cx),
-                    Err(e) => this.toast(format!("Couldn't load remotes: {e}"), true, cx),
+                    Err(e) => {
+                        this.toast(ToastBody::failed("Couldn\u{2019}t load your remotes").detail(e.to_string()), cx);
+                    }
                 }
                 cx.notify();
             })
@@ -37,15 +39,21 @@ impl Workspace {
 
     /// Confirm, then remove a remote from the rclone config (files untouched).
     pub(crate) fn request_delete_remote(&mut self, name: String, cx: &mut Context<Self>) {
-        let shown = name.clone();
-        self.ask_confirm_typed(
-            "Delete remote?",
-            format!("Remove \u{201c}{shown}\u{201d} from the rclone config. Files on the remote are not deleted."),
-            "Delete",
-            shown.clone(),
-            move |this, cx| this.delete_remote(name, cx),
-            cx,
-        );
+        let kind = self.remote_kind(&name).to_string();
+        let row = WellRow::Item { icon: remote_icon(&kind), name: name.clone().into(), meta: kind.into() };
+        let modal = cx.new(|cx| {
+            ConfirmModal::new(
+                format!("Delete remote {name}?"),
+                "Removes it from your rclone config. Files stored on it aren\u{2019}t touched.",
+                "Delete remote",
+                true,
+                cx,
+            )
+            .badge("icons/trash.svg", DANGER)
+            .well(vec![row])
+            .require_text(name.clone(), "", cx)
+        });
+        self.show_confirm(modal, move |this, cx| this.delete_remote(name, cx), cx);
     }
 
     pub(crate) fn delete_remote(&mut self, name: String, cx: &mut Context<Self>) {
@@ -80,7 +88,10 @@ impl Workspace {
                         this.mount_at_startup.remove(&name);
                         this.load_remotes(cx);
                     }
-                    Err(e) => this.toast(format!("Couldn't delete \"{name}\": {e}"), true, cx),
+                    Err(e) => {
+                        let title = format!("Couldn\u{2019}t delete remote {name}");
+                        this.toast(ToastBody::failed(title).detail(e.to_string()), cx);
+                    }
                 }
                 cx.notify();
             })

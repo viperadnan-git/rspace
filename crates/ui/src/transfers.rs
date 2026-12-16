@@ -12,6 +12,7 @@ use gpui::EventEmitter;
 use rspace_rclone_rc::{JobStatus, Stats, Transfer};
 
 use super::*;
+use crate::mount_options::tilde;
 
 /// A navigable endpoint of a job (a source or destination): shown by name,
 /// clicked to reveal it — in the explorer, or for a local one (a download's
@@ -53,6 +54,41 @@ impl JobTarget {
     pub(crate) fn location(&self) -> String {
         if self.is_local() { self.path.clone() } else { format!("{}:{}", self.remote, self.path) }
     }
+
+    /// [`Self::location`] for reading: a local path has its home folder shortened.
+    pub(crate) fn shown(&self) -> String {
+        if self.is_local() { tilde(std::path::Path::new(&self.path)) } else { self.location() }
+    }
+
+    /// The folder it's in, as [`Self::shown`].
+    pub(crate) fn shown_parent(&self) -> String {
+        if self.is_local() {
+            std::path::Path::new(&self.path).parent().map_or_else(|| self.path.clone(), tilde)
+        } else {
+            format!("{}:{}", self.remote, parent_of(&self.path))
+        }
+    }
+}
+
+/// What a job does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum JobKind {
+    Op(Operation),
+    /// The split view's sync of its two folders.
+    Sync(SyncMode),
+    Upload,
+    Download,
+}
+
+impl JobKind {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Op(op) => op.label(),
+            Self::Sync(mode) => mode.label(),
+            Self::Upload => "Upload",
+            Self::Download => "Download",
+        }
+    }
 }
 
 /// A re-runnable job submission: takes the stats group, returns the rclone job
@@ -65,7 +101,7 @@ pub(crate) struct Job {
     pub(crate) id: usize,
     pub(crate) group: String,
     pub(crate) jobid: Option<u64>,
-    pub(crate) verb: SharedString,
+    pub(crate) kind: JobKind,
     pub(crate) targets: Vec<JobTarget>,
     pub(crate) done: bool,
     /// User-stopped: shown as a neutral "Cancelled", not a failure.
@@ -98,14 +134,24 @@ impl Job {
         self.done && self.error.is_some()
     }
 
-    /// Plain-text summary for toasts and logs: `Copy report.pdf to nas`, or
+    pub(crate) fn progress(&self) -> Progress {
+        Progress::default().add(self.bytes, self.total, self.speed)
+    }
+
+    /// Its row in a dialog that would stop it.
+    pub(crate) fn well_row(&self) -> WellRow {
+        WellRow::Progress { name: self.label().into(), share: self.progress().share().unwrap_or(0.0) }
+    }
+
+    /// Plain-text summary for dialogs and logs: `Copy report.pdf to nas`, or
     /// `Rename a.txt → b.txt` when the name changes.
     pub(crate) fn label(&self) -> String {
+        let verb = self.kind.label();
         match self.targets.as_slice() {
-            [src, dst] if src.name == dst.name => format!("{} {} to {}", self.verb, src.name, dst.place()),
+            [src, dst] if src.name == dst.name => format!("{verb} {} to {}", src.name, dst.place()),
             targets => {
                 let names: Vec<&str> = targets.iter().map(|t| t.name.as_ref()).collect();
-                format!("{} {}", self.verb, names.join(" \u{2192} "))
+                format!("{verb} {}", names.join(" \u{2192} "))
             }
         }
     }
@@ -131,65 +177,93 @@ impl Job {
     }
 }
 
+/// One job, or the running ones added up. A job without a size yet counts only towards `count`
+/// and `speed`, so it can't skew the share or the time left.
+#[derive(Default)]
+pub(crate) struct Progress {
+    pub(crate) count: usize,
+    pub(crate) speed: f64,
+    pub(crate) bytes: u64,
+    pub(crate) total: u64,
+    sized_speed: f64,
+}
+
+impl Progress {
+    fn add(mut self, bytes: u64, total: u64, speed: f64) -> Self {
+        self.count += 1;
+        self.speed += speed;
+        if total > 0 {
+            self.bytes += bytes;
+            self.total += total;
+            self.sized_speed += speed;
+        }
+        self
+    }
+
+    pub(crate) fn share(&self) -> Option<f32> {
+        (self.total > 0).then(|| (self.bytes as f32 / self.total as f32).clamp(0.0, 1.0))
+    }
+
+    /// "4.2 MB/s", once anything moves.
+    pub(crate) fn rate(&self) -> Option<String> {
+        (self.speed > 0.0).then(|| format!("{}/s", human_size(self.speed as i64)))
+    }
+
+    pub(crate) fn left(&self) -> Option<String> {
+        (self.sized_speed > 0.0 && self.total > self.bytes)
+            .then(|| eta((self.total - self.bytes) as f64 / self.sized_speed))
+    }
+}
+
 pub(crate) enum JobsEvent {
     /// A successful mutating job: these `(remote, dir)` listings may have changed,
     /// so any view showing one should refetch (and others drop their stale cache).
     Invalidate(Vec<(String, String)>),
-    /// A job finished: notify (success toasts auto-dismiss; failures stay until
-    /// dismissed, showing rclone's error).
-    /// `dst` is where a transfer's results landed (`remote`, folder), for "Show".
-    Finished {
-        verb: SharedString,
-        label: SharedString,
-        ok: bool,
-        error: Option<SharedString>,
-        /// The destination, for the toast's Show.
-        dst: Option<JobTarget>,
-    },
+    /// A job succeeded or failed (not one the user cancelled).
+    Finished(Box<Job>),
 }
 
 pub(crate) struct Jobs {
     service: Service,
     items: Vec<Job>,
     seq: usize,
+    /// Jobs started so far that change files.
+    writes: usize,
 }
 
 impl EventEmitter<JobsEvent> for Jobs {}
 
 impl Jobs {
     pub(crate) fn new(service: Service) -> Self {
-        Self { service, items: Vec::new(), seq: 0 }
+        Self { service, items: Vec::new(), seq: 0, writes: 0 }
     }
 
     pub(crate) fn items(&self) -> &[Job] {
         &self.items
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-
     pub(crate) fn has_finished(&self) -> bool {
         self.items.iter().any(|j| j.done)
     }
 
-    pub(crate) fn finished_count(&self) -> usize {
-        self.items.iter().filter(|j| j.done).count()
+    pub(crate) fn failed_count(&self) -> usize {
+        self.items.iter().filter(|j| j.failed()).count()
+    }
+
+    /// Marks the files as they are now, for telling later whether rspace has
+    /// changed them since. `None` while a job is changing them.
+    pub(crate) fn settled_writes(&self) -> Option<usize> {
+        (!self.items.iter().any(|j| !j.done && j.reload_on_done)).then_some(self.writes)
     }
 
     pub(crate) fn running_count(&self) -> usize {
         self.items.iter().filter(|j| !j.done).count()
     }
 
-    /// Share of bytes done across the running jobs, if any report a size.
-    pub(crate) fn progress(&self) -> Option<f32> {
+    /// The running jobs added up.
+    pub(crate) fn progress(&self) -> Progress {
         let running = self.items.iter().filter(|j| !j.done);
-        let (bytes, total) = running.fold((0u64, 0u64), |(b, t), j| (b + j.bytes, t + j.total));
-        (total > 0).then(|| (bytes as f32 / total as f32).clamp(0.0, 1.0))
-    }
-
-    pub(crate) fn label_of(&self, id: usize) -> Option<String> {
-        self.items.iter().find(|j| j.id == id).map(|j| j.label())
+        running.fold(Progress::default(), |p, j| p.add(j.bytes, j.total, j.speed))
     }
 
     /// Poll rclone every second for the state and progress of active jobs. A
@@ -252,9 +326,9 @@ impl Jobs {
             let msg = "Stopped: the rclone daemon restarted".to_string();
             tracing::warn!(job = %j.label(), "job lost with its daemon");
             j.done = true;
-            j.error = Some(msg.clone());
-            let (verb, label) = (j.verb.clone(), j.label().into());
-            cx.emit(JobsEvent::Finished { verb, label, ok: false, error: Some(msg.into()), dst: None });
+            j.error = Some(msg);
+            let job = Box::new(j.clone());
+            cx.emit(JobsEvent::Finished(job));
             cx.notify();
             return;
         }
@@ -289,11 +363,9 @@ impl Jobs {
             tracing::warn!(job = %j.label(), command = %j.command, elapsed_ms = j.elapsed_ms, error = %msg, "job failed");
             j.error = Some(msg);
         }
-        let (verb, label, error) = (j.verb.clone(), j.label().into(), j.error.clone().map(Into::into));
-        // A transfer's last target is its destination.
-        let dst = (j.targets.len() > 1).then(|| j.targets.last().cloned()).flatten();
         let group = j.group.clone();
-        cx.emit(JobsEvent::Finished { verb, label, ok: st.success, error, dst });
+        let job = Box::new(j.clone());
+        cx.emit(JobsEvent::Finished(job));
         if !invalidate.is_empty() {
             cx.emit(JobsEvent::Invalidate(invalidate));
         }
@@ -320,7 +392,7 @@ impl Jobs {
     /// retried; it must clone its captures per call.
     pub(crate) fn spawn_job<F, Fut>(
         &mut self,
-        verb: impl Into<SharedString>,
+        kind: JobKind,
         targets: Vec<JobTarget>,
         command: String,
         reload_on_done: bool,
@@ -331,7 +403,7 @@ impl Jobs {
         Fut: Future<Output = Result<u64, ServiceError>> + 'static,
     {
         let run: JobRun = Rc::new(move |group| Box::pin(run(group)));
-        self.enqueue(verb.into(), targets, command, reload_on_done, run, cx);
+        self.enqueue(kind, targets, command, reload_on_done, run, cx);
     }
 
     /// Re-run a failed/cancelled job: drop the old row, enqueue a fresh one.
@@ -339,16 +411,16 @@ impl Jobs {
         let Some(job) = self.items.iter().find(|j| j.id == id) else {
             return;
         };
-        let (verb, targets, command, reload, run) =
-            (job.verb.clone(), job.targets.clone(), job.command.clone(), job.reload_on_done, job.run.clone());
+        let (kind, targets, command, reload, run) =
+            (job.kind, job.targets.clone(), job.command.clone(), job.reload_on_done, job.run.clone());
         self.items.retain(|j| j.id != id);
-        self.enqueue(verb, targets, command, reload, run, cx);
+        self.enqueue(kind, targets, command, reload, run, cx);
         cx.notify();
     }
 
     fn enqueue(
         &mut self,
-        verb: SharedString,
+        kind: JobKind,
         targets: Vec<JobTarget>,
         command: String,
         reload_on_done: bool,
@@ -357,13 +429,14 @@ impl Jobs {
     ) {
         let id = self.seq;
         self.seq += 1;
+        self.writes += usize::from(reload_on_done);
         let group = format!("rspace/{id}");
         tracing::info!(%group, command = %command, "job enqueued");
         self.items.push(Job {
             id,
             group: group.clone(),
             jobid: None,
-            verb,
+            kind,
             targets,
             done: false,
             cancelled: false,
@@ -391,7 +464,6 @@ impl Jobs {
 
     fn on_job_submitted(&mut self, id: usize, result: Result<u64, ServiceError>, cx: &mut Context<Self>) {
         // A job that fails to start never reaches the poll loop, so settle it here.
-        let mut failed: Option<(SharedString, SharedString, SharedString)> = None;
         if let Some(j) = self.items.iter_mut().find(|j| j.id == id) {
             match result {
                 Ok(jobid) => j.jobid = Some(jobid),
@@ -399,13 +471,10 @@ impl Jobs {
                     let err = e.to_string();
                     tracing::warn!(command = %j.command, error = %err, "job submit failed");
                     j.done = true;
-                    j.error = Some(err.clone());
-                    failed = Some((j.verb.clone(), j.label().into(), err.into()));
+                    j.error = Some(err);
+                    cx.emit(JobsEvent::Finished(Box::new(j.clone())));
                 }
             }
-        }
-        if let Some((verb, label, err)) = failed {
-            cx.emit(JobsEvent::Finished { verb, label, ok: false, error: Some(err), dst: None });
         }
         cx.notify();
     }
@@ -433,8 +502,16 @@ impl Jobs {
         }
     }
 
-    pub(crate) fn clear_finished(&mut self, cx: &mut Context<Self>) {
-        self.items.retain(|j| !j.done);
+    /// Remove the finished jobs and hand them back, for [`Self::restore`].
+    pub(crate) fn clear_finished(&mut self, cx: &mut Context<Self>) -> Vec<Job> {
+        cx.notify();
+        self.items.extract_if(.., |j| j.done).collect()
+    }
+
+    /// Put cleared jobs back where they were.
+    pub(crate) fn restore(&mut self, jobs: Vec<Job>, cx: &mut Context<Self>) {
+        self.items.extend(jobs);
+        self.items.sort_by_key(|j| j.id);
         cx.notify();
     }
 
@@ -458,5 +535,19 @@ impl Jobs {
             .ok();
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_leaves_unsized_jobs_out_of_share_and_time() {
+        let p = Progress::default().add(25, 100, 5.0).add(900, 0, 40.0);
+        assert_eq!((p.count, p.share(), p.left().as_deref()), (2, Some(0.25), Some("15s left")));
+        assert_eq!(p.speed, 45.0);
+        let p = Progress::default().add(900, 0, 40.0);
+        assert_eq!((p.share(), p.left()), (None, None));
     }
 }

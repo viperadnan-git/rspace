@@ -47,6 +47,21 @@ pub fn human_duration(ms: u64) -> String {
     }
 }
 
+/// `0.3` as `30%`.
+pub fn percent(share: f32) -> String {
+    format!("{}%", (share * 100.0).round() as u32)
+}
+
+/// Coarse time remaining; seconds only near the end.
+pub fn eta(secs: f64) -> String {
+    let s = secs.ceil() as u64;
+    match s {
+        0..60 => format!("{s}s left"),
+        60..3600 => format!("{} min left", s.div_ceil(60)),
+        _ => format!("{}h {}m left", s / 3600, s % 3600 / 60),
+    }
+}
+
 /// Best-effort `Mon D, YYYY  HH:MM` from rclone's RFC3339 mod time (UTC).
 pub fn human_date(rfc3339: &str) -> String {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -67,6 +82,19 @@ pub fn file_kind(name: &str) -> String {
         Some((_, ext)) if !ext.is_empty() => ext.to_ascii_uppercase(),
         _ => "File".to_string(),
     }
+}
+
+/// `n` of `noun`, with thousands grouped: "1 item", "1,284 items".
+pub fn plural(n: u64, noun: &str) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    format!("{out} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
 pub fn human_size(bytes: i64) -> String {
@@ -92,6 +120,13 @@ mod tests {
     }
 
     #[test]
+    fn plural_groups_thousands() {
+        assert_eq!(plural(1, "item"), "1 item");
+        assert_eq!(plural(999, "item"), "999 items");
+        assert_eq!(plural(1_234_567, "item"), "1,234,567 items");
+    }
+
+    #[test]
     fn human_size_scales_by_unit() {
         assert_eq!(human_size(-1), "—");
         assert_eq!(human_size(0), "0 B");
@@ -99,6 +134,13 @@ mod tests {
         assert_eq!(human_size(1024), "1.0 KB");
         assert_eq!(human_size(1536), "1.5 KB");
         assert_eq!(human_size(1024 * 1024), "1.0 MB");
+    }
+
+    #[test]
+    fn eta_is_coarse() {
+        assert_eq!(eta(4.2), "5s left");
+        assert_eq!(eta(61.0), "2 min left");
+        assert_eq!(eta(3600.0 * 2.0 + 300.0), "2h 5m left");
     }
 
     #[test]

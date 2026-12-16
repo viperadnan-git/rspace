@@ -1,6 +1,7 @@
 //! Settings actions: rclone overrides, cache and data cleanup.
 
 use super::*;
+use crate::mount_options::tilde;
 
 impl Workspace {
     pub(crate) fn begin_rclone_edit(&mut self, field: RcloneField, current: String, cx: &mut Context<Self>) {
@@ -50,7 +51,9 @@ impl Workspace {
                         this.set_rclone_override(field, Some(path));
                         cx.restart();
                     }
-                    Err(e) => this.toast(e, true, cx),
+                    Err(e) => {
+                        this.toast(ToastBody::failed("Couldn\u{2019}t use this rclone").detail(e), cx);
+                    }
                 }
                 cx.notify();
             })
@@ -83,46 +86,76 @@ impl Workspace {
     /// Refuse while mounts are live (clearing the cache would corrupt them),
     /// else confirm before deleting rclone's cache dir.
     pub(super) fn request_clear_rclone_cache(&mut self, cx: &mut Context<Self>) {
+        if self.settings.clearing_cache {
+            return;
+        }
         if self.any_mounted() {
-            self.toast("Unmount all remotes before clearing the cache", true, cx);
+            self.toast_unmount_first("Unmount all remotes to clear the cache", cx);
             return;
         }
-        if self.settings.rclone_paths.is_none() {
+        let Some(paths) = &self.settings.rclone_paths else {
             return;
-        }
-        self.ask_confirm(
-            "Clear rclone cache?",
-            "Deletes rclone's shared cache directory (used by all rclone tools on this system). It is rebuilt on demand.",
-            "Clear",
-            false,
-            |this, cx| this.clear_rclone_cache(cx),
-            cx,
-        );
+        };
+        let size = self.settings.rclone_cache_size.map(|n| human_size(n as i64));
+        let label = size.as_ref().map_or("Clear".to_string(), |size| format!("Clear {size}"));
+        let cache = tilde(std::path::Path::new(&paths.cache));
+        let row = WellRow::place("icons/folder.svg", cache, size.unwrap_or_default());
+        let modal = cx.new(|cx| {
+            let message = "Every rclone tool on this computer shares it. rclone rebuilds it when needed.";
+            ConfirmModal::new("Clear the rclone cache?", message, label, false, cx)
+                .badge("icons/database.svg", FG_MUTED)
+                .well(vec![row])
+        });
+        self.show_confirm(modal, |this, cx| this.clear_rclone_cache(cx), cx);
     }
 
+    /// The cache can hold many GB, so it is deleted off the UI thread;
+    /// [`Self::run_mount`] refuses to mount meanwhile.
     fn clear_rclone_cache(&mut self, cx: &mut Context<Self>) {
         if self.any_mounted() {
-            self.toast("Unmount all remotes before clearing the cache", true, cx);
+            self.toast_unmount_first("Unmount all remotes to clear the cache", cx);
             return;
         }
         let Some(cache) = self.settings.rclone_paths.as_ref().map(|p| p.cache.clone()) else {
             return;
         };
-        let _ = std::fs::remove_dir_all(&cache);
-        self.settings.rclone_cache_size = Some(0);
-        self.toast("rclone cache cleared", false, cx);
+        self.settings.clearing_cache = true;
+        let pending = self.toast(ToastBody::working("Clearing the rclone cache\u{2026}"), cx);
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { std::fs::remove_dir_all(&cache) }).await;
+            this.update(cx, |this, cx| {
+                this.settings.clearing_cache = false;
+                let body = match result {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        ToastBody::failed("Couldn\u{2019}t clear all of the rclone cache").detail(e.to_string())
+                    }
+                    _ => ToastBody::done("Cleared the rclone cache"),
+                };
+                this.resolve_toast(pending, body, cx);
+                this.fetch_rclone_info(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Confirm, then clear disposable history + logs (keeps preferences + pins).
     pub(super) fn request_cleanup(&mut self, cx: &mut Context<Self>) {
-        self.ask_confirm(
-            "Clean up data?",
-            "Clears remote and command history, the job log, and old logs. Your preferences and pinned remotes are kept.",
-            "Clean up",
-            false,
-            |this, cx| this.cleanup_storage(cx),
-            cx,
-        );
+        let message = match self.settings.storage_size {
+            Some((_, clearable)) => format!("Frees {}.", human_size(clearable as i64)),
+            None => "Frees the space used by history and old logs.".to_string(),
+        };
+        let modal = cx.new(|cx| {
+            ConfirmModal::new("Clean up rspace data?", message, "Clean up", false, cx)
+                .badge("icons/database.svg", FG_MUTED)
+                .well(vec![
+                    WellRow::Removed("Recent folders and command history"),
+                    WellRow::Removed("Old logs"),
+                    WellRow::Rule,
+                    WellRow::Kept("Preferences and pinned remotes"),
+                ])
+        });
+        self.show_confirm(modal, |this, cx| this.cleanup_storage(cx), cx);
     }
 
     /// `clear_history` VACUUMs and the log sweep walks a directory; both block,
@@ -139,7 +172,7 @@ impl Workspace {
                 .await;
             this.update(cx, |this, cx| {
                 this.refresh_storage_size(cx);
-                this.toast("Cleaned up", false, cx);
+                this.toast(ToastBody::done("Cleaned up rspace data"), cx);
                 cx.notify();
             })
             .ok();

@@ -1,12 +1,13 @@
-//! The Tasks panel as a first-class entity (like [`Explorer`]/[`Sidebar`]): it
+//! The Tasks dialog as a first-class entity (like [`Explorer`]/[`Sidebar`]): it
 //! owns the job-list rendering, the multi-selection, and keyboard focus. Side
-//! effects — retry/cancel/remove, reveal, confirm dialogs, dock — stay on the
+//! effects — retry/cancel/remove, reveal, confirm dialogs, visibility — stay on the
 //! [`Workspace`]; this reaches them through the weak handle. It reads the shared
 //! [`Jobs`] entity and re-renders when it changes.
 
-use gpui::{Entity, PathBuilder, ScrollHandle, WeakEntity, canvas};
+use gpui::{Entity, FontWeight, ScrollHandle, WeakEntity};
 
 use super::*;
+use crate::panels::bw_label;
 
 pub(crate) struct TasksPane {
     workspace: WeakEntity<Workspace>,
@@ -19,14 +20,16 @@ pub(crate) struct TasksPane {
     _obs: gpui::Subscription,
 }
 
-/// A row of the Tasks list: a section label, or the job at an index of `Jobs::items`.
+/// A row of the Tasks list: a group label, or the job at an index of `Jobs::items`.
 enum TaskRow {
     Label(&'static str),
-    Job(usize),
+    Job { ix: usize, last: bool },
 }
 
 /// Rows built beyond each edge of the view, so a fast scroll never shows a gap.
 const TASK_OVERDRAW: usize = 4;
+/// How far a row's highlight reaches past its text.
+const ROW_BLEED: f32 = 12.0;
 
 impl Focusable for TasksPane {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -49,12 +52,10 @@ impl TasksPane {
 
     // --- selection ------------------------------------------------------------
 
-    /// Job ids in render order (running, then finished; newest first in each),
-    /// for shift-range and select-all.
+    /// Job ids in render order, for shift-range and select-all.
     fn ordered_ids(&self, cx: &App) -> Vec<usize> {
-        let (running, finished): (Vec<&Job>, Vec<&Job>) =
-            self.jobs.read(cx).items().iter().rev().partition(|j| !j.done);
-        running.into_iter().chain(finished).map(|j| j.id).collect()
+        let items = self.jobs.read(cx).items();
+        grouped(items).into_iter().flatten().map(|ix| items[ix].id).collect()
     }
 
     fn select_only(&mut self, id: usize, cx: &mut Context<Self>) {
@@ -88,7 +89,7 @@ impl TasksPane {
 
     // --- rendering ------------------------------------------------------------
 
-    fn target_chip(&self, el_id: SharedString, target: JobTarget, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn target_chip(&self, el_id: &'static str, target: JobTarget, cx: &mut Context<Self>) -> Stateful<Div> {
         let full_path = target.location();
         let label = target.name.clone();
         // The negative margin keeps the text on the route line's edge; the padding is only the hover pill.
@@ -113,207 +114,92 @@ impl TasksPane {
             .child(label)
     }
 
-    /// One task: a fixed-height row of aligned columns — status, name over route,
-    /// progress, amount, rate, action. `narrow` folds amount and rate into the
-    /// progress column.
-    fn job_row(&self, job: &Job, selected: bool, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// One task: name over route on the left; what it did, or is doing, on the
+    /// right. `last` in its group drops the separator.
+    fn job_row(&self, job: &Job, narrow: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
         let id = job.id;
-        let key = SharedString::from(format!("job-{id}"));
-        let (bytes, total) = (job.bytes, job.total);
-        let pct = (total > 0).then(|| (bytes as f64 / total as f64).clamp(0.0, 1.0) as f32);
-        let time = human_duration(job.elapsed_ms);
-        let size = |b: u64| human_size(b as i64);
-        let status = if job.cancelled {
-            TaskStatus::Cancelled
-        } else if let Some(err) = &job.error {
-            TaskStatus::Failed(err.clone().into())
-        } else if job.done {
-            TaskStatus::Done
+        let selected = self.sel.contains(&id);
+        let running = !job.done;
+        let failed = job.failed();
+        let pct = job.progress().share();
+        let icon: AnyElement = if running {
+            progress_ring(pct, 16.0).into_any_element()
+        } else if job.cancelled {
+            glyph("icons/ban.svg", 16.0, FG_SUBTLE).into_any_element()
+        } else if failed {
+            glyph("icons/circle_alert.svg", 16.0, DANGER).into_any_element()
         } else {
-            TaskStatus::Running
+            glyph("icons/circle_check.svg", 16.0, SUCCESS).into_any_element()
         };
 
-        let icon: AnyElement = match &status {
-            TaskStatus::Running => progress_ring(pct).into_any_element(),
-            TaskStatus::Done => status_icon("icons/circle_check.svg", SUCCESS),
-            TaskStatus::Failed(_) => status_icon("icons/circle_alert.svg", DANGER),
-            TaskStatus::Cancelled => status_icon("icons/ban.svg", FG_SUBTLE),
-        };
-
-        // Line 2: the route, or for a failure the end of rclone's message — it
-        // leads with paths and ends with the cause. Full text and failing files on hover.
-        let files = if !job.done && job.total_transfers > 1 {
-            format!(" \u{b7} {} of {} files", job.transfers, job.total_transfers)
-        } else {
-            String::new()
-        };
-        let line2: AnyElement = match &status {
-            TaskStatus::Failed(msg) => {
-                let mut tip = msg.to_string();
-                for f in job.failed_files.iter().filter(|f| f.name.as_str() != msg.as_str()) {
-                    tip.push_str(&format!("\n{}: {}", f.name, f.error));
-                }
-                div()
-                    .id(SharedString::from(format!("{key}-err")))
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis_start()
-                    .text_color(rgb(DANGER))
-                    .tip(tip)
-                    .child(msg.clone())
-                    .into_any_element()
-            }
-            _ => div()
-                .min_w(px(0.0))
-                .truncate()
-                .text_color(rgb(FG_SUBTLE))
-                .child(format!("{}{files}", route(&job.verb, &job.targets)))
-                .into_any_element(),
-        };
-
-        // The status word (when there's no bar) and its colour, then the amount and
-        // rate columns, each a (top, bottom) pair.
-        let left = (job.speed > 0.0 && total > bytes).then(|| eta((total - bytes) as f64 / job.speed));
-        let speed = if job.speed > 0.0 { format!("{}/s", size(job.speed as u64)) } else { String::new() };
-        let none = || (String::new(), String::new());
-        let ((word, word_color), amount, rate) = match &status {
-            TaskStatus::Running if pct.is_some() => {
-                ((String::new(), FG), (size(bytes), format!("of {}", size(total))), (speed, left.unwrap_or_default()))
-            }
-            TaskStatus::Running if bytes == 0 && job.removed > 0 => {
-                ((format!("{} removed", job.removed), FG_MUTED), none(), none())
-            }
-            TaskStatus::Running if bytes == 0 => (("Starting\u{2026}".into(), FG_SUBTLE), none(), none()),
-            TaskStatus::Running => ((size(bytes), FG_MUTED), none(), (speed, String::new())),
-            TaskStatus::Done => {
-                let n = job.total_transfers;
-                let amount = if total > 0 {
-                    (size(total), if n > 1 { format!("{n} files") } else { String::new() })
-                } else if job.removed > 0 {
-                    (format!("{} removed", job.removed), String::new())
+        let line2: AnyElement = match &job.error {
+            Some(error) => failure(job, error).into_any_element(),
+            None => {
+                let files = if running && job.total_transfers > 1 {
+                    format!(", {} of {}", job.transfers, plural(job.total_transfers, "file"))
                 } else {
-                    // rclone counts nothing when it moves a whole folder in one
-                    // server-side step, or when a copy finds nothing to send.
-                    match job.verb.as_ref() {
-                        "Move" if job.total_transfers == 0 => ("Moved in place".into(), String::new()),
-                        "Copy" if job.total_transfers == 0 => ("Nothing to copy".into(), String::new()),
-                        _ => none(),
-                    }
+                    String::new()
                 };
-                ((String::new(), FG_SUBTLE), amount, (String::new(), format!("took {time}")))
-            }
-            TaskStatus::Cancelled => {
-                let word = pct.map_or("Cancelled".into(), |p| format!("Cancelled at {}%", (p * 100.0).round() as u32));
-                let amount = if total > 0 { (size(bytes), format!("of {}", size(total))) } else { none() };
-                ((word, FG_MUTED), amount, (String::new(), format!("after {time}")))
-            }
-            TaskStatus::Failed(_) => {
-                let n = job.failed_files.len();
-                ((if n > 1 { format!("{n} failed") } else { "Failed".into() }, DANGER), none(), none())
+                div().truncate().child(format!("{}{files}", route(job.kind.label(), &job.targets))).into_any_element()
             }
         };
 
-        let progress = match (matches!(status, TaskStatus::Running), pct) {
-            (true, Some(p)) => h_flex()
-                .w_full()
-                .gap(rem(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .h(rem(4.0))
-                        .rounded_full()
-                        .bg(rgb(SEPARATOR_ELEVATED))
-                        .child(div().h_full().w(relative(p)).rounded_full().bg(rgb(ACCENT_TEXT))),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .min_w(rem(32.0))
-                        .text_right()
-                        .text_color(rgb(FG))
-                        .child(format!("{}%", (p * 100.0).round() as u32)),
-                )
-                .into_any_element(),
-            _ => div().truncate().text_color(rgb(word_color)).child(word).into_any_element(),
-        };
-        let pair = |w: f32, (top, bottom): (String, String)| {
-            v_flex()
-                .w(rem(w))
-                .flex_shrink_0()
-                .gap(px(2.0))
-                .items_end()
-                .child(div().text_color(rgb(FG_MUTED)).child(top))
-                .child(div().text_color(rgb(FG_SUBTLE)).child(bottom))
-        };
-        // Narrow: the rate (running) or amount (finished) moves under the progress.
-        let folded = {
-            let parts = if matches!(status, TaskStatus::Running) {
-                [rate.0.clone(), rate.1.clone()]
-            } else {
-                [amount.0.clone(), rate.1.clone()]
-            };
-            parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")
+        let quiet = |text: String| div().flex_shrink_0().text_color(rgb(FG_MUTED)).child(text).into_any_element();
+        let right: Option<AnyElement> = if failed {
+            None
+        } else if let Some(share) = pct.filter(|_| running) {
+            Some(meter(job, share, narrow).into_any_element())
+        } else if running {
+            Some(quiet(unsized_work(job)))
+        } else {
+            let (what, took) = outcome(job);
+            Some(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap(rem(6.0))
+                    .text_color(rgb(FG_MUTED))
+                    .child(what)
+                    .child(div().text_color(rgb(FG_SUBTLE)).child(took))
+                    .into_any_element(),
+            )
         };
 
-        let action = |suffix: &str, icon: &'static str, tip: &'static str| {
-            icon_button(SharedString::from(format!("{suffix}-{id}")), icon, tip)
-        };
         let target = job.targets.last().cloned();
-        let actions = h_flex()
-            .w(rem(48.0))
-            .flex_shrink_0()
-            .justify_end()
-            // Inner controls swallow the left press so they don't also change selection.
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
-            .map(|el| match &status {
-                TaskStatus::Running => el.child(action("cancel", "icons/x.svg", "Cancel").on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        this.workspace.update(cx, |ws, cx| ws.request_cancel_job(id, cx)).ok();
-                    },
-                ))),
-                TaskStatus::Failed(_) => el.child(action("retry", "icons/rotate_ccw.svg", "Retry").on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.workspace.update(cx, |ws, cx| ws.retry_job(id, cx)).ok();
-                    }),
-                )),
-                _ => el.when_some(target.clone(), |el, t| {
-                    let tip = if t.is_local() { crate::SHOW_IN_FILE_MANAGER } else { "Show in rspace" };
-                    el.child(action("reveal", "icons/folder_open.svg", tip).on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
-                            let t = t.clone();
-                            this.workspace.update(cx, |ws, cx| ws.reveal_target(t, window, cx)).ok();
-                        },
-                    )))
-                }),
+        let action: Option<AnyElement> = if running {
+            let cancel = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.workspace.update(cx, |ws, cx| ws.request_cancel_tasks(&[id], cx)).ok();
             });
-
-        let failed = matches!(status, TaskStatus::Failed(_));
-        h_flex()
-            .id(key.clone())
-            .w_full()
-            .h(rem(TASK_ROW_H))
-            .border_b_1()
-            .border_color(rgb(SEPARATOR))
-            .flex_shrink_0()
-            .pl(rem(12.0))
-            .pr(rem(8.0))
-            .gap(rem(16.0))
-            .items_center()
-            .text_xs()
-            // Tight leading, inherited by every column, so both lines sit evenly
-            // between the separators.
-            .line_height(relative(1.2))
-            .font_features(tabular_nums())
-            .map(|el| {
-                if selected {
-                    el.bg(rgba(SELECT))
-                } else if failed {
-                    el.bg(rgba(DANGER_SOFT))
-                } else {
-                    el.hover(|s| s.bg(rgba(OVERLAY)))
-                }
+            Some(icon_button("cancel", "icons/x.svg", "Cancel").on_click(cancel).into_any_element())
+        } else if failed {
+            let retry = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.workspace.update(cx, |ws, cx| ws.retry_job(id, cx)).ok();
+            });
+            let button = Button::new("retry", "Try again", ButtonStyle::Secondary).size(ControlSize::Small);
+            Some(button.on_click(retry).into_any_element())
+        } else {
+            target.clone().map(|t| {
+                let tip = if t.is_local() { crate::SHOW_IN_FILE_MANAGER } else { "Show in rspace" };
+                let reveal = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    let t = t.clone();
+                    this.workspace.update(cx, |ws, cx| ws.reveal_target(t, window, cx)).ok();
+                });
+                icon_button("reveal", "icons/folder_open.svg", tip).on_click(reveal).into_any_element()
             })
+        };
+
+        h_flex()
+            .id(("job", id))
+            .relative()
+            .flex_shrink_0()
+            .h(rem(TASK_ROW_H))
+            // The highlight reaches past the text, which keeps the dialog's margin.
+            .mx(rem(-ROW_BLEED))
+            .px(rem(ROW_BLEED))
+            .gap(rem(12.0))
+            .rounded_md()
+            .text_xs()
+            .text_color(rgb(FG_SUBTLE))
+            .map(|el| if selected { el.bg(rgba(SELECT)) } else { el.hover(|s| s.bg(rgba(OVERLAY))) })
             // Stop propagation so the list's empty-space handler doesn't clear selection.
             .on_mouse_down(
                 MouseButton::Left,
@@ -347,80 +233,121 @@ impl TasksPane {
                     cx.notify();
                 }),
             )
-            .child(h_flex().w(rem(16.0)).flex_shrink_0().justify_center().child(icon))
+            .when(!last, |el| {
+                let line = div().absolute().bottom_0().left(rem(ROW_BLEED)).right(rem(ROW_BLEED));
+                el.child(line.h(px(1.0)).bg(rgb(SEPARATOR)))
+            })
+            .child(icon)
             .child(
                 v_flex()
                     .flex_1()
                     .min_w(px(0.0))
-                    .gap(px(2.0))
+                    .gap(rem(3.0))
+                    .line_height(rem(16.0))
                     .child(
-                        h_flex().min_w(px(0.0)).text_sm().text_color(rgb(FG)).children(
-                            target.map(|t| self.target_chip(SharedString::from(format!("{key}-name")), t, cx)),
-                        ),
+                        h_flex()
+                            .min_w(px(0.0))
+                            .text_size(rem(13.0))
+                            .line_height(rem(18.0))
+                            .text_color(rgb(FG))
+                            .children(target.map(|t| self.target_chip("name", t, cx))),
                     )
                     .child(line2),
             )
+            .children(right)
             .child(
-                v_flex()
-                    .w(rem(168.0))
+                h_flex()
+                    .min_w(rem(22.0))
                     .flex_shrink_0()
-                    .gap(px(2.0))
-                    .child(progress)
-                    .when(narrow && !folded.is_empty(), |el| {
-                        el.child(div().truncate().text_color(rgb(FG_SUBTLE)).child(folded))
-                    }),
+                    .justify_end()
+                    // Inner controls swallow the left press so they don't also change selection.
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
+                    .children(action),
             )
-            .when(!narrow, |el| el.child(pair(104.0, amount)).child(pair(92.0, rate)))
-            .child(actions)
             .into_any_element()
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let jobs = self.jobs.read(cx);
-        let running: Vec<&Job> = jobs.items().iter().filter(|j| !j.done).collect();
-        let speed: f64 = running.iter().map(|j| j.speed).sum();
-        let remaining: u64 = running.iter().map(|j| j.total.saturating_sub(j.bytes)).sum();
-        let summary = match running.len() {
-            0 => String::new(),
-            n if speed > 0.0 && remaining > 0 => {
-                format!("{n} running, {}/s, about {}", human_size(speed as i64), eta(remaining as f64 / speed))
-            }
-            n => format!("{n} running"),
-        };
-        let has_finished = jobs.has_finished();
+    fn header(&self, pad: f32, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
-            .w_full()
             .flex_shrink_0()
-            .h(px(PANE_HEADER_H))
-            .gap(rem(12.0))
-            .items_center()
-            .pl(rem(12.0))
-            .pr(rem(8.0))
-            .border_b_1()
-            .border_color(rgb(SEPARATOR))
-            .text_xs()
-            .child(div().text_color(rgb(FG_MUTED)).font_weight(gpui::FontWeight::MEDIUM).child("Tasks"))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .font_features(tabular_nums())
-                    .text_color(rgb(FG_SUBTLE))
-                    .child(summary),
-            )
-            .when(has_finished, |el| {
-                el.child(icon_button("clear-finished", "icons/trash.svg", "Clear finished").on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
-                        this.workspace.update(cx, |ws, cx| ws.request_clear_finished(cx)).ok();
-                    },
-                )))
+            .h(rem(52.0))
+            .pl(rem(pad))
+            .pr(rem(12.0))
+            .gap(rem(8.0))
+            .child(div().flex_1().child(dialog_title("Tasks")))
+            .when(self.jobs.read(cx).has_finished(), |el| {
+                let clear = cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.workspace.update(cx, |ws, cx| ws.clear_finished(cx)).ok();
+                });
+                let button = Button::new("clear-finished", "Clear finished", ButtonStyle::Ghost);
+                el.child(button.size(ControlSize::Small).tight().on_click(clear))
             })
-            .child(icon_button("tasks-close", "icons/x.svg", "Close").on_click(cx.listener(
+            .child(icon_button("tasks-close", "icons/x.svg", "Close tasks").on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| {
-                    this.workspace.update(cx, |ws, cx| ws.show_tasks(false, cx)).ok();
+                    this.workspace.update(cx, |ws, cx| ws.set_screen(None, cx)).ok();
                 },
             )))
+    }
+
+    /// Every running task added up, on a strip that is itself the progress bar.
+    /// `None` when nothing runs.
+    fn strip(&self, pad: f32, narrow: bool, cx: &App) -> Option<impl IntoElement> {
+        let all = self.jobs.read(cx).progress();
+        if all.count == 0 {
+            return None;
+        }
+        let share = all.share();
+        let rate = all.rate();
+        let left = if rate.is_none() && share.is_none() { Some("Starting\u{2026}".to_string()) } else { all.left() };
+        let limit = self.workspace.upgrade().and_then(|ws| ws.read(cx).store.get().bwlimit.clone());
+        let wash = gpui::linear_gradient(
+            90.0,
+            gpui::linear_color_stop(rgba(PROGRESS_WASH), 0.0),
+            gpui::linear_color_stop(rgba(PROGRESS_WASH_EDGE), 1.0),
+        );
+        Some(
+            div()
+                .relative()
+                .flex_shrink_0()
+                .h(rem(44.0))
+                .overflow_hidden()
+                .bg(rgb(INSET))
+                .border_t_1()
+                .border_b_1()
+                .border_color(rgb(SEPARATOR))
+                .when_some(share.filter(|s| *s > 0.0), |el, share| {
+                    let fill = div().absolute().top_0().left_0().h_full().w(relative(share));
+                    el.child(fill.bg(wash).border_r_2().border_color(rgb(ACCENT_TEXT)))
+                })
+                .child(
+                    h_flex()
+                        .relative()
+                        .size_full()
+                        .px(rem(pad))
+                        .gap(rem(12.0))
+                        .text_xs()
+                        .text_color(rgb(FG_MUTED))
+                        .whitespace_nowrap()
+                        .when_some(share, |el, share| {
+                            let percent = div().min_w(rem(38.0)).text_size(rem(16.0)).child(percent(share));
+                            el.child(percent.font_weight(FontWeight::SEMIBOLD).text_color(rgb(FG)))
+                        })
+                        .child(
+                            div()
+                                .text_size(rem(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(FG))
+                                .child(format!("{} running", all.count)),
+                        )
+                        .when(share.is_some() && !narrow, |el| el.child(amount(all.bytes, all.total)))
+                        .child(div().flex_1())
+                        .when_some(limit.filter(|_| !narrow), |el, rate| {
+                            el.child(div().text_color(rgb(FG)).child(format!("Limited to {}", bw_label(&rate))))
+                        })
+                        .children(rate)
+                        .children(left.map(|left| div().text_color(rgb(FG)).child(left))),
+                ),
+        )
     }
 }
 
@@ -430,20 +357,15 @@ impl Render for TasksPane {
         let live: HashSet<usize> = self.jobs.read(cx).items().iter().map(|j| j.id).collect();
         self.sel.retain(|id| live.contains(id));
 
-        // Combined progress of the running tasks, drawn on the dock's top edge.
-        let share = self.jobs.read(cx).progress();
-        let narrow =
-            self.workspace.upgrade().is_some_and(|ws| f32::from(ws.read(cx).center_width(window, cx)) < TASKS_WIDE_MIN);
+        let narrow = f32::from(window.viewport_size().width) < TASKS_WIDE_MIN;
+        let pad = if narrow { 20.0 } else { 32.0 };
 
-        // Newest first, running above finished, each under its own label.
         let items = self.jobs.read(cx).items();
-        let (running, finished): (Vec<usize>, Vec<usize>) = (0..items.len()).rev().partition(|&i| !items[i].done);
-        let empty = items.is_empty();
-        let mut rows = Vec::with_capacity(items.len() + 2);
-        for (title, ixs) in [("Running", running), ("Finished", finished)] {
-            if !ixs.is_empty() {
+        let mut rows = Vec::with_capacity(items.len() + 3);
+        for (title, ixs) in ["Running", "Failed", "Finished"].into_iter().zip(grouped(items)) {
+            if let Some(last) = ixs.last().copied() {
                 rows.push(TaskRow::Label(title));
-                rows.extend(ixs.into_iter().map(TaskRow::Job));
+                rows.extend(ixs.into_iter().map(|ix| TaskRow::Job { ix, last: ix == last }));
             }
         }
         // Rows have fixed heights, so only those in view (plus overdraw) are built;
@@ -452,7 +374,7 @@ impl Render for TasksPane {
         let rem_size = window.rem_size();
         let height = |row: &TaskRow| match row {
             TaskRow::Label(_) => rem(TASK_LABEL_H).to_pixels(rem_size),
-            TaskRow::Job(_) => rem(TASK_ROW_H).to_pixels(rem_size),
+            TaskRow::Job { .. } => rem(TASK_ROW_H).to_pixels(rem_size),
         };
         let view = self.scroll.bounds().size.height;
         let view = if view > px(0.0) { view } else { window.viewport_size().height };
@@ -474,47 +396,25 @@ impl Render for TasksPane {
         let last = (last + TASK_OVERDRAW).min(rows.len());
         let above: Pixels = rows[..first].iter().map(height).sum();
         let below: Pixels = rows[last..].iter().map(height).sum();
-        let shown = &rows[first..last];
-        // Clone just the jobs in view: building a row needs `cx` mutably.
-        let mut jobs = shown
+        let built: Vec<AnyElement> = rows[first..last]
             .iter()
-            .filter_map(|row| match row {
-                TaskRow::Job(i) => Some(items[*i].clone()),
-                TaskRow::Label(_) => None,
-            })
-            .collect::<Vec<Job>>()
-            .into_iter();
-        let label = |text: &'static str| {
-            h_flex()
-                .h(rem(TASK_LABEL_H))
-                .flex_shrink_0()
-                .items_end()
-                .px(rem(12.0))
-                .pb(rem(6.0))
-                .text_xs()
-                .border_b_1()
-                .border_color(rgb(SEPARATOR))
-                .text_color(rgb(FG_SUBTLE))
-                .child(text)
-                .into_any_element()
-        };
-        let mut built: Vec<AnyElement> = Vec::with_capacity(shown.len());
-        for row in shown {
-            built.push(match row {
-                TaskRow::Label(title) => label(title),
-                TaskRow::Job(_) => {
-                    let job = jobs.next().expect("one clone per job row");
-                    self.job_row(&job, self.sel.contains(&job.id), narrow, cx)
+            .map(|row| match row {
+                TaskRow::Label(title) => group_label(title).into_any_element(),
+                TaskRow::Job { ix, last } => {
+                    // Cloned because building a row needs `cx` mutably.
+                    let job = self.jobs.read(cx).items()[*ix].clone();
+                    self.job_row(&job, narrow, *last, cx)
                 }
-            });
-        }
-        let body = if empty {
-            centered("No tasks", FG_SUBTLE).into_any_element()
+            })
+            .collect();
+        let body = if rows.is_empty() {
+            empty().into_any_element()
         } else {
             v_flex()
                 .id("tasks")
                 .flex_1()
                 .min_h(px(0.0))
+                .px(rem(pad))
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
                 // Row handlers stop propagation, so this only sees empty space.
@@ -530,79 +430,154 @@ impl Render for TasksPane {
                 .child(div().flex_shrink_0().h(below))
                 .into_any_element()
         };
-        v_flex()
-            .relative()
-            .flex_1()
-            .min_h(px(0.0))
+        modal_card("tasks-card", "Tasks", &self.focus, cx)
             .track_focus(&self.focus)
-            .key_context("Tasks")
+            // "modal" keeps the explorer's shortcuts (delete, rename) off the list behind.
+            .key_context("modal Tasks")
             .on_action(cx.listener(Self::select_all))
-            .child(self.header(cx))
+            .p_0()
+            .w(rem(880.0))
+            .h(rem(560.0))
+            .max_w(relative(0.94))
+            .max_h(relative(0.9))
+            .overflow_hidden()
+            .font_features(tabular_nums())
+            .child(self.header(pad, cx))
+            .children(self.strip(pad, narrow, cx))
             .child(body)
-            .when_some(share, |el, share| {
-                el.child(
-                    div().absolute().top(px(-1.0)).left(px(0.0)).h(px(2.0)).w(relative(share)).bg(rgb(ACCENT_TEXT)),
-                )
-            })
     }
 }
 
-enum TaskStatus {
-    Running,
-    Done,
-    Cancelled,
-    Failed(SharedString),
+/// Indices into `items` by group: running, failed, finished; newest first in each.
+fn grouped(items: &[Job]) -> [Vec<usize>; 3] {
+    let mut groups = [const { Vec::new() }; 3];
+    for (ix, job) in items.iter().enumerate().rev() {
+        let group = match (job.done, job.failed()) {
+            (false, _) => 0,
+            (true, true) => 1,
+            (true, false) => 2,
+        };
+        groups[group].push(ix);
+    }
+    groups
 }
 
-fn status_icon(path: &'static str, color: u32) -> AnyElement {
-    svg().path(path).size(rem(16.0)).flex_shrink_0().text_color(rgb(color)).into_any_element()
+fn group_label(title: &'static str) -> impl IntoElement {
+    h_flex()
+        .h(rem(TASK_LABEL_H))
+        .flex_shrink_0()
+        .items_end()
+        .pb(rem(6.0))
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(FG_SUBTLE))
+        .child(title)
 }
 
-/// A 16px ring that fills clockwise with `frac`; a short grey arc before rclone
-/// reports a size.
-fn progress_ring(frac: Option<f32>) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let side = f32::from(bounds.size.width.min(bounds.size.height));
-            let (r, stroke) = (side * 6.5 / 16.0, side * 2.0 / 16.0);
-            let c = bounds.center();
-            let at = |turn: f32| {
-                let a = turn * std::f32::consts::TAU;
-                point(c.x + px(r * a.sin()), c.y - px(r * a.cos()))
-            };
-            let radii = point(px(r), px(r));
-            let mut arc = |from: f32, to: f32, color: u32| {
-                let mut b = PathBuilder::stroke(px(stroke));
-                b.move_to(at(from));
-                // Two halves, so a full turn is still two well-defined arcs.
-                let mid = from + (to - from) / 2.0;
-                b.arc_to(radii, px(0.0), false, true, at(mid));
-                b.arc_to(radii, px(0.0), false, true, at(to));
-                if let Ok(path) = b.build() {
-                    window.paint_path(path, rgb(color));
-                }
-            };
-            arc(0.0, 0.999, SEPARATOR_ELEVATED);
-            match frac {
-                Some(f) if f > 0.0 => arc(0.0, f.min(0.999), ACCENT_TEXT),
-                Some(_) => {}
-                None => arc(0.0, 0.25, FG_SUBTLE),
-            }
+fn empty() -> impl IntoElement {
+    v_flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap(rem(4.0))
+        // Centered on the dialog, not on what the header leaves.
+        .pb(rem(52.0))
+        .child(svg().path("icons/tasks.svg").size(rem(20.0)).mb(rem(8.0)).text_color(rgb(FG_SUBTLE)))
+        .child(div().text_size(rem(13.0)).font_weight(FontWeight::MEDIUM).child("No tasks"))
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(FG_MUTED))
+                .child("Copies, moves, downloads and deletes show up here while they run."),
+        )
+}
+
+fn amount(bytes: u64, total: u64) -> String {
+    format!("{} of {}", human_size(bytes as i64), human_size(total as i64))
+}
+
+/// How many files failed, then the end of rclone's message: it leads with paths
+/// and ends with the cause. Full text and failing files on hover.
+fn failure(job: &Job, error: &str) -> impl IntoElement {
+    let n = job.failed_files.len();
+    let mut tip = error.to_string();
+    for f in job.failed_files.iter().filter(|f| f.name != error) {
+        tip.push_str(&format!("\n{}: {}", f.name, f.error));
+    }
+    h_flex()
+        .id("error")
+        .min_w(px(0.0))
+        .gap(rem(4.0))
+        .text_color(rgb(DANGER))
+        .tip(tip)
+        .when(n > 1, |el| el.child(div().flex_shrink_0().child(format!("{n} files failed."))))
+        .child(
+            div().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(error.to_string()),
+        )
+}
+
+/// A running job's bar and percentage, over its amount, speed and time left.
+fn meter(job: &Job, share: f32, narrow: bool) -> impl IntoElement {
+    let progress = job.progress();
+    v_flex()
+        .w(rem(if narrow { 150.0 } else { 270.0 }))
+        .flex_shrink_0()
+        .gap(rem(3.0))
+        .line_height(rem(16.0))
+        .whitespace_nowrap()
+        .child(
+            h_flex()
+                .h(rem(18.0))
+                .gap(rem(10.0))
+                .child(div().flex_1().child(progress_bar(share, 4.0)))
+                .child(div().min_w(rem(28.0)).text_right().text_color(rgb(FG)).child(percent(share))),
+        )
+        .child(
+            h_flex()
+                .h(rem(16.0))
+                .gap(rem(10.0))
+                .when(!narrow, |el| {
+                    el.child(amount(job.bytes, job.total)).children(progress.rate()).child(div().flex_1())
+                })
+                .children(progress.left().map(|left| div().text_color(rgb(FG_MUTED)).child(left))),
+        )
+}
+
+/// What a running job has done while rclone reports no size for it.
+fn unsized_work(job: &Job) -> String {
+    match (job.bytes, job.removed) {
+        (0, 0) => "Starting\u{2026}".into(),
+        (0, removed) => format!("{removed} removed"),
+        (bytes, _) => match job.progress().rate() {
+            Some(rate) => format!("{}, {rate}", human_size(bytes as i64)),
+            None => human_size(bytes as i64),
         },
-    )
-    .size(rem(16.0))
-    .flex_shrink_0()
+    }
 }
 
-/// Coarse time remaining; seconds only near the end.
-fn eta(secs: f64) -> String {
-    let s = secs.ceil() as u64;
-    match s {
-        0..60 => format!("{s}s left"),
-        60..3600 => format!("{} min left", s.div_ceil(60)),
-        _ => format!("{}h {}m left", s / 3600, s % 3600 / 60),
+/// What a finished job did, and how long it took.
+fn outcome(job: &Job) -> (String, String) {
+    let time = human_duration(job.elapsed_ms);
+    if job.cancelled {
+        let what =
+            job.progress().share().map_or("Cancelled".into(), |share| format!("Cancelled at {}", percent(share)));
+        return (what, format!("after {time}"));
     }
+    let what = match (job.total, job.total_transfers) {
+        (1.., n) if n > 1 => format!("{}, {}", plural(n, "file"), human_size(job.total as i64)),
+        (1.., _) => human_size(job.total as i64),
+        _ if job.removed > 0 => format!("{} removed", job.removed),
+        // rclone counts nothing when it moves a whole folder in one server-side
+        // step, or when a copy finds nothing to send.
+        (0, 0) => match job.kind {
+            JobKind::Op(Operation::Move) => "Moved in place".into(),
+            JobKind::Op(Operation::Copy) | JobKind::Sync(SyncMode::Copy) => "Nothing to copy".into(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    };
+    let took = if what.is_empty() { format!("Took {time}") } else { format!("in {time}") };
+    (what, took)
 }
 
 /// "Copy gdrive → nas" across remotes, "Delete in nas" within one.
@@ -617,13 +592,6 @@ fn route(verb: &str, targets: &[JobTarget]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn eta_is_coarse() {
-        assert_eq!(eta(4.2), "5s left");
-        assert_eq!(eta(61.0), "2 min left");
-        assert_eq!(eta(3600.0 * 2.0 + 300.0), "2h 5m left");
-    }
 
     #[test]
     fn route_names_both_remotes_only_across_remotes() {

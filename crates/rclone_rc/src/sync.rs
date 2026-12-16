@@ -33,11 +33,6 @@ impl SyncMode {
             SyncMode::Bisync => "bisync",
         }
     }
-
-    /// Whether running it can delete or overwrite data (worth confirming first).
-    pub fn destructive(self) -> bool {
-        matches!(self, SyncMode::Mirror | SyncMode::Bisync)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

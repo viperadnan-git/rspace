@@ -12,4 +12,4 @@ mod render;
 pub(crate) mod settings;
 mod split;
 mod tabs;
-mod toasts;
+pub(crate) mod toasts;

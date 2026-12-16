@@ -8,23 +8,16 @@ impl Workspace {
     pub(crate) fn persist_pane_widths(&mut self, _: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let sidebar = f32::from(self.sidebar.read(cx).width());
         let dock = f32::from(self.dock.size);
-        let tasks = f32::from(self.tasks_dock.size);
         let (date, size) = {
             let e = self.explorer();
             let e = e.read(cx);
             (f32::from(e.col_date_width()), f32::from(e.col_size_width()))
         };
-        let unchanged = (
-            self.ui.sidebar_width,
-            self.ui.preview_width,
-            self.ui.tasks_height,
-            self.ui.col_date_width,
-            self.ui.col_size_width,
-        ) == (Some(sidebar), Some(dock), Some(tasks), Some(date), Some(size));
+        let unchanged = (self.ui.sidebar_width, self.ui.preview_width, self.ui.col_date_width, self.ui.col_size_width)
+            == (Some(sidebar), Some(dock), Some(date), Some(size));
         if !unchanged {
             self.ui.sidebar_width = Some(sidebar);
             self.ui.preview_width = Some(dock);
-            self.ui.tasks_height = Some(tasks);
             self.ui.col_date_width = Some(date);
             self.ui.col_size_width = Some(size);
             self.save_ui();

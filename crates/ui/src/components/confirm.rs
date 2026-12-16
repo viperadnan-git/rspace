@@ -3,26 +3,35 @@
 
 use gpui::{EventEmitter, FocusHandle, Focusable};
 
+use super::well::{WellRow, well};
 use super::*;
 
 actions!(confirm, [ConfirmAccept]);
 
 pub(crate) enum ConfirmEvent {
     Accepted,
+    /// The quiet button on the left ([`ConfirmModal::set_aside`]).
+    Aside,
     Dismissed,
 }
 
-/// One affected thing listed in the dialog: a file to delete, a task to stop.
-pub(crate) struct ConfirmItem {
-    pub(crate) icon: Option<&'static str>,
-    pub(crate) name: SharedString,
-    pub(crate) meta: SharedString,
-    /// Shown as a thin bar under the row (0..=1).
-    pub(crate) progress: Option<f32>,
+/// What a field's text means so far.
+#[derive(Debug, PartialEq)]
+pub(crate) enum FieldCheck {
+    Ok,
+    /// Not there yet, and nothing to complain about.
+    Incomplete,
+    Invalid(&'static str),
 }
 
-/// Rows listed before "and N more".
-const MAX_ITEMS: usize = 5;
+struct ConfirmField {
+    label: SharedString,
+    help: &'static str,
+    input: Entity<TextInput>,
+    check: Box<dyn Fn(&str) -> FieldCheck>,
+    /// It guards the action (typed name), so it follows what is affected.
+    guard: bool,
+}
 
 pub(crate) struct ConfirmModal {
     focus_handle: FocusHandle,
@@ -31,15 +40,15 @@ pub(crate) struct ConfirmModal {
     confirm_label: SharedString,
     danger: bool,
     badge: Option<(&'static str, u32)>,
-    items: Vec<ConfirmItem>,
+    rows: Vec<WellRow>,
     /// Label of the dismiss button; a custom one ("Keep running") is a real
     /// choice, so it gets a secondary button instead of a ghost one.
     keep: Option<SharedString>,
     focused: bool,
-    /// When set, accept stays disabled until the user types this exact text —
-    /// the guard for an irreversible whole-remote action.
-    require: Option<SharedString>,
-    input: Option<Entity<TextInput>>,
+    /// An alternative to going ahead, at the left of the footer.
+    aside: Option<SharedString>,
+    /// Accept stays disabled until its text checks out.
+    field: Option<ConfirmField>,
     _input_sub: Option<gpui::Subscription>,
 }
 
@@ -66,24 +75,30 @@ impl ConfirmModal {
             confirm_label: confirm_label.into(),
             danger,
             badge: None,
-            items: Vec::new(),
+            rows: Vec::new(),
             keep: None,
             focused: false,
-            require: None,
-            input: None,
+            aside: None,
+            field: None,
             _input_sub: None,
         }
     }
 
-    /// A tinted icon above the title.
+    /// A tinted icon beside the title.
     pub(crate) fn badge(mut self, icon: &'static str, color: u32) -> Self {
         self.badge = Some((icon, color));
         self
     }
 
-    pub(crate) fn items(mut self, items: Vec<ConfirmItem>) -> Self {
-        self.items = items;
+    /// What the action affects.
+    pub(crate) fn well(mut self, rows: Vec<WellRow>) -> Self {
+        self.rows = rows;
         self
+    }
+
+    /// Offer an alternative beside the footer's buttons; it emits [`ConfirmEvent::Aside`].
+    pub(crate) fn set_aside(&mut self, label: impl Into<SharedString>) {
+        self.aside = Some(label.into());
     }
 
     pub(crate) fn keep(mut self, label: impl Into<SharedString>) -> Self {
@@ -91,23 +106,46 @@ impl ConfirmModal {
         self
     }
 
-    /// Gate accept behind typing `text` verbatim.
-    pub(crate) fn require_text(mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
-        let text = text.into();
-        let input = cx.new(|cx| TextInput::new(cx, text.to_string()));
-        // Re-render as they type so the accept button unlocks on the match.
+    /// Ask for text in `input`, which the opener keeps to read on accept.
+    pub(crate) fn field(
+        mut self,
+        label: impl Into<SharedString>,
+        help: &'static str,
+        input: Entity<TextInput>,
+        check: impl Fn(&str) -> FieldCheck + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Re-render as they type so the accept button unlocks.
         self._input_sub = Some(cx.observe(&input, |_, _, cx| cx.notify()));
-        self.input = Some(input);
-        self.require = Some(text);
+        self.field = Some(ConfirmField { label: label.into(), help, input, check: Box::new(check), guard: false });
         self
     }
 
-    /// Whether accept is allowed — always, unless a typed confirmation is pending.
-    fn can_accept(&self, cx: &App) -> bool {
-        match (&self.require, &self.input) {
-            (Some(want), Some(input)) => input.read(cx).text().trim() == want.as_ref(),
-            _ => true,
+    /// Gate accept behind typing `text` verbatim, for an irreversible
+    /// whole-remote action, where one stray Return would erase everything.
+    pub(crate) fn require_text(
+        self,
+        text: impl Into<SharedString>,
+        help: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let text = text.into();
+        let input = cx.new(|cx| TextInput::new(cx, text.clone()));
+        let label = format!("Type {text} to confirm");
+        let check = move |typed: &str| if typed == text.as_ref() { FieldCheck::Ok } else { FieldCheck::Incomplete };
+        let mut this = self.field(label, help, input, check, cx);
+        if let Some(field) = &mut this.field {
+            field.guard = true;
         }
+        this
+    }
+
+    fn check(&self, cx: &App) -> FieldCheck {
+        self.field.as_ref().map_or(FieldCheck::Ok, |f| (f.check)(f.input.read(cx).text().trim()))
+    }
+
+    fn can_accept(&self, cx: &App) -> bool {
+        self.check(cx) == FieldCheck::Ok
     }
 
     fn accept(&mut self, _: &ConfirmAccept, _: &mut Window, cx: &mut Context<Self>) {
@@ -117,77 +155,47 @@ impl ConfirmModal {
     }
 }
 
-fn item_row(item: &ConfirmItem) -> impl IntoElement {
-    let row = h_flex()
-        .gap(rem(8.0))
-        .text_size(rem(13.0))
-        .when_some(item.icon, |el, icon| {
-            el.child(svg().path(icon).size(rem(14.0)).flex_shrink_0().text_color(rgb(FG_MUTED)))
-        })
-        .child(div().flex_1().min_w(px(0.0)).truncate().text_color(rgb(FG)).child(item.name.clone()))
-        .child(div().flex_shrink_0().text_xs().text_color(rgb(FG_MUTED)).child(item.meta.clone()));
-    match item.progress {
-        None => v_flex().h(rem(26.0)).px(rem(10.0)).justify_center().child(row),
-        Some(p) => v_flex().gap(rem(6.0)).px(rem(10.0)).py(rem(8.0)).child(row).child(
-            div()
-                .h(px(3.0))
-                .rounded(px(2.0))
-                .bg(rgba(SELECT))
-                .child(div().h_full().w(relative(p.clamp(0.0, 1.0))).rounded(px(2.0)).bg(rgb(ACCENT_TEXT))),
-        ),
-    }
-}
-
 impl Render for ConfirmModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        focus_once(&mut self.focused, &self.focus_handle, window, cx);
+        let focus = self.field.as_ref().map_or(self.focus_handle.clone(), |f| f.input.read(cx).focus_handle(cx));
+        focus_once(&mut self.focused, &focus, window, cx);
         let accept_style = if self.danger { ButtonStyle::Danger } else { ButtonStyle::Primary };
-        let can_accept = self.can_accept(cx);
+        let check = self.check(cx);
+        let can_accept = check == FieldCheck::Ok;
+        let error = match check {
+            FieldCheck::Invalid(why) => Some(why.into()),
+            _ => None,
+        };
+        let guard = self.field.as_ref().is_some_and(|f| f.guard);
+        let mut field =
+            self.field.as_ref().map(|f| form_field(&f.label, f.help, false, error, f.input.clone()).into_any_element());
         let (keep_label, keep_style) = match &self.keep {
             Some(label) => (label.clone(), ButtonStyle::Secondary),
             None => ("Cancel".into(), ButtonStyle::Ghost),
         };
-        let more = self.items.len().saturating_sub(MAX_ITEMS);
+        let before = if guard { None } else { field.take() };
         modal_card("confirm-card", self.title.clone(), &self.focus_handle, cx)
             .key_context("modal Confirm")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::accept))
             .w(rem(380.0))
             .gap(rem(16.0))
-            .child(dialog_head(self.badge, self.title.clone(), self.items.is_empty().then(|| self.message.clone())))
-            .when(!self.items.is_empty(), |el| {
-                el.child(
-                    v_flex()
-                        .py(rem(4.0))
-                        .rounded_md()
-                        .bg(rgb(CANVAS))
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .children(self.items.iter().take(MAX_ITEMS).map(item_row))
-                        .when(more > 0, |el| {
-                            el.child(
-                                div()
-                                    .h(rem(26.0))
-                                    .px(rem(10.0))
-                                    .flex()
-                                    .items_center()
-                                    .text_xs()
-                                    .text_color(rgb(FG_MUTED))
-                                    .child(format!("and {more} more")),
-                            )
-                        }),
-                )
-                .child(dialog_text(self.message.clone()))
-            })
-            .when_some(self.require.clone().zip(self.input.clone()), |el, (want, input)| {
-                el.child(form_field(&format!("Type \u{201c}{want}\u{201d} to confirm"), "", false, None, input))
-            })
+            .child(dialog_head(self.badge, self.title.clone(), Some(self.message.clone())))
+            .children(before)
+            .when(!self.rows.is_empty(), |el| el.child(well(&self.rows)))
+            .children(field)
             .child(
                 h_flex()
                     .w_full()
-                    .pt(rem(4.0))
-                    .justify_end()
                     .gap(rem(8.0))
+                    .when_some(self.aside.clone(), |el, label| {
+                        el.child(
+                            Button::new("confirm-aside", label, ButtonStyle::Ghost)
+                                .tight()
+                                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ConfirmEvent::Aside))),
+                        )
+                    })
+                    .child(div().flex_1())
                     .child(
                         Button::new("confirm-cancel", keep_label, keep_style)
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ConfirmEvent::Dismissed))),

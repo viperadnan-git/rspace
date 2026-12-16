@@ -85,7 +85,7 @@ impl TransferMode {
     }
 }
 
-use crate::ops::{ArgValue, Operation, basename, fs_split, join, split_parent, transfer};
+use crate::ops::{ArgValue, Operation, basename, fs_split, join, transfer};
 
 /// Bridge between the UI executor and the rclone daemon: RC calls run on the
 /// tokio runtime, results return over a oneshot the UI awaits. Cloneable.
@@ -421,24 +421,6 @@ impl Service {
         self.submit(method, params, group).await
     }
 
-    pub async fn move_to(
-        &self,
-        remote: String,
-        from: String,
-        new_name: String,
-        is_dir: bool,
-        group: String,
-    ) -> Result<u64, ServiceError> {
-        let args = vec![ArgValue::Path { remote, path: from, is_dir }, ArgValue::Name(new_name)];
-        self.run_operation(Operation::Rename, args, group).await
-    }
-
-    pub async fn mkdir(&self, remote: String, path: String, group: String) -> Result<u64, ServiceError> {
-        let (parent, name) = split_parent(&path);
-        let args = vec![ArgValue::Path { remote, path: parent, is_dir: true }, ArgValue::Name(name)];
-        self.run_operation(Operation::MakeDir, args, group).await
-    }
-
     pub async fn upload(
         &self,
         local: String,
@@ -480,10 +462,12 @@ impl Service {
     }
 
     /// Copy a single file to the local directory `dir`, keeping its name;
-    /// waits for it, unlike the tracked [`Service::download`].
+    /// waits for it, unlike the tracked [`Service::download`]. Dropping the
+    /// future stops the copy: rclone ends a synchronous call with its client.
     pub async fn fetch_to(&self, remote: &str, path: &str, dir: &std::path::Path) -> Result<PathBuf, ServiceError> {
         let (method, params) = transfer(false, (&format!("{remote}:"), path, false), ("", &dir.to_string_lossy()));
-        self.query(method, params).await?;
+        self.run_cancellable(move |c| async move { c.call_backend::<serde_json::Value>(method, &params).await })
+            .await?;
         Ok(dir.join(basename(path)))
     }
 
@@ -583,13 +567,6 @@ impl Service {
             self.query("operations/mkdir", serde_json::json!({ "fs": dst, "remote": "" })).await?;
         }
         self.run(move |c| async move { c.call_async(method, params, &group).await }).await
-    }
-
-    /// Permanently delete `remote:path` as an async job. `is_dir` (from rclone's
-    /// own listing) picks `purge` for a directory vs `deletefile` for a file.
-    pub async fn delete(&self, remote: String, path: String, is_dir: bool, group: String) -> Result<u64, ServiceError> {
-        let args = vec![ArgValue::Path { remote, path, is_dir }];
-        self.run_operation(Operation::Delete, args, group).await
     }
 
     pub async fn job_status(&self, jobid: u64) -> Result<JobStatus, ServiceError> {

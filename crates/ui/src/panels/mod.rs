@@ -13,7 +13,7 @@ pub(crate) fn custom_mib(rate: Option<&str>) -> Option<u64> {
 }
 
 /// How a limit reads in the UI: its preset label, else "{n} MiB/s".
-fn bw_label(rate: &str) -> String {
+pub(crate) fn bw_label(rate: &str) -> String {
     match (BANDWIDTH.iter().find(|(preset, _)| *preset == Some(rate)), custom_mib(Some(rate))) {
         (Some((_, label)), _) => label.to_string(),
         (None, Some(mib)) => format!("{mib} MiB/s"),

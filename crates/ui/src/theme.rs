@@ -3,11 +3,12 @@
 //! "Graphite": neutral grays with one blue accent, every pair checked for WCAG
 //! contrast on each surface it appears on (text 7:1, secondary and accent text
 //! 4.5:1, control borders and focus 3:1). Elevation ladder: chrome/panels
-//! darkest, the file-list canvas above it, modals/popovers lightest.
+//! darkest, the file-list canvas above it, popovers lightest. Dialogs and toasts
+//! share the canvas, set apart by their outline and shadow.
 
 pub const INSET: u32 = 0x161719; // chrome, panels
-pub const CANVAS: u32 = 0x1f2023; // file list, window root
-pub const ELEVATED: u32 = 0x2d2e30; // modals, popovers, menus
+pub const CANVAS: u32 = 0x1f2023; // file list, window root, dialogs, toasts
+pub const ELEVATED: u32 = 0x2d2e30; // popovers, menus
 
 /// Panel edges and card outlines.
 pub const BORDER: u32 = 0x454649;
@@ -35,6 +36,9 @@ pub const SUCCESS: u32 = 0x5cb572;
 pub const WARNING: u32 = 0xcb9b42;
 /// Danger as text/icon.
 pub const DANGER: u32 = 0xf87f71;
+/// The Tasks strip's fill, from its start to its leading edge.
+pub const PROGRESS_WASH: u32 = 0x64a3ff12;
+pub const PROGRESS_WASH_EDGE: u32 = 0x64a3ff4d;
 /// Translucent danger wash behind a failed row or error block.
 pub const DANGER_SOFT: u32 = 0xf87f711f;
 /// Danger fill for destructive buttons; carries white text.
@@ -108,14 +112,11 @@ pub const SIDEBAR_RAIL_W: f32 = 44.0;
 pub const PREVIEW_W: f32 = 260.0;
 pub const PREVIEW_MIN: f32 = 220.0;
 pub const PREVIEW_MAX: f32 = 640.0;
-/// The bottom Tasks dock: default fits its header, both group labels and four rows.
-pub const TASKS_H: f32 = 292.0;
-pub const TASKS_MIN: f32 = 120.0;
-pub const TASK_ROW_H: f32 = 48.0;
-/// A Tasks section label ("Running", "Finished").
-pub const TASK_LABEL_H: f32 = 28.0;
-/// Below this pane width the Tasks rows fold amount and rate into the progress column.
-pub const TASKS_WIDE_MIN: f32 = 740.0;
+pub const TASK_ROW_H: f32 = 52.0;
+/// A Tasks group label ("Running", "Failed", "Finished").
+pub const TASK_LABEL_H: f32 = 40.0;
+/// Below this window width the Tasks dialog tightens and its rows drop the amount and speed.
+pub const TASKS_WIDE_MIN: f32 = 800.0;
 pub const SIDEBAR_MAX: f32 = 480.0;
 pub const RESIZE_HANDLE_W: f32 = 6.0;
 /// Min/max width fraction of the left pane in a split.

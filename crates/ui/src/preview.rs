@@ -257,7 +257,7 @@ impl PreviewPane {
             let (method, params) = InfoOp::Size.build(&args)?;
             match InfoOp::Size.parse(&service.query(method, params).await.ok()?)? {
                 InfoResult::Size { count, bytes } => {
-                    Some((format!("{count} items \u{b7} {}", human_size(bytes)), None))
+                    Some((format!("{} \u{b7} {}", plural(count as u64, "item"), human_size(bytes)), None))
                 }
                 _ => None,
             }
@@ -613,26 +613,35 @@ impl Workspace {
             return;
         }
         if entry.size as u64 > QUICK_LOOK_MAX {
-            self.toast(
-                format!("{} is too large to fetch for Quick Look; mount the remote instead", entry.name),
-                false,
-                cx,
-            );
+            let body = ToastBody::notice(format!("{} is too large for Quick Look", entry.name))
+                .detail("Mount the remote to preview it.");
+            self.toast(body, cx);
             return;
         }
         // ponytail: fetched copies are left for the OS to clear from $TMPDIR.
         let dir = std::env::temp_dir().join("rspace-quicklook");
-        self.toast(format!("Fetching {} for Quick Look\u{2026}", entry.name), false, cx);
+        let fetching = format!("Fetching {}\u{2026}", entry.name);
+        let fetching = move || ToastBody::working(fetching.clone()).detail("For Quick Look");
+        let toast = self.toast(fetching(), cx);
         let service = self.app.service.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             let res = service.fetch_to(&remote, &entry.path, &dir).await;
             this.update_in(cx, |this, window, cx| match res {
-                Ok(local) => window.preview_file(&local, &QuickLook),
-                Err(e) => this.toast(format!("Quick Look failed: {e}"), true, cx),
+                Ok(local) => {
+                    window.preview_file(&local, &QuickLook);
+                    this.toasts.update(cx, |t, cx| t.dismiss(toast, cx));
+                }
+                Err(e) => {
+                    let title = format!("Couldn\u{2019}t fetch {}", entry.name);
+                    this.resolve_toast(toast, ToastBody::failed(title).detail(e.to_string()), cx);
+                }
             })
             .ok();
-        })
-        .detach();
+        });
+        // The button owns the fetch; dropping it stops the copy.
+        let task = std::cell::Cell::new(Some(task));
+        let cancel = move |_: &mut Window, _: &mut App| drop(task.take());
+        self.resolve_toast(toast, fetching().action("Cancel", cancel), cx);
     }
 
     /// Open the preview panel and show the current entry.

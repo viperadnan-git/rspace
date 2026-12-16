@@ -33,6 +33,8 @@ pub enum ArgKind {
     Remote,
     /// Free text (no completion), e.g. a new folder or rename name.
     Name,
+    /// A web address ([`is_web_url`]), typed in full.
+    Url,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -49,13 +51,27 @@ const TRANSFER_ARGS: &[ArgSpec] = &[arg(ArgKind::SourcePath, "Source"), arg(ArgK
 const DELETE_ARGS: &[ArgSpec] = &[arg(ArgKind::SourcePath, "Target")];
 const MKDIR_ARGS: &[ArgSpec] = &[arg(ArgKind::DestDir, "In"), arg(ArgKind::Name, "Folder name")];
 const RENAME_ARGS: &[ArgSpec] = &[arg(ArgKind::SourcePath, "Target"), arg(ArgKind::Name, "New name")];
-const COPYURL_ARGS: &[ArgSpec] = &[arg(ArgKind::Name, "URL"), arg(ArgKind::DestDir, "Destination")];
+const COPYURL_ARGS: &[ArgSpec] = &[arg(ArgKind::Url, "URL"), arg(ArgKind::DestDir, "Destination")];
 const SETTIER_ARGS: &[ArgSpec] = &[arg(ArgKind::SourcePath, "Target"), arg(ArgKind::Name, "Tier")];
 
 #[derive(Debug, Clone)]
 pub enum ArgValue {
     Path { remote: String, path: String, is_dir: bool },
     Name(String),
+}
+
+/// A `remote:path` that an operation reads or changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    pub remote: String,
+    pub path: String,
+    pub is_dir: bool,
+}
+
+impl Endpoint {
+    fn location(&self) -> String {
+        format!("{}:{}", self.remote, self.path)
+    }
 }
 
 impl Operation {
@@ -70,7 +86,7 @@ impl Operation {
             Operation::Rmdirs => "Remove Empty Folders",
             Operation::MakeDir => "New Folder",
             Operation::Rename => "Rename",
-            Operation::CopyUrl => "Copy URL",
+            Operation::CopyUrl => "Copy from URL",
             Operation::SetTier => "Set Tier",
         }
     }
@@ -97,8 +113,7 @@ impl Operation {
 
     /// Removes or destroys data — the UI should confirm before running.
     /// `Sync` is `sync/sync`, which deletes everything at the destination that
-    /// isn't in the source; the parallel [`crate::SyncMode::Mirror`] registry
-    /// reports the same call destructive.
+    /// isn't in the source.
     pub fn destructive(self) -> bool {
         matches!(self, Operation::Delete | Operation::Cleanup | Operation::Sync | Operation::Rmdir | Operation::Rmdirs)
     }
@@ -111,16 +126,66 @@ impl Operation {
             (Operation::Move, false) => "moveto",
             (Operation::Sync, _) => "sync",
             (Operation::Delete, true) => "purge",
-            (Operation::Delete, false) => "delete",
+            (Operation::Delete, false) => "deletefile",
             (Operation::Cleanup, _) => "cleanup",
             (Operation::Rmdir, _) => "rmdir",
             (Operation::Rmdirs, _) => "rmdirs",
             (Operation::MakeDir, _) => "mkdir",
             (Operation::Rename, true) => "move",
             (Operation::Rename, false) => "moveto",
-            (Operation::CopyUrl, _) => "copyurl",
+            (Operation::CopyUrl, _) => "copyurl --auto-filename --no-clobber",
             (Operation::SetTier, _) => "settier",
         }
+    }
+
+    /// What running with `args` touches, source first: a transfer ends at the item
+    /// it creates, not at the folder picked for it. `None` if `args` don't fit.
+    pub fn endpoints(self, args: &[ArgValue]) -> Option<Vec<Endpoint>> {
+        let at = |remote: &str, path: String, is_dir| Endpoint { remote: remote.to_string(), path, is_dir };
+        Some(match (self, args) {
+            (Operation::Copy | Operation::Move, [src, dst]) => {
+                let (sr, sp, is_dir) = src.as_path()?;
+                let (dr, dd, _) = dst.as_path()?;
+                // A whole remote has no name: its contents land in the folder itself.
+                let to = if is_root(sp) { dd.to_string() } else { join(dd, &basename(sp)) };
+                vec![at(sr, sp.to_string(), is_dir), at(dr, to, is_dir)]
+            }
+            (Operation::Sync, [src, dst]) => {
+                let (sr, sp, _) = src.as_path()?;
+                let (dr, dp, _) = dst.as_path()?;
+                vec![at(sr, sp.to_string(), true), at(dr, dp.to_string(), true)]
+            }
+            (Operation::Cleanup, [target]) => {
+                let (r, p, is_dir) = target.as_path()?;
+                // rclone cleans up a directory (and 500s on a file).
+                vec![at(r, if is_dir { p.to_string() } else { split_parent(p).0 }, true)]
+            }
+            (Operation::Delete | Operation::Rmdir | Operation::Rmdirs, [target])
+            | (Operation::SetTier, [target, _])
+            | (Operation::CopyUrl, [_, target]) => {
+                let (r, p, is_dir) = target.as_path()?;
+                vec![at(r, p.to_string(), is_dir)]
+            }
+            (Operation::MakeDir, [dir, name]) => {
+                let (r, p, _) = dir.as_path()?;
+                vec![at(r, join(p, name.as_name()?), true)]
+            }
+            (Operation::Rename, [target, name]) => {
+                let (r, p, is_dir) = target.as_path()?;
+                vec![at(r, p.to_string(), is_dir), at(r, join(&split_parent(p).0, name.as_name()?), is_dir)]
+            }
+            _ => return None,
+        })
+    }
+
+    /// The operands of the equivalent rclone command, after [`Self::cli_verb`].
+    pub fn cli_operands(self, args: &[ArgValue]) -> Option<Vec<String>> {
+        let mut operands = match (self, args) {
+            (Operation::CopyUrl, [text, _]) | (Operation::SetTier, [_, text]) => vec![text.as_name()?.to_string()],
+            _ => Vec::new(),
+        };
+        operands.extend(self.endpoints(args)?.iter().map(Endpoint::location));
+        Some(operands)
     }
 
     /// Build the rclone rc `(method, params)` for `args`, or `None` if `args`
@@ -159,11 +224,8 @@ impl Operation {
                 })
             }
             Operation::Cleanup => {
-                let [target] = args else { return None };
-                let (r, p, is_dir) = target.as_path()?;
-                // `fs` must be a directory (rclone 500s on a file).
-                let dir = if is_dir { p.to_string() } else { split_parent(p).0 };
-                Some(("operations/cleanup", json!({ "fs": format!("{r}:{dir}") })))
+                let ends = self.endpoints(args)?;
+                Some(("operations/cleanup", json!({ "fs": ends.first()?.location() })))
             }
             Operation::Rmdir => {
                 let [target] = args else { return None };
@@ -176,26 +238,25 @@ impl Operation {
                 Some(("operations/rmdirs", fs_remote(r, p)))
             }
             Operation::MakeDir => {
-                let [dir, name] = args else { return None };
-                let (r, p, _) = dir.as_path()?;
-                Some(("operations/mkdir", fs_remote(r, &join(p, name.as_name()?))))
+                let ends = self.endpoints(args)?;
+                let dir = ends.first()?;
+                Some(("operations/mkdir", fs_remote(&dir.remote, &dir.path)))
             }
             Operation::Rename => {
-                let [target, name] = args else { return None };
-                let (r, p, is_dir) = target.as_path()?;
-                let dst = join(&split_parent(p).0, name.as_name()?);
-                Some(if is_dir {
+                let ends = self.endpoints(args)?;
+                let [from, to] = ends.as_slice() else { return None };
+                Some(if from.is_dir {
                     (
                         "sync/move",
-                        json!({ "srcFs": format!("{r}:{p}"), "dstFs": format!("{r}:{dst}"), "createEmptySrcDirs": true, "deleteEmptySrcDirs": true }),
+                        json!({ "srcFs": from.location(), "dstFs": to.location(), "createEmptySrcDirs": true, "deleteEmptySrcDirs": true }),
                     )
                 } else {
                     // Keeps movefile where its siblings use the listing-based
                     // `only_file` workaround: the sync engine preserves names, so
                     // it cannot express a rename. Renaming therefore still needs
                     // NewObject, and fails where that can't resolve (some WebDAV servers).
-                    let (src_fs, src_leaf) = fs_leaf(r, p);
-                    let (dst_fs, dst_leaf) = fs_leaf(r, &dst);
+                    let (src_fs, src_leaf) = fs_leaf(&from.remote, &from.path);
+                    let (dst_fs, dst_leaf) = fs_leaf(&to.remote, &to.path);
                     (
                         "operations/movefile",
                         json!({ "srcFs": src_fs, "srcRemote": src_leaf, "dstFs": dst_fs, "dstRemote": dst_leaf }),
@@ -204,11 +265,20 @@ impl Operation {
             }
             Operation::CopyUrl => {
                 let [url, dst] = args else { return None };
-                let url = url.as_name()?;
+                let url = url.as_name().filter(|url| is_web_url(url))?;
                 let (r, d, _) = dst.as_path()?;
-                // `autoFilename` overwrites `remote` with the URL's basename,
-                // so the destination folder belongs in `fs`.
-                Some(("operations/copyurl", json!({ "url": url, "fs": format!("{r}:{d}"), "autoFilename": true })))
+                // `autoFilename` replaces `remote` (still required) with the file's
+                // name, so the destination folder belongs in `fs`.
+                Some((
+                    "operations/copyurl",
+                    json!({
+                        "url": url,
+                        "fs": format!("{r}:{d}"),
+                        "remote": "",
+                        "autoFilename": true,
+                        "noClobber": true,
+                    }),
+                ))
             }
             Operation::SetTier => {
                 let [target, tier] = args else { return None };
@@ -225,6 +295,14 @@ impl Operation {
             }
         }
     }
+}
+
+/// Whether `text` is a whole web address that `copyurl` can fetch.
+pub fn is_web_url(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    ["https://", "http://"].iter().find_map(|s| lower.strip_prefix(s)).is_some_and(|rest| {
+        !rest.is_empty() && !rest.starts_with(['/', '?', '#', ':']) && !rest.contains(char::is_whitespace)
+    })
 }
 
 impl ArgValue {
@@ -463,6 +541,41 @@ mod tests {
         assert_eq!(only_file("a[1].txt"), "/a\\[1\\].txt");
         assert_eq!(only_file("b*?{x}.mkv"), "/b\\*\\?\\{x\\}.mkv");
         assert_eq!(only_file("back\\slash"), "/back\\\\slash");
+    }
+
+    #[test]
+    fn commands_name_what_is_really_touched() {
+        let path = |path: &str, is_dir| ArgValue::Path { remote: "r".into(), path: path.into(), is_dir };
+        let name = |s: &str| ArgValue::Name(s.into());
+        let cases = [
+            (Operation::Copy, vec![path("x/a.txt", false), path("y", true)], "copyto r:x/a.txt r:y/a.txt"),
+            (Operation::Move, vec![path("x/d", true), path("", true)], "move r:x/d r:d"),
+            (Operation::Copy, vec![path("", true), path("y", true)], "copy r: r:y"),
+            (Operation::Sync, vec![path("x", true), path("y", true)], "sync r:x r:y"),
+            (Operation::Rename, vec![path("x/a", false), name("b")], "moveto r:x/a r:x/b"),
+            (Operation::MakeDir, vec![path("x", true), name("new")], "mkdir r:x/new"),
+            (Operation::Delete, vec![path("x/a", false)], "deletefile r:x/a"),
+            (Operation::Cleanup, vec![path("x/a", false)], "cleanup r:x"),
+            (Operation::SetTier, vec![path("x/a", false), name("Cool")], "settier Cool r:x/a"),
+        ];
+        for (op, args, command) in cases {
+            let is_dir = op.endpoints(&args).unwrap()[0].is_dir;
+            assert_eq!(format!("{} {}", op.cli_verb(is_dir), op.cli_operands(&args).unwrap().join(" ")), command);
+        }
+    }
+
+    #[test]
+    fn copy_url_takes_only_web_addresses() {
+        let build = |url: &str| {
+            let dir = ArgValue::Path { remote: "r".into(), path: "d".into(), is_dir: true };
+            Operation::CopyUrl.build(&[ArgValue::Name(url.into()), dir])
+        };
+        for url in ["https://x.com/a.zip", "HTTP://nas.local:80/f?x=1", "https://[::1]/f"] {
+            assert!(build(url).is_some(), "{url}");
+        }
+        for url in ["", "https://", "x.com/a.zip", "ftp://x.com/a", "https:///a", "https://x.com/a b"] {
+            assert!(build(url).is_none(), "{url}");
+        }
     }
 
     #[test]

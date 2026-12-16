@@ -92,12 +92,17 @@ pub(crate) fn binding(keystrokes: &str, action: impl Action, context: Option<&st
     KeyBinding::load(keystrokes, Box::new(action), predicate, false, None, cx).expect("valid keystroke")
 }
 
+/// The Tasks dialog is a modal, so shortcuts it shares with the workspace name it.
+const WS_OR_TASKS: &str = "(Workspace && !modal) || Tasks";
+const LIST_OR_TASKS: &str = "(Workspace && !modal && !TextInput) || Tasks";
+
 /// Every command, in reference-display order. Faithful port of the former
 /// `bootstrap::bind_keys` table, enriched with labels/categories.
 pub(crate) fn commands(cx: &App) -> Vec<Command> {
     // Navigation/mutation are inert while a dialog owns the keyboard.
     let ws = Some("Workspace && !modal && !TextInput");
     let ws_modal = Some("Workspace && !modal");
+    let ws_tasks = Some(WS_OR_TASKS);
     let mut v = vec![
         // General
         cmd(Category::General, "Command palette", &["secondary-k"], TogglePalette, Some("Workspace"), false, cx),
@@ -133,7 +138,7 @@ pub(crate) fn commands(cx: &App) -> Vec<Command> {
         // Selection
         cmd(Category::Selection, "Select next", &["down", "j", "shift-down", "shift-j"], SelectNext, ws, false, cx),
         cmd(Category::Selection, "Select previous", &["up", "k", "shift-up", "shift-k"], SelectPrev, ws, false, cx),
-        cmd(Category::Selection, "Select all", &["secondary-a"], SelectAll, ws, true, cx),
+        cmd(Category::Selection, "Select all", &["secondary-a"], SelectAll, Some(LIST_OR_TASKS), true, cx),
         // File
         cmd(Category::File, "Copy", &["secondary-c"], CopyEntry, ws, false, cx),
         cmd(Category::File, "Cut", &["secondary-x"], CutEntry, ws, false, cx),
@@ -147,12 +152,12 @@ pub(crate) fn commands(cx: &App) -> Vec<Command> {
         cmd(Category::View, "Toggle preview", &["space"], TogglePreview, ws, true, cx),
         cmd(Category::View, "Quick Look", &["shift-space"], QuickLook, ws, true, cx),
         cmd(Category::View, "Toggle split", &["secondary-\\"], ToggleSplit, ws_modal, true, cx),
-        cmd(Category::View, "Toggle tasks panel", &["secondary-t"], ToggleTasks, ws_modal, true, cx),
+        cmd(Category::View, "Toggle tasks", &["secondary-t"], ToggleTasks, ws_tasks, true, cx),
         cmd(Category::View, "Toggle sync panel", &["secondary-y"], ToggleSync, ws_modal, true, cx),
         cmd(Category::View, "Toggle search", &["secondary-f"], ToggleSearch, ws_modal, false, cx),
-        cmd(Category::View, "Zoom in", &["secondary-=", "secondary-+"], ZoomIn, ws_modal, false, cx),
-        cmd(Category::View, "Zoom out", &["secondary--"], ZoomOut, ws_modal, false, cx),
-        cmd(Category::View, "Reset zoom", &["secondary-0"], ZoomReset, ws_modal, false, cx),
+        cmd(Category::View, "Zoom in", &["secondary-=", "secondary-+"], ZoomIn, ws_tasks, false, cx),
+        cmd(Category::View, "Zoom out", &["secondary--"], ZoomOut, ws_tasks, false, cx),
+        cmd(Category::View, "Reset zoom", &["secondary-0"], ZoomReset, ws_tasks, false, cx),
         // Window
         cmd(Category::Window, "Toggle fullscreen", &["ctrl-cmd-f", "f11"], ToggleFullscreen, None, true, cx),
         cmd(Category::Window, "Zoom window", &[], Zoom, None, true, cx),
@@ -190,4 +195,26 @@ pub(crate) fn commands(cx: &App) -> Vec<Command> {
         cmd(Category::Window, "Minimize", &[], Minimize, None, true, cx)
     });
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::KeyContext;
+
+    use super::*;
+
+    #[test]
+    fn tasks_dialog_keeps_only_the_shortcuts_that_name_it() {
+        let active = |predicate: &str, stack: &[&str]| {
+            let stack: Vec<KeyContext> = stack.iter().map(|c| KeyContext::parse(c).unwrap()).collect();
+            KeyBindingContextPredicate::parse(predicate).unwrap().depth_of(&stack).is_some()
+        };
+        let tasks = ["Workspace", "modal Tasks"];
+        for shared in [WS_OR_TASKS, LIST_OR_TASKS] {
+            assert!(active(shared, &tasks));
+            assert!(active(shared, &["Workspace", "Explorer"]));
+            assert!(!active(shared, &["Workspace", "modal Confirm"]));
+        }
+        assert!(!active("Workspace && !modal && !TextInput", &tasks));
+    }
 }

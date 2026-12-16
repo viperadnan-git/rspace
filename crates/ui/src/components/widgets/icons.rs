@@ -1,15 +1,20 @@
 //! Icon glyph resolution: file/folder icons and the rclone-backend brand map.
 
-use gpui::{prelude::*, rgb, svg};
+use gpui::{Svg, prelude::*, rgb, svg};
 
 use crate::theme::*;
 
 use super::rem;
 
+/// An icon at a fixed size that its row can't squeeze.
+pub fn glyph(path: &'static str, size: f32, color: u32) -> Svg {
+    svg().path(path).size(rem(size)).flex_shrink_0().text_color(rgb(color))
+}
+
 /// Folders in accent, files in muted gray with a glyph for their kind.
 pub fn file_icon(name: &str, is_dir: bool) -> impl IntoElement {
     let (path, color) = if is_dir { ("icons/folder.svg", ACCENT_TEXT) } else { (kind_icon(name), FG_MUTED) };
-    svg().path(path).size(rem(15.0)).flex_shrink_0().text_color(rgb(color))
+    glyph(path, 15.0, color)
 }
 
 fn kind_icon(name: &str) -> &'static str {
