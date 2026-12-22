@@ -415,6 +415,8 @@ struct Workspace {
     startup_mounts_done: bool,
     /// The window was closed to the Dock or tray (see `background`).
     hidden: Option<background::Hidden>,
+    /// Quitting now could leave the app half replaced.
+    installing_update: bool,
     /// The single active modal overlay (palette, remote config, mount options,
     /// confirm). At most one is open; see [`ActiveModal`].
     modal: Option<ActiveModal>,
@@ -631,6 +633,7 @@ impl Workspace {
             mounts: HashMap::new(),
             startup_mounts_done: false,
             hidden: None,
+            installing_update: false,
             modal: None,
             prompt: None,
             prompt_sub: None,

@@ -13,6 +13,8 @@ const QUIT_DELAY: Duration = Duration::from_secs(5);
 pub(crate) struct Hidden {
     /// Failed tasks at that point: already seen, so they don't hold the app open.
     failed_before: usize,
+    /// Failed mounts at that point, likewise; one tried again counts anew.
+    failed_mounts: HashSet<String>,
     /// Quits after [`QUIT_DELAY`]; dropped, and so cancelled, when work appears.
     quit: Option<gpui::Task<()>>,
 }
@@ -27,13 +29,31 @@ struct Tasks {
 
 /// Whether closing the window should leave the app running. A failed mount is
 /// nothing to keep up.
-fn has_work(running: usize, mounts: &HashMap<String, MountState>) -> bool {
-    running > 0 || mounts.values().any(|m| !matches!(m, MountState::Failed(_)))
+fn has_work(running: usize, installing: bool, mounts: &HashMap<String, MountState>) -> bool {
+    running > 0 || installing || mounts.values().any(|m| !matches!(m, MountState::Failed(_)))
 }
 
-/// Whether a hidden app has nothing left to do or to report.
-fn is_idle(tasks: Tasks, mounts: &HashMap<String, MountState>) -> bool {
-    tasks == Tasks::default() && mounts.is_empty()
+/// Whether a hidden app has nothing left to do or to report, given the failed
+/// mounts already seen.
+fn is_idle(tasks: Tasks, installing: bool, mounts: &HashMap<String, MountState>, seen: &HashSet<String>) -> bool {
+    tasks == Tasks::default() && !installing && mounts.keys().all(|name| seen.contains(name))
+}
+
+/// Quit a hidden app that is done, unless its window turns out to be on screen: a
+/// window manager may ignore the request to minimize it, and macOS can show it
+/// again without activating it.
+fn quit_if_hidden(cx: &mut App) {
+    let mut shown = false;
+    with_workspace(cx, |ws, window, cx| {
+        shown = window.is_visible() || window.is_window_active();
+        if shown {
+            ws.window_shown(cx);
+        }
+    });
+    if !shown {
+        tracing::info!("nothing left to do in the background; quitting");
+        quit(cx);
+    }
 }
 
 /// Dock menu: an action on a remote's mount.
@@ -76,10 +96,13 @@ impl Workspace {
     /// Settings › General. Returns whether the window was kept.
     pub(crate) fn keep_running_on_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let jobs = self.jobs.read(cx);
-        if !self.store.get().keep_running || !has_work(jobs.running_count(), &self.mounts) {
+        if !self.store.get().keep_running || !has_work(jobs.running_count(), self.installing_update, &self.mounts) {
             return false;
         }
-        self.hidden = Some(Hidden { failed_before: jobs.failed_count(), quit: None });
+        let failed_mounts =
+            self.mounts.iter().filter(|(_, m)| matches!(m, MountState::Failed(_))).map(|(name, _)| name.clone());
+        self.hidden =
+            Some(Hidden { failed_before: jobs.failed_count(), failed_mounts: failed_mounts.collect(), quit: None });
         self.save_ui();
         // The tray icon first: on Windows it is the only way back.
         self.background_changed(cx);
@@ -113,15 +136,14 @@ impl Workspace {
         let tasks = self.background_tasks(cx);
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         tray::sync(tray::Shown { mounts: self.listed_mounts(), tasks });
-        let idle = tasks.is_some_and(|t| is_idle(t, &self.mounts));
-        let Some(hidden) = &mut self.hidden else { return };
-        if !idle {
+        let (Some(hidden), Some(tasks)) = (&mut self.hidden, tasks) else { return };
+        hidden.failed_mounts.retain(|name| matches!(self.mounts.get(name), Some(MountState::Failed(_))));
+        if !is_idle(tasks, self.installing_update, &self.mounts, &hidden.failed_mounts) {
             hidden.quit = None;
         } else if hidden.quit.is_none() {
             hidden.quit = Some(cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(QUIT_DELAY).await;
-                tracing::info!("nothing left to do in the background; quitting");
-                cx.update(quit);
+                cx.update(quit_if_hidden);
             }));
         }
     }
@@ -414,17 +436,21 @@ mod tests {
 
     #[test]
     fn closing_keeps_running_only_with_work() {
-        assert!(!has_work(0, &mounts(None)));
-        assert!(has_work(1, &mounts(None)));
-        assert!(has_work(0, &mounts(Some(MountState::Mounted(0)))));
-        assert!(has_work(0, &mounts(Some(MountState::Mounting))));
-        assert!(!has_work(0, &mounts(Some(MountState::Failed("no".into())))));
-        assert!(has_work(1, &mounts(Some(MountState::Failed("no".into())))));
+        assert!(!has_work(0, false, &mounts(None)));
+        assert!(has_work(1, false, &mounts(None)));
+        assert!(has_work(0, false, &mounts(Some(MountState::Mounted(0)))));
+        assert!(has_work(0, false, &mounts(Some(MountState::Mounting))));
+        assert!(!has_work(0, false, &mounts(Some(MountState::Failed("no".into())))));
+        assert!(has_work(1, false, &mounts(Some(MountState::Failed("no".into())))));
+        assert!(has_work(0, true, &mounts(None)), "an update is being installed");
     }
 
     #[test]
     fn hidden_app_is_idle_only_with_nothing_to_do_or_report() {
-        let idle = |running, failed, state| is_idle(Tasks { running, failed }, &mounts(state));
+        let idle = |running, failed, state| is_idle(Tasks { running, failed }, false, &mounts(state), &HashSet::new());
+        let failed = || mounts(Some(MountState::Failed("no".into())));
+        assert!(is_idle(Tasks::default(), false, &failed(), &HashSet::from(["nas".to_string()])), "seen before");
+        assert!(!is_idle(Tasks::default(), true, &mounts(None), &HashSet::new()), "an update is being installed");
         assert!(idle(0, 0, None), "all done or cancelled");
         assert!(!idle(1, 0, None), "still running");
         assert!(!idle(0, 1, None), "a task failed");
