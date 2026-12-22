@@ -143,7 +143,7 @@ impl Workspace {
                     }))
                     .child(chip("bw-custom", "Custom", custom).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         let mib = this.settings.bwlimit_field.read(cx).value();
-                        this.set_bwlimit(Some(format!("{mib}M")), cx);
+                        this.set_bwlimit(Some(custom_rate(mib)), cx);
                     }))),
             )
             .when(custom, |el| el.child(self.settings.bwlimit_field.clone()))

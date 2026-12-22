@@ -254,10 +254,14 @@ fn bar() -> Div {
         .font_features(tabular_nums())
 }
 
-/// A cell and the popover opened from it, kept apart so the card doesn't take
-/// after the cell.
+/// A cell and the popover opening upward from its `corner` side, kept apart so
+/// the card doesn't take after the cell. The open-menu backdrop handles dismissal.
 fn cell_with_popover(cell: Stateful<Div>, corner: Anchor, card: Option<impl IntoElement>) -> Div {
-    div().relative().h_full().flex_shrink_0().child(cell).children(card.map(|card| popover_above(corner, card)))
+    div().relative().h_full().flex_shrink_0().child(cell).children(card.map(|card| {
+        let edge = div().absolute().top_0();
+        let edge = if corner == Anchor::BottomRight { edge.right_0() } else { edge.left_0() };
+        edge.child(popover_layer(corner, None, card))
+    }))
 }
 
 /// A flush, full-height status bar button; the caller draws the edge towards the count.
@@ -273,15 +277,6 @@ fn status_cell(id: &'static str) -> Stateful<Div> {
         .border_color(rgb(BORDER))
         .cursor_pointer()
         .hover(|s| s.bg(rgba(OVERLAY)))
-}
-
-/// A status-bar popover opening upward from its trigger's `corner` side, kept
-/// inside the window. The trigger must be `relative()`; the open-menu backdrop
-/// handles dismissal.
-fn popover_above(corner: Anchor, card: impl IntoElement) -> impl IntoElement {
-    let edge = div().absolute().top_0();
-    let edge = if corner == Anchor::BottomRight { edge.right_0() } else { edge.left_0() };
-    edge.child(popover_layer(corner, None, card))
 }
 
 #[cfg(test)]

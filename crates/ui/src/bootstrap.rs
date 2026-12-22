@@ -51,7 +51,6 @@ impl AssetSource for Assets {
             "scissors",
             "clipboard",
             "refresh",
-            "activity",
             "trash",
             "circle_check",
             "circle_alert",

@@ -75,7 +75,7 @@ impl NumberField {
         self.set(next, cx);
     }
 
-    fn commit(&mut self, _: &NumberCommit, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn commit(&mut self, _: &NumberCommit, _: &mut Window, cx: &mut Context<Self>) {
         let value = self.typed(cx);
         self.set(value, cx);
     }

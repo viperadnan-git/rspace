@@ -50,9 +50,7 @@ impl Workspace {
         matches!(self.menu, Some(ActiveMenu::SyncPopover))
     }
 
-    /// The elevated popover card: occludes content behind it and dismisses on an
-    /// outside mouse-down. Used both free-anchored (menus) and attached to a
-    /// trigger element (the status-bar daemon button).
+    /// The elevated popover card; occludes content behind it.
     pub(crate) fn popover_surface(&self, id: &'static str, items: Vec<AnyElement>) -> Stateful<Div> {
         v_flex().id(id).occlude().min_w(rem(180.0)).p_1().map(menu_chrome).text_color(rgb(FG)).children(items)
     }

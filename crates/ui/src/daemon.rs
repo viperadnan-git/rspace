@@ -43,6 +43,8 @@ impl RcHealth {
 /// At most one automatic restart per this long, so an rclone that keeps
 /// crashing isn't respawned nonstop.
 const AUTO_RESTART_EVERY: Duration = Duration::from_secs(60);
+/// [`AUTO_RESTART_EVERY`], as the user is told.
+pub(crate) const RESTARTS_SOON: &str = "rspace will restart it within a minute.";
 
 #[derive(Debug, PartialEq)]
 enum CrashStep {
@@ -146,9 +148,7 @@ impl DaemonStatus {
                 tracing::warn!("rclone daemon exited unexpectedly; restarting");
                 self.restart(true, cx);
             }
-            CrashStep::Tell => {
-                self.toast_down("rclone stopped again", "rspace will restart it within a minute.", "Restart now", cx)
-            }
+            CrashStep::Tell => self.toast_down("rclone stopped again", RESTARTS_SOON, "Restart now", cx),
             CrashStep::Wait => {}
         }
     }

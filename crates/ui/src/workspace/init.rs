@@ -46,7 +46,7 @@ impl Workspace {
         let bwlimit_field = cx.new(|cx| panels::custom_limit_field(custom_mib, cx));
         cx.subscribe(&bwlimit_field, |this, _, ev, cx| {
             let NumberFieldEvent::Changed(mib) = ev;
-            this.set_bwlimit(Some(format!("{mib}M")), cx);
+            this.set_bwlimit(Some(panels::custom_rate(*mib)), cx);
         })
         .detach();
         let (mount_size_field, mount_age_field) = panels::mount_limit_fields(&store.get().mount_defaults, cx);

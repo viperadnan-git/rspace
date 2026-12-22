@@ -1,4 +1,4 @@
-//! The one focusable primitive every menu renders through, so keyboard
+//! The focusable primitive context menus render through, so keyboard
 //! navigation belongs to the component (Zed's `ContextMenu`).
 //!
 //! Callers describe rows with [`MenuSpec`]; this owns the focus handle, the
@@ -37,19 +37,12 @@ pub(crate) enum MenuMark {
 
 impl MenuRow {
     fn is_item(&self) -> bool {
-        self.id().is_some()
-    }
-
-    fn id(&self) -> Option<&gpui::ElementId> {
-        match self {
-            MenuRow::Item { id, .. } => Some(id),
-            MenuRow::Separator => None,
-        }
+        matches!(self, MenuRow::Item { .. })
     }
 }
 
-/// A non-selectable block above the rows: what the menu acts on, or the
-/// daemon's status (with a coloured dot).
+/// A non-selectable block above the rows: what the menu acts on, or a
+/// mount's state (with a coloured dot).
 pub(crate) struct MenuHeader {
     pub(crate) dot: Option<u32>,
     pub(crate) title: SharedString,
@@ -303,7 +296,6 @@ impl Render for ContextMenu {
         let os = cx.platform_info().os;
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
-        let divider = || menu_divider().into_any_element();
         // A separator draws only between rows (never first, last, or doubled).
         let (mut any_row, mut pending_divider) = (false, false);
         for (index, row) in self.rows.iter().enumerate() {
@@ -311,7 +303,7 @@ impl Render for ContextMenu {
                 MenuRow::Separator => pending_divider = any_row,
                 MenuRow::Item { id, label, mark, danger, shortcut, action } => {
                     if std::mem::take(&mut pending_divider) {
-                        items.push(divider());
+                        items.push(menu_divider().into_any_element());
                     }
                     any_row = true;
                     let (text, icon_color) = if *danger { (DANGER, DANGER) } else { (FG, FG_MUTED) };

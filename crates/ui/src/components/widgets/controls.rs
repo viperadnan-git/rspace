@@ -366,6 +366,25 @@ pub fn switch<V: 'static>(
     }
 }
 
+/// The track that holds [`segment`]s.
+pub fn segment_track() -> gpui::Div {
+    h_flex().w_full().gap(px(2.0)).p(px(2.0)).rounded(rem(7.0)).bg(rgba(OVERLAY))
+}
+
+/// The box of one segment; the caller colors it.
+pub fn segment(id: impl Into<ElementId>, name: &'static str) -> gpui::Stateful<gpui::Div> {
+    h_flex()
+        .id(id)
+        .role(gpui::Role::RadioButton)
+        .aria_label(name)
+        .flex_1()
+        .h(rem(24.0))
+        .justify_center()
+        .rounded(rem(5.0))
+        .cursor_pointer()
+        .text_xs()
+}
+
 /// One choice of a few, as equal segments in a track (mode pickers). The
 /// chosen segment is a raised neutral chip, never accent.
 pub fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
@@ -375,29 +394,18 @@ pub fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
     on_pick: impl Fn(&mut V, T, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> gpui::Div {
-    h_flex().w_full().gap(px(2.0)).p(px(2.0)).rounded(rem(7.0)).bg(rgba(OVERLAY)).children(options.iter().map(
-        |&(value, label)| {
-            let on = value == chosen;
-            let pick = on_pick.clone();
-            h_flex()
-                .id(SharedString::from(format!("{id}-{label}")))
-                .role(gpui::Role::RadioButton)
-                .aria_label(label)
-                .flex_1()
-                .h(rem(24.0))
-                .justify_center()
-                .rounded(rem(5.0))
-                .cursor_pointer()
-                .text_xs()
-                .map(|el| {
-                    if on {
-                        el.bg(rgba(SELECT)).text_color(rgb(FG)).font_weight(FontWeight::MEDIUM)
-                    } else {
-                        el.text_color(rgb(FG_MUTED)).hover(|s| s.text_color(rgb(FG)))
-                    }
-                })
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, value, cx)))
-                .child(label)
-        },
-    ))
+    segment_track().children(options.iter().map(|&(value, label)| {
+        let on = value == chosen;
+        let pick = on_pick.clone();
+        segment(SharedString::from(format!("{id}-{label}")), label)
+            .map(|el| {
+                if on {
+                    el.bg(rgba(SELECT)).text_color(rgb(FG)).font_weight(FontWeight::MEDIUM)
+                } else {
+                    el.text_color(rgb(FG_MUTED)).hover(|s| s.text_color(rgb(FG)))
+                }
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, value, cx)))
+            .child(label)
+    }))
 }

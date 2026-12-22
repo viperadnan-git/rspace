@@ -12,6 +12,11 @@ pub(crate) fn custom_mib(rate: Option<&str>) -> Option<u64> {
     rate.strip_suffix('M')?.parse().ok()
 }
 
+/// The rate [`custom_mib`] reads back.
+pub(crate) fn custom_rate(mib: u64) -> String {
+    format!("{mib}M")
+}
+
 /// How a limit reads in the UI: its preset label, else "{n} MiB/s".
 pub(crate) fn bw_label(rate: &str) -> String {
     match (BANDWIDTH.iter().find(|(preset, _)| *preset == Some(rate)), custom_mib(Some(rate))) {

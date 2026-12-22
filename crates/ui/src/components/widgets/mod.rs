@@ -519,7 +519,7 @@ pub fn field_error(e: SharedString) -> Div {
         .text_xs()
         .line_height(rem(16.0))
         .text_color(rgb(DANGER))
-        .child(svg().path("icons/alert.svg").size(rem(12.0)).mt(rem(2.0)).flex_shrink_0().text_color(rgb(DANGER)))
+        .child(glyph("icons/alert.svg", 12.0, DANGER).mt(rem(2.0)))
         // Bare text in a row never shrinks, so it wouldn't wrap.
         .child(div().flex_1().min_w(px(0.0)).child(e))
 }

@@ -6,7 +6,7 @@ use gpui::{EventEmitter, FontWeight};
 
 use super::*;
 use crate::context_menu::{MenuCancel, MenuConfirm, MenuNext, MenuPrev, menu_divider, menu_row};
-use crate::daemon::DownCause;
+use crate::daemon::{DownCause, RESTARTS_SOON};
 use crate::number_field::NumberCommit;
 
 actions!(rc_menu, [ChoicePrev, ChoiceNext]);
@@ -30,7 +30,7 @@ impl RcState {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RcMenuEvent {
     Limit(Option<String>),
     Restart,
@@ -73,11 +73,11 @@ impl RcMenu {
     /// `mib`: what the custom field starts on.
     pub(crate) fn new(state: RcState, mib: u64, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| custom_limit_field(mib, cx));
-        // Enter is taken in `render`, so this is a step: live once custom is in force.
+        // While custom is only being chosen, a step isn't in force yet.
         cx.subscribe(&field, |this, _, ev, cx| {
             let NumberFieldEvent::Changed(mib) = ev;
-            if this.state.choice() == CUSTOM {
-                cx.emit(RcMenuEvent::Limit(Some(format!("{mib}M"))));
+            if !this.choosing {
+                cx.emit(RcMenuEvent::Limit(Some(custom_rate(*mib))));
             }
         })
         .detach();
@@ -152,15 +152,10 @@ impl RcMenu {
 
     /// Put the typed limit in force.
     fn set_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mib = self.field.update(cx, |field, cx| {
-            let mib = field.typed(cx);
-            field.set_value(mib, cx);
-            mib
-        });
         self.choosing = false;
         self.cursor = None;
         self.focus_handle.focus(window, cx);
-        cx.emit(RcMenuEvent::Limit(Some(format!("{mib}M"))));
+        self.field.update(cx, |field, cx| field.commit(&NumberCommit, window, cx));
         cx.notify();
     }
 
@@ -208,18 +203,9 @@ impl RcMenu {
         let labels = BANDWIDTH.iter().map(|(rate, label)| (rate.map_or("None", |r| r.trim_end_matches('M')), *label));
         let segments = labels.chain([("Custom", "Custom")]).enumerate().map(|(i, (label, name))| {
             let lit = (i == CUSTOM && self.choosing) || (on_row && self.cursor.unwrap_or(chosen) == i);
-            h_flex()
-                .id(("rc-limit", i))
-                .role(gpui::Role::RadioButton)
-                .aria_label(name)
+            segment(("rc-limit", i), name)
                 .aria_toggled((i == chosen).into())
-                .flex_1()
                 .when(i == CUSTOM, |el| el.flex_grow(1.35))
-                .h(rem(24.0))
-                .justify_center()
-                .rounded(rem(5.0))
-                .cursor_pointer()
-                .text_xs()
                 .map(|el| {
                     if i == chosen {
                         let fill = if lit { SELECT_HOVER } else { SELECT };
@@ -234,15 +220,10 @@ impl RcMenu {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.choose(i, window, cx)))
                 .child(label)
         });
-        let strip = h_flex()
+        let strip = segment_track()
             .id("rc-limits")
             .role(gpui::Role::RadioGroup)
             .aria_label("Speed limit")
-            .w_full()
-            .gap(px(2.0))
-            .p(px(2.0))
-            .rounded(rem(7.0))
-            .bg(rgba(OVERLAY))
             .debug_selector(|| "rc-segments".into())
             .children(segments);
         let unset = Some(self.field.read(cx).typed(cx)) != custom_mib(self.state.limit.as_deref());
@@ -281,9 +262,7 @@ impl RcMenu {
         let (text, down) = match &self.state.health {
             RcHealth::Up | RcHealth::Unknown => return None,
             RcHealth::Restarting => ("Your mounts come back when it\u{2019}s ready.", None),
-            RcHealth::Down(DownCause::Stopped, e) => {
-                ("rspace will restart it within a minute.", Some((e, "Restart now")))
-            }
+            RcHealth::Down(DownCause::Stopped, e) => (RESTARTS_SOON, Some((e, "Restart now"))),
             RcHealth::Down(DownCause::RestartFailed, e) => {
                 ("Files and mounts won\u{2019}t work until it\u{2019}s running.", Some((e, "Try again")))
             }
@@ -404,13 +383,7 @@ mod tests {
                 if let RcMenuEvent::Limit(rate) = event {
                     menu.update(cx, |menu, _| menu.state.limit = rate.clone());
                 }
-                log.borrow_mut().push(match event {
-                    RcMenuEvent::Limit(rate) => RcMenuEvent::Limit(rate.clone()),
-                    RcMenuEvent::CopyError(e) => RcMenuEvent::CopyError(e.clone()),
-                    RcMenuEvent::Restart => RcMenuEvent::Restart,
-                    RcMenuEvent::ShowLogs => RcMenuEvent::ShowLogs,
-                    RcMenuEvent::Dismiss => RcMenuEvent::Dismiss,
-                });
+                log.borrow_mut().push(event.clone());
             })
             .detach();
         });
