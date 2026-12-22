@@ -84,7 +84,7 @@ impl RemoteConfigModal {
             (_, 2) => "Sign in".into(),
             (true, 0) => "Choose storage".into(),
             (true, _) => "Settings".into(),
-            (false, _) => format!("Edit {}", self.name.read(cx).text()).into(),
+            (false, _) => format!("Edit {}", self.target(cx)).into(),
         };
         h_flex()
             .flex_shrink_0()
@@ -220,7 +220,7 @@ impl RemoteConfigModal {
     fn sign_in(&self, url: String, cx: &mut Context<Self>) -> impl IntoElement {
         let (open, copy) = (url.clone(), url.clone());
         let service = self.kind_title();
-        let name = self.name.read(cx).text().trim().to_string();
+        let name = self.target(cx);
         let node = |icon: &'static str, label: SharedString| {
             v_flex()
                 .w(rem(96.0))

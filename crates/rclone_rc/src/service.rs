@@ -332,6 +332,12 @@ impl Service {
         self.run(move |c| async move { c.config_delete(&name).await }).await
     }
 
+    /// Rename a remote (see [`RcClient::config_rename`]).
+    pub async fn config_rename(&self, old: String, new: String) -> Result<(), ServiceError> {
+        self.fs_info.write().unwrap().remove(&old);
+        self.run(move |c| async move { c.config_rename(&old, &new).await }).await
+    }
+
     /// The remote's backend capabilities, once its first listing has loaded.
     pub fn fs_info(&self, remote: &str) -> Option<Arc<FsInfo>> {
         self.fs_info.read().unwrap().get(remote).cloned()

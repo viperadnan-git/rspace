@@ -7,6 +7,7 @@ pub mod mount;
 pub mod obscure;
 pub mod ops;
 mod proc;
+mod rename;
 pub mod service;
 pub mod sync;
 
@@ -21,6 +22,7 @@ pub use ops::{
     ArgKind, ArgSpec, ArgValue, Endpoint, InfoOp, InfoResult, Operation, is_root, is_web_url, join, parent_of,
     split_parent,
 };
+pub use rename::name_problem;
 pub use rspace_core::{CacheMode, MountConfig};
 pub use service::{Service, ServiceError, TransferMode};
 pub use sync::{DiffEntry, DiffState, SyncMode};
