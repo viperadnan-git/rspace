@@ -189,7 +189,7 @@ impl Workspace {
         let health = self.daemon.read(cx).health().clone();
         let (dot, state) = match health {
             RcHealth::Up => (SUCCESS, "Connected"),
-            RcHealth::Down(_) => (DANGER, "Disconnected"),
+            RcHealth::Down(..) => (DANGER, "Disconnected"),
             RcHealth::Restarting => (FG_SUBTLE, "Restarting\u{2026}"),
             RcHealth::Unknown => (FG_SUBTLE, "Connecting\u{2026}"),
         };

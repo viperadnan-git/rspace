@@ -5,6 +5,7 @@
 use gpui::Anchor;
 
 use super::*;
+use crate::daemon::DownCause;
 
 impl Workspace {
     pub(crate) fn render_status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -99,8 +100,12 @@ impl Workspace {
                 self.version.replacen(" v", " ", 1).into(),
                 "rclone rc daemon connected".into(),
             ),
-            RcHealth::Down(e) => {
-                (DANGER, dot(DANGER), "rclone stopped".into(), format!("rclone rc daemon unreachable: {e}").into())
+            RcHealth::Down(cause, e) => {
+                let label = match cause {
+                    DownCause::Unreachable => "rclone not responding",
+                    DownCause::Stopped | DownCause::RestartFailed => "rclone stopped",
+                };
+                (DANGER, dot(DANGER), label.into(), format!("rclone rc daemon unreachable: {e}").into())
             }
             RcHealth::Restarting => (
                 FG_MUTED,
@@ -159,7 +164,7 @@ impl Workspace {
         let (dot, status) = match &health {
             RcHealth::Unknown => (FG_SUBTLE, "Connecting\u{2026}"),
             RcHealth::Up => (SUCCESS, "Connected"),
-            RcHealth::Down(_) => (DANGER, "Disconnected"),
+            RcHealth::Down(..) => (DANGER, "Disconnected"),
             RcHealth::Restarting => (FG_MUTED, "Restarting\u{2026}"),
         };
         let logs = self.app.paths.logs_dir().to_string_lossy().into_owned();
@@ -170,12 +175,9 @@ impl Workspace {
                 title: status.into(),
                 subtitle: self.version.clone().into(),
                 error: match &health {
-                    RcHealth::Down(e) => Some(e.clone().into()),
+                    RcHealth::Down(_, e) => Some(e.clone().into()),
                     _ => None,
                 },
-            })
-            .item("rc-reconnect", "Reconnect", "icons/activity.svg", |this, _, cx| {
-                this.daemon.update(cx, |d, cx| d.reconnect(cx));
             })
             // Restarting already in flight: skip a redundant restart.
             .when(!matches!(health, RcHealth::Restarting), |m| {

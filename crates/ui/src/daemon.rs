@@ -14,9 +14,30 @@ use super::*;
 pub(crate) enum RcHealth {
     Unknown,
     Up,
-    Down(String),
+    Down(DownCause, String),
     /// Daemon is being restarted (a fresh `rcd` is spawning).
     Restarting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum DownCause {
+    /// It exited; rspace restarts it on its own.
+    Stopped,
+    RestartFailed,
+    /// Still running, but not answering.
+    Unreachable,
+}
+
+impl RcHealth {
+    /// The health after a ping. Why a restart failed says more than the failed
+    /// pings that follow, so it stays.
+    fn pinged(&self, error: Option<String>, crashed: bool) -> Self {
+        match (error, self) {
+            (None, _) => Self::Up,
+            (Some(_), Self::Down(DownCause::RestartFailed, _)) if crashed => self.clone(),
+            (Some(e), _) => Self::Down(if crashed { DownCause::Stopped } else { DownCause::Unreachable }, e),
+        }
+    }
 }
 
 /// At most one automatic restart per this long, so an rclone that keeps
@@ -73,10 +94,8 @@ impl DaemonStatus {
                     Ok(Some(s)) => s,
                     _ => break,
                 };
-                let (health, crashed) = match service.ping().await {
-                    Ok(()) => (RcHealth::Up, false),
-                    Err(e) => (RcHealth::Down(e.to_string()), service.daemon_crashed().await),
-                };
+                let error = service.ping().await.err().map(|e| e.to_string());
+                let crashed = error.is_some() && service.daemon_crashed().await;
                 let alive = cx
                     .update(|_, app| {
                         this.update(app, |this, cx| {
@@ -84,7 +103,11 @@ impl DaemonStatus {
                             if matches!(this.health, RcHealth::Restarting) {
                                 return;
                             }
-                            this.set_health(health, cx);
+                            if error.is_none() && matches!(this.health, RcHealth::Down(..)) {
+                                this.on_daemon_up(cx);
+                                return;
+                            }
+                            this.set_health(this.health.pinged(error, crashed), cx);
                             if crashed {
                                 this.on_crash(cx);
                             }
@@ -162,20 +185,6 @@ impl DaemonStatus {
             .ok();
     }
 
-    /// Re-ping the daemon and refresh the listings (recover a lost connection).
-    pub(crate) fn reconnect(&mut self, cx: &mut Context<Self>) {
-        let service = self.service.clone();
-        cx.spawn(async move |this, cx| {
-            let result = service.ping().await;
-            this.update(cx, |this, cx| match result {
-                Ok(()) => this.on_daemon_up(cx),
-                Err(e) => this.set_health(RcHealth::Down(e.to_string()), cx),
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     /// Stop and respawn `rcd`, then refresh. The swap-able client means every
     /// in-flight and future call picks up the new endpoint automatically.
     /// Mounts are remounted on the new daemon; any that fail are dropped.
@@ -210,8 +219,8 @@ impl DaemonStatus {
                 }
                 Err(e) => {
                     let why = e.to_string();
-                    this.set_health(RcHealth::Down(why.clone()), cx);
-                    this.toast_down("Couldn\u{2019}t restart rclone", why, "Restart", cx);
+                    this.set_health(RcHealth::Down(DownCause::RestartFailed, why.clone()), cx);
+                    this.toast_down("Couldn\u{2019}t restart rclone", why, "Try again", cx);
                 }
             })
             .ok();
@@ -223,6 +232,18 @@ impl DaemonStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_restart_keeps_its_reason() {
+        let failed = RcHealth::Down(DownCause::RestartFailed, "no such file".into());
+        let ping = || Some("connection refused".to_string());
+        assert!(
+            matches!(failed.pinged(ping(), true), RcHealth::Down(DownCause::RestartFailed, e) if e == "no such file")
+        );
+        assert!(matches!(RcHealth::Up.pinged(ping(), true), RcHealth::Down(DownCause::Stopped, _)));
+        assert!(matches!(RcHealth::Up.pinged(ping(), false), RcHealth::Down(DownCause::Unreachable, _)));
+        assert!(matches!(failed.pinged(None, false), RcHealth::Up));
+    }
 
     #[test]
     fn a_repeated_crash_is_told_once_until_the_next_restart() {
