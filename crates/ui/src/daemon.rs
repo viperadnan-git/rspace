@@ -84,15 +84,10 @@ impl DaemonStatus {
                             if matches!(this.health, RcHealth::Restarting) {
                                 return;
                             }
-                            if matches!((&this.health, &health), (RcHealth::Down(_), RcHealth::Up)) {
-                                this.crashes.told = false;
-                                this.workspace.update(cx, |ws, cx| ws.withdraw(RCLONE_TAG, cx)).ok();
-                            }
-                            this.health = health;
+                            this.set_health(health, cx);
                             if crashed {
                                 this.on_crash(cx);
                             }
-                            cx.notify();
                         })
                         .is_ok()
                     })
@@ -109,6 +104,17 @@ impl DaemonStatus {
 
     pub(crate) fn health(&self) -> &RcHealth {
         &self.health
+    }
+
+    /// The only place health changes: once up, what was said of it being down
+    /// no longer holds.
+    fn set_health(&mut self, health: RcHealth, cx: &mut Context<Self>) {
+        if matches!(health, RcHealth::Up) && !matches!(self.health, RcHealth::Up) {
+            self.crashes.told = false;
+            self.workspace.update(cx, |ws, cx| ws.withdraw(RCLONE_TAG, cx)).ok();
+        }
+        self.health = health;
+        cx.notify();
     }
 
     fn on_crash(&mut self, cx: &mut Context<Self>) {
@@ -145,11 +151,9 @@ impl DaemonStatus {
 
     /// Mark the daemon healthy and re-sync the workspace views.
     fn on_daemon_up(&mut self, cx: &mut Context<Self>) {
-        self.health = RcHealth::Up;
-        self.crashes.told = false;
+        self.set_health(RcHealth::Up, cx);
         self.workspace
             .update(cx, |ws, cx| {
-                ws.withdraw(RCLONE_TAG, cx);
                 ws.load_remotes(cx);
                 if ws.open_remote(cx).is_some() {
                     ws.force_reload_entries(cx);
@@ -163,12 +167,9 @@ impl DaemonStatus {
         let service = self.service.clone();
         cx.spawn(async move |this, cx| {
             let result = service.ping().await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(()) => this.on_daemon_up(cx),
-                    Err(e) => this.health = RcHealth::Down(e.to_string()),
-                }
-                cx.notify();
+            this.update(cx, |this, cx| match result {
+                Ok(()) => this.on_daemon_up(cx),
+                Err(e) => this.set_health(RcHealth::Down(e.to_string()), cx),
             })
             .ok();
         })
@@ -180,43 +181,38 @@ impl DaemonStatus {
     /// Mounts are remounted on the new daemon; any that fail are dropped.
     /// `crashed`: it exited on its own, which the user is told once it is back.
     pub(crate) fn restart(&mut self, crashed: bool, cx: &mut Context<Self>) {
-        self.health = RcHealth::Restarting;
-        cx.notify();
+        self.set_health(RcHealth::Restarting, cx);
         // Only a crash: a requested restart comes from inside a workspace update.
         let stranded =
             crashed && self.workspace.read_with(cx, |ws, cx| ws.jobs.read(cx).running_count() > 0).unwrap_or(false);
         let service = self.service.clone();
         cx.spawn(async move |this, cx| {
             let result = service.restart_daemon().await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(failed) => {
-                        this.workspace
-                            .update(cx, |ws, cx| {
-                                if crashed {
-                                    let mut body = ToastBody::notice("rclone stopped and was restarted");
-                                    if stranded {
-                                        let show = Workspace::toast_action(cx, |ws, cx| {
-                                            ws.set_screen(Some(Screen::Tasks), cx)
-                                        });
-                                        body = body
-                                            .detail("Tasks that were running have failed. Try them again from Tasks.")
-                                            .action("Show tasks", show);
-                                    }
-                                    ws.toast(body, cx);
+            this.update(cx, |this, cx| match result {
+                Ok(failed) => {
+                    this.workspace
+                        .update(cx, |ws, cx| {
+                            if crashed {
+                                let mut body = ToastBody::notice("rclone stopped and was restarted");
+                                if stranded {
+                                    let show =
+                                        Workspace::toast_action(cx, |ws, cx| ws.set_screen(Some(Screen::Tasks), cx));
+                                    body = body
+                                        .detail("Tasks that were running have failed. Try them again from Tasks.")
+                                        .action("Show tasks", show);
                                 }
-                                ws.mounts_lost(failed, cx);
-                            })
-                            .ok();
-                        this.on_daemon_up(cx);
-                    }
-                    Err(e) => {
-                        let why = e.to_string();
-                        this.health = RcHealth::Down(why.clone());
-                        this.toast_down("Couldn\u{2019}t restart rclone", why, "Restart", cx);
-                    }
+                                ws.toast(body, cx);
+                            }
+                            ws.mounts_lost(failed, cx);
+                        })
+                        .ok();
+                    this.on_daemon_up(cx);
                 }
-                cx.notify();
+                Err(e) => {
+                    let why = e.to_string();
+                    this.set_health(RcHealth::Down(why.clone()), cx);
+                    this.toast_down("Couldn\u{2019}t restart rclone", why, "Restart", cx);
+                }
             })
             .ok();
         })
