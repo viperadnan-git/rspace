@@ -172,6 +172,10 @@ impl Workspace {
                         rspace_core::set_mount_path(&name, None);
                         this.mount_configs.remove(&name);
                         this.mount_at_startup.remove(&name);
+                        // Its toast would offer to mount it again.
+                        if matches!(this.mount_state(&name), Some(MountState::Failed(_))) {
+                            this.set_mount_state(&name, None, cx);
+                        }
                         this.load_remotes(cx);
                     }
                     Err(e) => {
