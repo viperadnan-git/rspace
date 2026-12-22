@@ -13,6 +13,7 @@ impl Workspace {
             let jobs = self.jobs.read(cx);
             jobs.items().iter().filter(|j| j.failed() && ids.contains(&j.id)).map(|j| j.id).collect()
         };
+        self.tallies.values_mut().for_each(|t| t.retried(&failed));
         self.jobs.update(cx, |jobs, cx| {
             for id in &failed {
                 jobs.retry(*id, cx);
