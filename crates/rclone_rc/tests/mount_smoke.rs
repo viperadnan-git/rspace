@@ -122,11 +122,14 @@ async fn mounts_live_in_the_daemon() {
     assert_eq!(std::fs::read(mp.join("hello.txt")).unwrap(), b"hi");
     eventually(10, || data.join("new.txt").exists()).await;
 
-    // Unmounted outside rspace (Finder eject): unmount still succeeds, and a
-    // mount after that is fresh.
+    // Unmounted outside rspace (Finder eject, or an unmount finishing after its
+    // timeout): it is forgotten, folder included, and a mount after that is fresh.
+    assert!(service.drop_gone_mounts().await.is_empty(), "a live mount stays");
     let external: &[&str] = if cfg!(target_os = "macos") { &["umount"] } else { &["fusermount", "-u"] };
     let status = std::process::Command::new(external[0]).args(&external[1..]).arg(&mp).status().unwrap();
     assert!(status.success());
+    assert_eq!(service.drop_gone_mounts().await, ["src"]);
+    assert!(!service.is_mounted("src") && !mp.exists());
     mount().await.0.unwrap();
     assert!(mounted(&mp));
     op(MountOp::Unmount, "src").await.0.unwrap();
@@ -157,6 +160,7 @@ async fn mounts_live_in_the_daemon() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert!(crashed, "a killed daemon reads as crashed");
+    assert!(service.drop_gone_mounts().await.is_empty(), "left to the restart");
     assert!(service.restart_daemon().await.unwrap().is_empty());
     assert!(!service.daemon_crashed().await && mounted(&mp));
     assert_eq!(std::fs::read(mp.join("hello.txt")).unwrap(), b"hi");

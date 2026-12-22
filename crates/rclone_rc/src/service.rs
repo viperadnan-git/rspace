@@ -252,6 +252,12 @@ impl Service {
         });
     }
 
+    /// Forget mounts that went away without being asked to; returns their remotes.
+    pub async fn drop_gone_mounts(&self) -> Vec<String> {
+        let (mounts, client) = (self.mounts.clone(), self.client());
+        self.handle.spawn(async move { mounts.drop_gone(&client).await }).await.unwrap_or_default()
+    }
+
     /// Files each mount has yet to upload (`vfs/stats`), for those with any;
     /// `None` while the daemon is being replaced.
     pub async fn pending_uploads(&self) -> Option<Vec<(String, u64)>> {

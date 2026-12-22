@@ -651,7 +651,7 @@ impl Workspace {
             window_active: true,
         };
         this.load_remotes(cx);
-        this.poll_mount_uploads(cx);
+        this.poll_mounts(cx);
         Self::check_updates_on_startup(cx);
         this
     }

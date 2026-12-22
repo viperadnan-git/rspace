@@ -115,8 +115,8 @@ impl MountFailure {
     }
 }
 
-/// How often mounted remotes' pending uploads are read.
-const UPLOADS_POLL: Duration = Duration::from_secs(3);
+/// How often mounts are checked, and their pending uploads read.
+const MOUNTS_POLL: Duration = Duration::from_secs(3);
 
 /// Called with a mount op's outcome, after the mounted set is updated.
 type MountDone = Box<dyn FnOnce(&mut Workspace, Result<(), MountFailure>, &mut Context<Workspace>)>;
@@ -263,19 +263,23 @@ impl Workspace {
             .collect()
     }
 
-    /// Read pending uploads of mounted remotes every few seconds, for their
-    /// status lines. Idle (no calls) while nothing is mounted.
-    pub(crate) fn poll_mount_uploads(&self, cx: &mut Context<Self>) {
+    /// Every few seconds, notice mounts that went away and read the pending
+    /// uploads of the others, for their status lines. Idle (no calls) while nothing is mounted.
+    pub(crate) fn poll_mounts(&self, cx: &mut Context<Self>) {
         let service = self.app.service.clone();
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(UPLOADS_POLL).await;
+                cx.background_executor().timer(MOUNTS_POLL).await;
                 let Ok(any) = this.update(cx, |this, _| this.any_mounted()) else {
                     return;
                 };
                 if !any {
                     continue;
                 }
+                let gone = service.drop_gone_mounts().await;
+                let Ok(()) = this.update(cx, |this, cx| this.mounts_gone(&gone, cx)) else {
+                    return;
+                };
                 let Some(pending) = service.pending_uploads().await else {
                     continue;
                 };
@@ -286,6 +290,15 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    fn mounts_gone(&mut self, gone: &[String], cx: &mut Context<Self>) {
+        for remote in gone {
+            // Any other state is a newer op's.
+            if matches!(self.mounts.get(remote), Some(MountState::Mounted(_))) {
+                self.set_mount_state(remote, None, cx);
+            }
+        }
     }
 
     fn apply_uploads(&mut self, pending: &HashMap<String, u64>, cx: &mut Context<Self>) {
