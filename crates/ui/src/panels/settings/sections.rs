@@ -129,7 +129,9 @@ impl Workspace {
     /// Custom: picking it applies the MiB/s field shown beneath.
     fn bandwidth_segments(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.store.get().bwlimit.clone();
-        let custom = custom_mib(current.as_deref()).is_some();
+        let value = custom_rate(self.settings.bwlimit_field.read(cx).value());
+        let custom = custom_mib(current.as_deref()).is_some()
+            || (self.settings.bwlimit_custom && current.as_deref() == Some(value.as_str()));
         v_flex()
             .items_end()
             .gap(rem(8.0))
@@ -137,11 +139,16 @@ impl Workspace {
                 h_flex()
                     .gap(rem(4.0))
                     .children(BANDWIDTH.into_iter().map(|(rate, label)| {
-                        chip(SharedString::from(format!("bw-{label}")), label, current.as_deref() == rate).on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| this.set_bwlimit(rate.map(Into::into), cx)),
-                        )
+                        let on = !custom && current.as_deref() == rate;
+                        chip(SharedString::from(format!("bw-{label}")), label, on).on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.settings.bwlimit_custom = false;
+                                this.set_bwlimit(rate.map(Into::into), cx)
+                            },
+                        ))
                     }))
                     .child(chip("bw-custom", "Custom", custom).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.settings.bwlimit_custom = true;
                         let mib = this.settings.bwlimit_field.read(cx).value();
                         this.set_bwlimit(Some(custom_rate(mib)), cx);
                     }))),

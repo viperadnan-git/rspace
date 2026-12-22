@@ -46,6 +46,7 @@ impl Workspace {
         let bwlimit_field = cx.new(|cx| panels::custom_limit_field(custom_mib, cx));
         cx.subscribe(&bwlimit_field, |this, _, ev, cx| {
             let NumberFieldEvent::Changed(mib) = ev;
+            this.settings.bwlimit_custom = true;
             this.set_bwlimit(Some(panels::custom_rate(*mib)), cx);
         })
         .detach();
@@ -162,6 +163,7 @@ impl Workspace {
                 mount_size_field,
                 mount_age_field,
                 bwlimit_field,
+                bwlimit_custom: false,
                 storage_size: None,
                 rclone_paths: None,
                 rclone_cache_size: None,

@@ -257,6 +257,8 @@ struct SettingsView {
     ui_font_field: Entity<NumberField>,
     /// The custom bandwidth limit in MiB/s; committed on change.
     bwlimit_field: Entity<NumberField>,
+    /// The limit was set as a custom one, even if a preset has the same value.
+    bwlimit_custom: bool,
     /// Edit buffers for the default cache limits; committed while valid.
     mount_size_field: Entity<TextInput>,
     mount_age_field: Entity<TextInput>,

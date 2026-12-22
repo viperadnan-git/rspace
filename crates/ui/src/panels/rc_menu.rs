@@ -62,6 +62,8 @@ pub(crate) struct RcMenu {
     cursor: Option<usize>,
     /// Custom was picked but not set yet: the limit in force stays on.
     choosing: bool,
+    /// The field set the limit, so it stays, even on a preset's value.
+    custom: bool,
     field: Entity<NumberField>,
     focus_handle: FocusHandle,
     focused: bool,
@@ -77,6 +79,7 @@ impl RcMenu {
         cx.subscribe(&field, |this, _, ev, cx| {
             let NumberFieldEvent::Changed(mib) = ev;
             if !this.choosing {
+                this.custom = true;
                 cx.emit(RcMenuEvent::Limit(Some(custom_rate(*mib))));
             }
         })
@@ -86,6 +89,7 @@ impl RcMenu {
             selected: Row::Restart,
             cursor: None,
             choosing: false,
+            custom: false,
             field,
             focus_handle: cx.focus_handle(),
             focused: false,
@@ -95,6 +99,11 @@ impl RcMenu {
     pub(crate) fn show(&mut self, state: RcState, cx: &mut Context<Self>) {
         self.state = state;
         cx.notify();
+    }
+
+    /// The strip's choice in force.
+    fn choice(&self) -> usize {
+        if self.custom { CUSTOM } else { self.state.choice() }
     }
 
     /// The highlighted row; the chosen one can be missing in the current state.
@@ -114,7 +123,7 @@ impl RcMenu {
 
     fn step_choice(&mut self, forward: bool, cx: &mut Context<Self>) {
         if self.row() == Row::Limit {
-            let at = self.cursor.unwrap_or(self.state.choice());
+            let at = self.cursor.unwrap_or(self.choice());
             self.cursor = Some(if forward { (at + 1).min(CUSTOM) } else { at.saturating_sub(1) });
             cx.notify();
         }
@@ -122,7 +131,7 @@ impl RcMenu {
 
     fn confirm(&mut self, _: &MenuConfirm, window: &mut Window, cx: &mut Context<Self>) {
         match self.row() {
-            Row::Limit => self.choose(self.cursor.unwrap_or(self.state.choice()), window, cx),
+            Row::Limit => self.choose(self.cursor.unwrap_or(self.choice()), window, cx),
             row => self.run(row, cx),
         }
     }
@@ -139,9 +148,10 @@ impl RcMenu {
     fn choose(&mut self, choice: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = Row::Limit;
         self.cursor = Some(choice);
-        self.choosing = choice == CUSTOM && self.state.choice() != CUSTOM;
+        self.choosing = choice == CUSTOM && self.choice() != CUSTOM;
         match BANDWIDTH.get(choice) {
             Some((rate, _)) => {
+                self.custom = false;
                 self.focus_handle.focus(window, cx);
                 cx.emit(RcMenuEvent::Limit(rate.map(Into::into)));
             }
@@ -167,9 +177,7 @@ impl RcMenu {
         }
         self.choosing = false;
         self.cursor = None;
-        if let Some(mib) = custom_mib(self.state.limit.as_deref()) {
-            self.field.update(cx, |field, cx| field.set_value(mib, cx));
-        }
+        self.field.update(cx, |field, cx| field.set_value(field.value(), cx));
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -199,7 +207,7 @@ impl RcMenu {
 
     fn limit(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let on_row = self.row() == Row::Limit;
-        let chosen = self.state.choice();
+        let chosen = self.choice();
         let labels = BANDWIDTH.iter().map(|(rate, label)| (rate.map_or("None", |r| r.trim_end_matches('M')), *label));
         let segments = labels.chain([("Custom", "Custom")]).enumerate().map(|(i, (label, name))| {
             let lit = (i == CUSTOM && self.choosing) || (on_row && self.cursor.unwrap_or(chosen) == i);
@@ -226,7 +234,7 @@ impl RcMenu {
             .aria_label("Speed limit")
             .debug_selector(|| "rc-segments".into())
             .children(segments);
-        let unset = Some(self.field.read(cx).typed(cx)) != custom_mib(self.state.limit.as_deref());
+        let unset = self.state.limit != Some(custom_rate(self.field.read(cx).typed(cx)));
         v_flex()
             .px(rem(8.0))
             .pt(rem(4.0))
@@ -410,6 +418,20 @@ mod tests {
         assert_eq!(events.take(), [limit("251M")]);
         cx.simulate_keystrokes("left enter");
         assert_eq!(events.take(), [limit("50M")]);
+    }
+
+    #[gpui::test]
+    fn a_step_onto_a_preset_keeps_the_field(cx: &mut TestAppContext) {
+        let (menu, events, cx) = open(state(RcHealth::Up, Some("11M")), cx);
+        menu.update(cx, |m, cx| m.field.update(cx, |f, cx| f.set_value(11, cx)));
+        let step = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| menu.update(cx, |m, cx| m.field.update(cx, |f, cx| f.step_by(-1, cx))));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("rc-field").is_some());
+        };
+        step(cx);
+        step(cx);
+        assert_eq!(events.take(), [limit("10M"), limit("9M")]);
     }
 
     #[gpui::test]
