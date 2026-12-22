@@ -151,6 +151,21 @@ impl ToastBody {
         self
     }
 
+    fn detail_text(&self) -> Option<&SharedString> {
+        self.detail.as_ref().map(|(ToastDetail::Text(t) | ToastDetail::Location(t))| t)
+    }
+
+    /// Whether `newer` says the same. Not if it offers something, which may act
+    /// on other things, nor while `Working`, for work of its own.
+    fn superseded_by(&self, newer: &Self) -> bool {
+        self.kind != ToastKind::Working
+            && self.actions.is_empty()
+            && self.value.is_none()
+            && self.kind == newer.kind
+            && self.title == newer.title
+            && self.detail_text() == newer.detail_text()
+    }
+
     fn ttl(&self) -> Option<Duration> {
         match self.kind {
             ToastKind::Working | ToastKind::Failed => None,
@@ -174,6 +189,8 @@ pub(crate) struct Toasts {
     /// Dismiss timers pause while the window is unfocused (Sonner-style), so a
     /// toast can't expire while the user isn't looking.
     window_active: bool,
+    /// Likewise while the pointer is over them.
+    hovered: bool,
     ticking: bool,
     /// Show the folded, older toasts too.
     expanded: bool,
@@ -187,13 +204,23 @@ impl Toasts {
             this.window_active = window.is_window_active();
         })
         .detach();
-        Self { items: Vec::new(), seq: 0, window_active: true, ticking: false, expanded: false, copied: None }
+        Self {
+            items: Vec::new(),
+            seq: 0,
+            window_active: true,
+            hovered: false,
+            ticking: false,
+            expanded: false,
+            copied: None,
+        }
     }
 
-    /// Show `body`; the id resolves or dismisses it later.
+    /// Show `body`, in place of those it supersedes; the id resolves or
+    /// dismisses it later.
     pub(crate) fn push(&mut self, body: ToastBody, cx: &mut Context<Self>) -> usize {
         let id = self.seq;
         self.seq += 1;
+        self.items.retain(|t| !t.body.superseded_by(&body));
         self.items.push(Toast { id, left: body.ttl(), body });
         self.tick(cx);
         cx.notify();
@@ -220,6 +247,8 @@ impl Toasts {
     pub(crate) fn dismiss(&mut self, id: usize, cx: &mut Context<Self>) {
         self.items.retain(|t| t.id != id);
         self.expanded &= self.items.len() > MAX_SHOWN;
+        // With none left, nothing reports the pointer leaving.
+        self.hovered &= !self.items.is_empty();
         cx.notify();
     }
 
@@ -232,7 +261,7 @@ impl Toasts {
         cx.spawn(async move |this, cx| {
             while this
                 .update(cx, |this, cx| {
-                    if this.window_active {
+                    if this.window_active && !this.hovered {
                         this.elapse(TICK, cx);
                     }
                     this.ticking = this.items.iter().any(|t| t.left.is_some());
@@ -393,7 +422,6 @@ impl Toasts {
             .id(("toast", id))
             .role(if failed { gpui::Role::Alert } else { gpui::Role::Status })
             .aria_label(body.title.clone())
-            .occlude()
             .w(rem(360.0))
             .text_size(rem(13.0))
             .line_height(rem(18.0))
@@ -436,6 +464,9 @@ impl Render for Toasts {
         deferred(
             v_flex()
                 .id("toasts")
+                // Here, not on the cards: one that occludes hides the pointer from `on_hover`.
+                .occlude()
+                .on_hover(cx.listener(|this, hovered: &bool, _, _| this.hovered = *hovered))
                 .absolute()
                 .bottom(rem(STATUS_BAR_H + 16.0))
                 .right(rem(16.0))
@@ -449,7 +480,6 @@ impl Render for Toasts {
                             .id("toasts-fold")
                             .role(gpui::Role::Button)
                             .aria_label(label.clone())
-                            .occlude()
                             .flex_shrink_0()
                             .h(rem(24.0))
                             .px(rem(10.0))
@@ -473,6 +503,62 @@ impl Render for Toasts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn superseded_toasts_go(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(Toasts::new);
+        let toasts = window.root(cx).unwrap();
+        toasts.update(cx, |t, cx| {
+            t.push(ToastBody::done("a").detail("x"), cx);
+            t.push(ToastBody::done("a").detail("y"), cx);
+            let last = t.push(ToastBody::done("a").detail("x"), cx);
+            assert_eq!(t.items.len(), 2);
+            assert!(t.contains(last));
+            t.push(ToastBody::working("b"), cx);
+            t.push(ToastBody::working("b"), cx);
+            assert_eq!(t.items.len(), 4, "each stands for its own work");
+            t.push(ToastBody::done("c").action("Undo", |_, _| {}), cx);
+            t.push(ToastBody::done("c").action("Undo", |_, _| {}), cx);
+            assert_eq!(t.items.len(), 6, "each undoes its own");
+        });
+    }
+
+    /// They are placed within the window's root.
+    struct Host(Entity<Toasts>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().relative().size_full().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn a_toast_stays_under_the_pointer(cx: &mut gpui::TestAppContext) {
+        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| Toasts::new(window, cx))));
+        let toasts = host.read_with(cx, |h, _| h.0.clone());
+        toasts.update(cx, |t, cx| {
+            t.window_active = true;
+            t.push(ToastBody::done("a"), cx);
+        });
+        cx.run_until_parked();
+        let on_card = cx.update(|window, _| {
+            let (size, rem_size) = (window.viewport_size(), window.rem_size());
+            let up = |n: f32| rem(n).to_pixels(rem_size);
+            gpui::point(size.width - up(16.0 + 180.0), size.height - up(STATUS_BAR_H + 16.0 + 18.0))
+        });
+        let wait = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..=2 * TOAST_TTL.as_millis() / TICK.as_millis() {
+                cx.executor().advance_clock(TICK);
+                cx.run_until_parked();
+            }
+        };
+        cx.simulate_mouse_move(on_card, None, gpui::Modifiers::default());
+        wait(cx);
+        toasts.update(cx, |t, _| assert_eq!(t.items.len(), 1));
+        cx.simulate_mouse_move(gpui::point(px(1.0), px(1.0)), None, gpui::Modifiers::default());
+        wait(cx);
+        toasts.update(cx, |t, _| assert!(t.items.is_empty()));
+    }
 
     #[test]
     fn only_finished_news_expires() {
