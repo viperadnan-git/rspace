@@ -495,11 +495,14 @@ pub fn clamped_width(value: Option<f32>, default: f32, min: f32, max: f32) -> Pi
 /// A field's validation message: alert icon and text in the danger color.
 pub fn field_error(e: SharedString) -> Div {
     h_flex()
+        .items_start()
         .gap(rem(6.0))
         .text_xs()
+        .line_height(rem(16.0))
         .text_color(rgb(DANGER))
-        .child(svg().path("icons/alert.svg").size(rem(12.0)).flex_shrink_0().text_color(rgb(DANGER)))
-        .child(e)
+        .child(svg().path("icons/alert.svg").size(rem(12.0)).mt(rem(2.0)).flex_shrink_0().text_color(rgb(DANGER)))
+        // Bare text in a row never shrinks, so it wouldn't wrap.
+        .child(div().flex_1().min_w(px(0.0)).child(e))
 }
 
 /// Label, control, then help below it; an error replaces the help so the
@@ -532,4 +535,23 @@ pub fn form_field(
                 el.child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(help.to_string()))
             }),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_long_field_error_wraps(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let long = "rc request: error sending request for url (http://127.0.0.1:50217/rc/noop)";
+        cx.draw(gpui::point(px(0.0), px(0.0)), gpui::size(px(200.0), px(300.0)), |_, _| {
+            let error = |id: &'static str, text: &'static str| {
+                div().w_full().debug_selector(move || id.into()).child(field_error(text.into()))
+            };
+            v_flex().w(px(200.0)).child(error("short", "Required")).child(error("long", long))
+        });
+        let height = |cx: &mut gpui::VisualTestContext, id| cx.debug_bounds(id).unwrap().size.height;
+        assert!(height(cx, "long") > height(cx, "short"));
+    }
 }

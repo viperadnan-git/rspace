@@ -29,20 +29,7 @@ impl Workspace {
         } else {
             (plural(self.remotes.len() as u64, "remote"), None)
         };
-        h_flex()
-            .w_full()
-            .flex_shrink_0()
-            // Fixed height so job badges appearing/disappearing can't shift the
-            // layout; rem-based so it scales with the UI font.
-            .h(rem(STATUS_BAR_H))
-            .overflow_hidden()
-            .border_t_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(INSET))
-            .text_xs()
-            .text_color(rgb(FG_MUTED))
-            .whitespace_nowrap()
-            .font_features(tabular_nums())
+        bar()
             .child(self.rc_status(compact, self.sidebar_shown_width(window, cx), cx))
             .child(
                 h_flex()
@@ -51,7 +38,11 @@ impl Workspace {
                     .px(rem(12.0))
                     .gap(rem(8.0))
                     .child(div().min_w(px(0.0)).truncate().child(info))
-                    .children(size.map(|size| div().flex_shrink_0().text_color(rgb(FG_SUBTLE)).child(size))),
+                    .children(
+                        size.map(|size| {
+                            div().flex_shrink_0().whitespace_nowrap().text_color(rgb(FG_SUBTLE)).child(size)
+                        }),
+                    ),
             )
             .when(self.is_split(), |el| el.child(self.sync_status(cx)))
             .child(self.tasks_toggle(compact, cx))
@@ -61,41 +52,36 @@ impl Workspace {
     /// anchored above it. Mirrors the daemon status button.
     fn sync_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.sync_popover_open();
-        div()
-            .relative()
-            .h_full()
-            .flex_shrink_0()
-            .child(
-                status_cell("sync-status")
-                    .border_l_1()
-                    .aria_label("Sync")
-                    .aria_expanded(open)
-                    .when(open, |el| el.bg(rgba(SELECT_MUTED)))
-                    .child(glyph("icons/git_compare.svg", 13.0, FG_MUTED))
-                    .child("Sync")
-                    .when_some(self.compare_counts(), |el, (differ, src_only, dst_only, _)| {
-                        let n = differ + src_only + dst_only;
-                        el.child(div().text_color(rgb(FG)).child(if n == 0 {
-                            "in sync".to_string()
-                        } else {
-                            format!("{n} differ")
-                        }))
-                    })
-                    .when(!open, |el| el.tip("Compare and sync the two panes"))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.close_menus();
-                        this.menu = Some(ActiveMenu::SyncPopover);
-                        cx.notify();
-                    })),
-            )
-            .when(open, |el| {
-                el.child(popover_above(
-                    Anchor::BottomRight,
-                    self.popover_surface("sync-popover", vec![self.sync_pane.clone().into_any_element()])
-                        .w(rem(360.0))
-                        .rounded_sm(),
-                ))
-            })
+        let card = open.then(|| {
+            self.popover_surface("sync-popover", vec![self.sync_pane.clone().into_any_element()])
+                .w(rem(360.0))
+                .rounded_sm()
+        });
+        cell_with_popover(
+            status_cell("sync-status")
+                .border_l_1()
+                .aria_label("Sync")
+                .aria_expanded(open)
+                .when(open, |el| el.bg(rgba(SELECT_MUTED)))
+                .child(glyph("icons/git_compare.svg", 13.0, FG_MUTED))
+                .child("Sync")
+                .when_some(self.compare_counts(), |el, (differ, src_only, dst_only, _)| {
+                    let n = differ + src_only + dst_only;
+                    el.child(div().text_color(rgb(FG)).child(if n == 0 {
+                        "in sync".to_string()
+                    } else {
+                        format!("{n} differ")
+                    }))
+                })
+                .when(!open, |el| el.tip("Compare and sync the two panes"))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.close_menus();
+                    this.menu = Some(ActiveMenu::SyncPopover);
+                    cx.notify();
+                })),
+            Anchor::BottomRight,
+            card,
+        )
     }
 
     /// The daemon cell, as wide as the sidebar above it: a health dot and the
@@ -126,35 +112,32 @@ impl Workspace {
                 (FG_SUBTLE, dot(FG_SUBTLE), "Connecting\u{2026}".into(), "Checking rclone daemon…".into())
             }
         };
-        div()
-            .relative()
-            .h_full()
-            .flex_shrink_0()
-            .child(
-                status_cell("rc-status")
-                    .min_w(width)
-                    .border_r_1()
-                    .when(compact, |el| el.justify_center())
-                    .aria_label(tip.clone())
-                    .aria_expanded(open)
-                    .when(open, |el| el.bg(rgba(OVERLAY)))
-                    .child(icon)
-                    .when(!compact, |el| el.child(div().text_color(rgb(color)).child(label)))
-                    // A limit slows every transfer; keep it visible while on.
-                    .when_some(self.store.get().bwlimit.clone(), |el, rate| {
-                        el.child(div().text_color(rgb(ACCENT_TEXT)).child(bw_label(&rate)))
-                    })
-                    .when(!open, |el| el.tip(tip))
-                    // Only reachable while closed — the open backdrop intercepts clicks.
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.close_menus();
-                        let spec = this.rc_menu_spec(cx);
-                        let (menu, sub) = this.build_menu(spec, cx);
-                        this.menu = Some(ActiveMenu::RcPopover { menu, _dismiss: sub });
-                        cx.notify();
-                    })),
-            )
-            .when(open, |el| el.child(popover_above(Anchor::BottomLeft, div().w(rem(220.0)).children(popover.clone()))))
+        cell_with_popover(
+            status_cell("rc-status")
+                .min_w(width)
+                .border_r_1()
+                .when(compact, |el| el.justify_center())
+                .aria_label(tip.clone())
+                .aria_expanded(open)
+                .when(open, |el| el.bg(rgba(OVERLAY)))
+                .child(icon)
+                .when(!compact, |el| el.child(div().text_color(rgb(color)).child(label)))
+                // A limit slows every transfer; keep it visible while on.
+                .when_some(self.store.get().bwlimit.clone(), |el, rate| {
+                    el.child(div().text_color(rgb(ACCENT_TEXT)).child(bw_label(&rate)))
+                })
+                .when(!open, |el| el.tip(tip))
+                // Only reachable while closed — the open backdrop intercepts clicks.
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.close_menus();
+                    let spec = this.rc_menu_spec(cx);
+                    let (menu, sub) = this.build_menu(spec, cx);
+                    this.menu = Some(ActiveMenu::RcPopover { menu, _dismiss: sub });
+                    cx.notify();
+                })),
+            Anchor::BottomLeft,
+            open.then(|| div().w(rem(220.0)).children(popover.clone())),
+        )
     }
 
     /// Full-window click-catcher that dismisses the open rcd popover; rendered at
@@ -258,10 +241,35 @@ impl Workspace {
     }
 }
 
+/// The bar itself. Its text styles reach the popovers opened from it, so what
+/// only suits a one-line bar belongs on the cells.
+fn bar() -> Div {
+    h_flex()
+        .w_full()
+        .flex_shrink_0()
+        // Fixed height so job badges appearing/disappearing can't shift the
+        // layout; rem-based so it scales with the UI font.
+        .h(rem(STATUS_BAR_H))
+        .overflow_hidden()
+        .border_t_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(INSET))
+        .text_xs()
+        .text_color(rgb(FG_MUTED))
+        .font_features(tabular_nums())
+}
+
+/// A cell and the popover opened from it, kept apart so the card doesn't take
+/// after the cell.
+fn cell_with_popover(cell: Stateful<Div>, corner: Anchor, card: Option<impl IntoElement>) -> Div {
+    div().relative().h_full().flex_shrink_0().child(cell).children(card.map(|card| popover_above(corner, card)))
+}
+
 /// A flush, full-height status bar button; the caller draws the edge towards the count.
 fn status_cell(id: &'static str) -> Stateful<Div> {
     h_flex()
         .id(id)
+        .whitespace_nowrap()
         .role(gpui::Role::Button)
         .h_full()
         .flex_shrink_0()
@@ -282,4 +290,32 @@ fn popover_above(corner: Anchor, card: impl IntoElement) -> impl IntoElement {
         deferred(anchored().anchor(corner).snap_to_window_with_margin(px(8.0)).child(div().pb_1().child(card)))
             .priority(3),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LONG: &str = "rc request: error sending request for url (http://127.0.0.1:50217/rc/noop)";
+
+    struct Bar;
+
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let cell = |text: &'static str| {
+                let cell = status_cell(text).child(text);
+                let card = div().w(px(200.0)).child(div().debug_selector(move || text.into()).child(text));
+                cell_with_popover(cell, Anchor::BottomLeft, Some(card))
+            };
+            div().size_full().flex().items_end().child(bar().child(cell("short")).child(cell(LONG)))
+        }
+    }
+
+    #[gpui::test]
+    fn popover_text_wraps(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Bar);
+        cx.run_until_parked();
+        let height = |cx: &mut gpui::VisualTestContext, id| cx.debug_bounds(id).unwrap().size.height;
+        assert!(height(cx, LONG) > height(cx, "short"));
+    }
 }
