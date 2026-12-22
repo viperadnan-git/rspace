@@ -193,6 +193,8 @@ impl DaemonStatus {
     /// Mounts are remounted on the new daemon; any that fail are dropped.
     /// `crashed`: it exited on its own, which the user is told once it is back.
     pub(crate) fn restart(&mut self, crashed: bool, cx: &mut Context<Self>) {
+        // Retried every minute, so a failure is told only the first time.
+        let told = crashed && matches!(self.health, RcHealth::Down(DownCause::RestartFailed, _));
         self.set_health(RcHealth::Restarting, cx);
         // Only a crash: a requested restart comes from inside a workspace update.
         let stranded =
@@ -223,7 +225,9 @@ impl DaemonStatus {
                 Err(e) => {
                     let why = e.to_string();
                     this.set_health(RcHealth::Down(DownCause::RestartFailed, why.clone()), cx);
-                    this.toast_down("Couldn\u{2019}t restart rclone", why, "Try again", cx);
+                    if !told {
+                        this.toast_down("Couldn\u{2019}t restart rclone", why, "Try again", cx);
+                    }
                 }
             })
             .ok();
