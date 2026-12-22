@@ -74,8 +74,15 @@ impl Workspace {
         let tasks = cx.new(|cx| TasksPane::new(weak.clone(), jobs.clone(), cx));
         let sync_pane = cx.new(|cx| SyncPane::new(weak.clone(), cx));
         let daemon = cx.new(|cx| DaemonStatus::new(weak.clone(), service.clone(), window, cx));
-        // Re-render the status bar when the daemon's health changes.
-        cx.observe(&daemon, |_, _, cx| cx.notify()).detach();
+        // The status bar and its open popover show the daemon's health.
+        cx.observe(&daemon, |this, _, cx| {
+            if let Some(menu) = this.rc_popover() {
+                let spec = this.rc_menu_spec(cx);
+                menu.update(cx, |menu, cx| menu.update_spec(spec, cx));
+            }
+            cx.notify();
+        })
+        .detach();
         // Closing the (only) window quits, so it gets the same running-jobs guard,
         // unless tasks or mounts keep the app running.
         let ws = weak.clone();

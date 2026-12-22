@@ -40,7 +40,14 @@ pub(crate) enum MenuMark {
 
 impl MenuRow {
     fn is_item(&self) -> bool {
-        matches!(self, MenuRow::Item { .. })
+        self.id().is_some()
+    }
+
+    fn id(&self) -> Option<&gpui::ElementId> {
+        match self {
+            MenuRow::Item { id, .. } => Some(id),
+            MenuRow::Label(_) | MenuRow::Separator => None,
+        }
     }
 }
 
@@ -190,6 +197,20 @@ impl ContextMenu {
             focus_handle: cx.focus_handle(),
             focused: false,
         }
+    }
+
+    /// Show `spec` instead, while open; the highlight stays on its item, or goes
+    /// back to the first if that is gone.
+    pub(crate) fn update_spec(&mut self, spec: MenuSpec, cx: &mut Context<Self>) {
+        let selected = self.selected.and_then(|i| self.rows.get(i)).and_then(MenuRow::id);
+        self.selected = spec
+            .rows
+            .iter()
+            .position(|r| selected.is_some() && r.id() == selected)
+            .or_else(|| spec.rows.iter().position(MenuRow::is_item));
+        self.header = spec.header;
+        self.rows = spec.rows;
+        cx.notify();
     }
 
     /// Indices of the selectable rows, in display order (separators skipped).
@@ -399,5 +420,26 @@ impl Render for ContextMenu {
             .text_color(rgb(FG))
             .on_mouse_down_out(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(DismissEvent)))
             .children(items)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn an_open_menu_keeps_its_highlight_when_updated(cx: &mut gpui::TestAppContext) {
+        let spec = |ids: &[&'static str]| {
+            ids.iter().fold(MenuSpec::new().label("rclone"), |m, id| m.item(*id, *id, "icons/x.svg", |_, _, _| {}))
+        };
+        let menu =
+            cx.new(|cx| ContextMenu::new(spec(&["reconnect", "restart", "logs"]), WeakEntity::new_invalid(), cx));
+        menu.update(cx, |menu, cx| {
+            menu.step(false, cx);
+            menu.update_spec(spec(&["reconnect", "logs"]), cx);
+            assert_eq!(menu.selected, Some(2), "still on logs");
+            menu.update_spec(spec(&["reconnect"]), cx);
+            assert_eq!(menu.selected, Some(1), "logs is gone");
+        });
     }
 }
