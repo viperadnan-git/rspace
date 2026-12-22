@@ -1,7 +1,5 @@
 //! Mount / unmount lifecycle, per-remote status and mount config.
 
-use std::collections::BTreeMap;
-
 use super::*;
 
 /// A remote's mount, from asking for it until it is gone. Shown under the
@@ -11,8 +9,8 @@ pub(crate) enum MountState {
     Mounting,
     /// Mounted, with this many files queued or uploading (`vfs/stats`).
     Mounted(u64),
-    /// Mounted, being unmounted or remounted.
-    Unmounting,
+    /// Mounted, being unmounted or remounted; counted likewise.
+    Unmounting(u64),
     /// Not mounted though it should be: a mount, remount or restart failed, or
     /// it went away mid-upload, for this reason (rclone's, when it gave one).
     Failed(String),
@@ -20,7 +18,15 @@ pub(crate) enum MountState {
 
 impl MountState {
     pub(crate) fn is_mounted(&self) -> bool {
-        matches!(self, Self::Mounted(_) | Self::Unmounting)
+        matches!(self, Self::Mounted(_) | Self::Unmounting(_))
+    }
+
+    /// Files it has yet to upload, as last read.
+    pub(crate) fn uploads(&self) -> u64 {
+        match self {
+            Self::Mounted(n) | Self::Unmounting(n) => *n,
+            Self::Mounting | Self::Failed(_) => 0,
+        }
     }
 
     /// What can be done with a mount in this state, wherever it is listed.
@@ -28,7 +34,7 @@ impl MountState {
         use MountAction::*;
         match self {
             Self::Mounted(_) => &[Reveal, CopyPath, Unmount],
-            Self::Unmounting => &[Reveal, CopyPath],
+            Self::Unmounting(_) => &[Reveal, CopyPath],
             Self::Failed(_) => &[Retry, Dismiss],
             Self::Mounting => &[],
         }
@@ -108,8 +114,9 @@ impl MountFailure {
         self.detail.clone().unwrap_or_else(|| self.summary.clone())
     }
 
-    fn toast(&self) -> ToastBody {
-        let body = ToastBody::failed(self.summary.clone());
+    /// News of `remote`'s mount, until that changes (see `set_mount_state`).
+    fn toast(&self, remote: &str) -> ToastBody {
+        let body = ToastBody::failed(self.summary.clone()).away(mount_tag(remote));
         match &self.detail {
             Some(detail) => body.detail(detail.clone()),
             None => body,
@@ -125,27 +132,14 @@ type MountDone = Box<dyn FnOnce(&mut Workspace, Result<(), MountFailure>, &mut C
 
 /// Take over the counts `read`; whether any changed. The last count stands for
 /// a mount whose uploads couldn't be read.
-fn record_uploads(mounts: &mut HashMap<String, MountState>, read: &HashMap<String, u64>) -> bool {
+fn record_uploads(mounts: &mut HashMap<String, MountState>, read: &[(String, u64)]) -> bool {
     let mut changed = false;
-    for (remote, state) in mounts {
-        if let (MountState::Mounted(n), Some(&next)) = (state, read.get(remote)) {
-            changed |= std::mem::replace(n, next) != next;
+    for (remote, next) in read {
+        if let Some(MountState::Mounted(n) | MountState::Unmounting(n)) = mounts.get_mut(remote) {
+            changed |= std::mem::replace(n, *next) != *next;
         }
     }
     changed
-}
-
-/// The mounts with files to upload, by name: as `read`, else as last counted.
-fn with_uploads(mounts: &HashMap<String, MountState>, read: Vec<(String, u64)>) -> Vec<(String, u64)> {
-    let mut left: BTreeMap<String, u64> = mounts
-        .iter()
-        .filter_map(|(remote, state)| match state {
-            MountState::Mounted(n) => Some((remote.clone(), *n)),
-            _ => None,
-        })
-        .collect();
-    left.extend(read);
-    left.into_iter().filter(|(_, n)| *n > 0).collect()
 }
 
 impl Workspace {
@@ -162,6 +156,7 @@ impl Workspace {
         let pending = self.toast(ToastBody::working(format!("{verb} {remote}\u{2026}")), cx);
         let ok_msg = format!("{remote} {}", if mounting { "mounted" } else { "unmounted" });
         let at = mountpoint(&remote);
+        let name = remote.clone();
         self.run_mount(
             remote,
             at,
@@ -169,7 +164,7 @@ impl Workspace {
             Box::new(move |this, result, cx| {
                 let body = match result {
                     Ok(()) => ToastBody::done(ok_msg),
-                    Err(e) => e.toast(),
+                    Err(e) => e.toast(&name),
                 };
                 this.resolve_toast(pending, body, cx);
             }),
@@ -181,13 +176,14 @@ impl Workspace {
     pub(crate) fn unmount_all(&mut self, cx: &mut Context<Self>) {
         for remote in self.mounted_remotes() {
             let at = mountpoint(&remote);
+            let name = remote.clone();
             self.run_mount(
                 remote,
                 at,
                 MountOp::Unmount,
-                Box::new(|this, result, cx| {
+                Box::new(move |this, result, cx| {
                     if let Err(e) = result {
-                        this.toast(e.toast(), cx);
+                        this.toast(e.toast(&name), cx);
                     }
                 }),
                 cx,
@@ -198,14 +194,8 @@ impl Workspace {
     /// Run `op` on `remote` with its config, mounting at `at`, showing its
     /// state meanwhile.
     fn run_mount(&mut self, remote: String, at: Option<PathBuf>, op: MountOp, done: MountDone, cx: &mut Context<Self>) {
+        // Even if refused below: what the last attempt said is old news.
         self.withdraw(&mount_tag(&remote), cx);
-        let name = remote.clone();
-        let done: MountDone = Box::new(move |this, result, cx| {
-            if let Err(e) = &result {
-                this.notify_os(mount_tag(&name), e.summary.clone(), e.detail.clone().unwrap_or_default(), cx);
-            }
-            done(this, result, cx);
-        });
         let Some(mountpoint) = at else {
             let failure = MountFailure { summary: "Couldn\u{2019}t find a place to mount".into(), detail: None };
             done(self, Err(failure), cx);
@@ -221,11 +211,8 @@ impl Workspace {
             done(self, Err(MountFailure { summary, detail: None }), cx);
             return;
         }
-        let uploads = match self.mount_state(&remote) {
-            Some(MountState::Mounted(n)) => *n,
-            _ => 0,
-        };
-        let state = if op == MountOp::Mount { MountState::Mounting } else { MountState::Unmounting };
+        let uploads = self.mount_state(&remote).map_or(0, MountState::uploads);
+        let state = if op == MountOp::Mount { MountState::Mounting } else { MountState::Unmounting(uploads) };
         self.set_mount_state(&remote, Some(state), cx);
         let config = self.mount_config_for(&remote);
         let service = self.app.service.clone();
@@ -233,6 +220,7 @@ impl Workspace {
             let (result, mounted) = service.mount_op(op, remote.clone(), mountpoint, config).await;
             let result = result.map_err(|e| MountFailure::of(&e));
             this.update(cx, |this, cx| {
+                let uploads = this.mount_state(&remote).map_or(0, MountState::uploads);
                 let state = match &result {
                     _ if mounted => Some(MountState::Mounted(uploads)),
                     Err(e) if op != MountOp::Unmount => Some(MountState::Failed(e.reason())),
@@ -281,12 +269,14 @@ impl Workspace {
         names
     }
 
-    /// Set (or clear) `remote`'s state, and mirror mounts to the Dock and tray.
-    fn set_mount_state(&mut self, remote: &str, state: Option<MountState>, cx: &mut Context<Self>) {
+    /// Set (or clear) `remote`'s state, which ends the news of the last one, and
+    /// mirror mounts to the Dock and tray.
+    pub(crate) fn set_mount_state(&mut self, remote: &str, state: Option<MountState>, cx: &mut Context<Self>) {
         match state {
             Some(s) => self.mounts.insert(remote.to_string(), s),
             None => self.mounts.remove(remote),
         };
+        self.withdraw(&mount_tag(remote), cx);
         self.mounts_changed(cx);
     }
 
@@ -318,7 +308,6 @@ impl Workspace {
                 let Some(pending) = service.pending_uploads().await else {
                     continue;
                 };
-                let pending: HashMap<String, u64> = pending.into_iter().collect();
                 let Ok(()) = this.update(cx, |this, cx| this.apply_uploads(&pending, cx)) else {
                     return;
                 };
@@ -348,15 +337,19 @@ impl Workspace {
         }
     }
 
-    fn apply_uploads(&mut self, pending: &HashMap<String, u64>, cx: &mut Context<Self>) {
+    fn apply_uploads(&mut self, pending: &[(String, u64)], cx: &mut Context<Self>) {
         if record_uploads(&mut self.mounts, pending) {
             self.mounts_changed(cx);
         }
     }
 
     /// Files each mount has yet to upload, read now, for those with any.
-    pub(crate) fn uploads_left(&self) -> Vec<(String, u64)> {
-        with_uploads(&self.mounts, self.app.service.pending_uploads_blocking())
+    pub(crate) fn uploads_left(&mut self, cx: &mut Context<Self>) -> Vec<(String, u64)> {
+        self.apply_uploads(&self.app.service.pending_uploads_blocking(), cx);
+        let mut left: Vec<_> = self.mounts.iter().map(|(remote, s)| (remote.clone(), s.uploads())).collect();
+        left.retain(|(_, n)| *n > 0);
+        left.sort();
+        left
     }
 
     /// Mount the remotes marked to mount at startup, once, when the remote list
@@ -431,6 +424,10 @@ impl Workspace {
                 if result.is_ok() || !this.is_mounted(&name) {
                     this.set_mount_path(&name, path);
                 }
+                // The dialog that asked shows it, not a toast.
+                if let Err(e) = &result {
+                    this.notify_os(mount_tag(&name), e.summary.clone(), e.detail.clone().unwrap_or_default(), cx);
+                }
                 done(this, result, cx);
             }),
             cx,
@@ -446,15 +443,11 @@ impl Workspace {
     /// Mark `failed` (remote, why) as failed after a daemon restart could not
     /// mount them again.
     pub(crate) fn mounts_lost(&mut self, failed: Vec<(String, MountError)>, cx: &mut Context<Self>) {
-        if failed.is_empty() {
-            return;
-        }
         for (remote, e) in failed {
             let failure = MountFailure::from_mount(&e);
-            self.toast(failure.toast().away(mount_tag(&remote)), cx);
-            self.mounts.insert(remote, MountState::Failed(failure.reason()));
+            self.set_mount_state(&remote, Some(MountState::Failed(failure.reason())), cx);
+            self.toast(failure.toast(&remote), cx);
         }
-        self.mounts_changed(cx);
     }
 
     pub(crate) fn reveal_mount(&self, remote: &str, cx: &mut Context<Self>) {
@@ -472,18 +465,12 @@ mod tests {
     fn unread_uploads_keep_their_last_count() {
         let mut mounts = HashMap::from([
             ("a".to_string(), MountState::Mounted(2)),
-            ("b".to_string(), MountState::Mounted(3)),
+            ("b".to_string(), MountState::Unmounting(3)),
             ("c".to_string(), MountState::Mounting),
         ]);
-        let left = |mounts: &_, read: &[(&str, u64)]| {
-            let read = read.iter().map(|(r, n)| (r.to_string(), *n)).collect();
-            with_uploads(mounts, read).into_iter().map(|(r, n)| format!("{r}{n}")).collect::<Vec<_>>()
-        };
-        assert_eq!(left(&mounts, &[]), ["a2", "b3"]);
-        assert_eq!(left(&mounts, &[("a", 0)]), ["b3"]);
-
-        assert!(record_uploads(&mut mounts, &HashMap::from([("a".to_string(), 0)])));
-        assert!(!record_uploads(&mut mounts, &HashMap::new()));
-        assert_eq!(left(&mounts, &[]), ["b3"]);
+        assert!(!record_uploads(&mut mounts, &[]));
+        assert!(record_uploads(&mut mounts, &[("a".to_string(), 0), ("c".to_string(), 1)]));
+        let left = |remote: &str| mounts[remote].uploads();
+        assert_eq!([left("a"), left("b"), left("c")], [0, 3, 0]);
     }
 }

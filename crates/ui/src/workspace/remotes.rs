@@ -92,9 +92,7 @@ impl Workspace {
         }
         rspace_core::set_mount_path(new, rspace_core::custom_mountpoint(old));
         rspace_core::set_mount_path(old, None);
-        if self.mounts.remove(old).is_some() {
-            self.mounts_changed(cx);
-        }
+        self.set_mount_state(old, None, cx);
         if let Some(path) = self.remote_paths.remove(old) {
             self.remote_paths.insert(new.to_string(), path);
         }

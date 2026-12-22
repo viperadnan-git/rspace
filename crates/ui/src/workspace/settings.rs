@@ -161,7 +161,7 @@ impl Workspace {
     /// confirm.
     pub(crate) fn allow_exit(&mut self, exit: Exit, cx: &mut Context<Self>) -> bool {
         let running = self.jobs.read(cx).running_count();
-        let uploads = if !self.any_mounted() { Vec::new() } else { self.uploads_left() };
+        let uploads = if !self.any_mounted() { Vec::new() } else { self.uploads_left(cx) };
         if running == 0 && uploads.is_empty() {
             return true;
         }

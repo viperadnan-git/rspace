@@ -398,8 +398,7 @@ mod tray {
     fn look(now: &Shown) -> (Icon, String) {
         let mounts = &now.mounts;
         let tasks = now.tasks.unwrap_or_default();
-        let uploads: u64 =
-            mounts.iter().filter_map(|(_, s)| if let MountState::Mounted(n) = s { Some(*n) } else { None }).sum();
+        let uploads: u64 = mounts.iter().map(|(_, s)| s.uploads()).sum();
         let failed = mounts.iter().any(|(_, s)| matches!(s, MountState::Failed(_)));
         let (rgba, tip) = if failed {
             (ICONS[2], "rspace: a mount failed".to_string())
@@ -477,7 +476,7 @@ mod tests {
         assert!(!idle(1, 0, None), "still running");
         assert!(!idle(0, 1, None), "a task failed");
         assert!(!idle(0, 0, Some(MountState::Mounted(0))), "tasks done, still mounted");
-        assert!(!idle(0, 0, Some(MountState::Unmounting)), "unmount in flight");
+        assert!(!idle(0, 0, Some(MountState::Unmounting(0))), "unmount in flight");
         assert!(!idle(0, 0, Some(MountState::Failed("no".into()))), "a mount failed");
     }
 }
