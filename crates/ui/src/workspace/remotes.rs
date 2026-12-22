@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// Drop pins whose remote is gone from the config (deleted or renamed outside
+/// rspace). An empty list proves nothing: the config file may just be missing.
+/// Returns whether any were dropped.
+fn drop_stale_pins(pinned: &mut Vec<String>, remotes: &[RemoteInfo]) -> bool {
+    let before = pinned.len();
+    if !remotes.is_empty() {
+        pinned.retain(|name| remotes.iter().any(|r| &r.name == name));
+    }
+    pinned.len() != before
+}
+
 impl Workspace {
     pub(crate) fn load_remotes(&self, cx: &mut Context<Self>) {
         let service = self.app.service.clone();
@@ -11,6 +22,9 @@ impl Workspace {
                 match result {
                     Ok(remotes) => {
                         this.remotes = remotes;
+                        if drop_stale_pins(&mut this.pinned, &this.remotes) {
+                            this.app.db.save_pinned(&this.pinned);
+                        }
                         this.mount_at_startup(cx);
                     }
                     Err(e) if e.is_config_locked() => this.unlock_config(cx),
@@ -172,5 +186,23 @@ impl Workspace {
     pub(crate) fn select_remote(&mut self, name: Option<&str>, cx: &mut Context<Self>) {
         let ordered = self.ordered_remotes();
         self.sidebar.update(cx, |s, _| s.select_by_name(name, &ordered));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_pins_go_but_an_empty_config_keeps_them() {
+        let remotes = |names: &[&str]| -> Vec<RemoteInfo> {
+            names.iter().map(|n| RemoteInfo { name: n.to_string(), kind: String::new() }).collect()
+        };
+        let mut pinned = vec!["b".to_string(), "gone".into(), "a".into()];
+        assert!(!drop_stale_pins(&mut pinned, &remotes(&[])));
+        assert_eq!(pinned.len(), 3);
+        assert!(drop_stale_pins(&mut pinned, &remotes(&["a", "b", "c"])));
+        assert_eq!(pinned, ["b", "a"], "order kept");
+        assert!(!drop_stale_pins(&mut pinned, &remotes(&["a", "b"])));
     }
 }
