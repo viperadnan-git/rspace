@@ -3,6 +3,8 @@
 //! reaching back only to re-sync the views on recovery. The status-bar button
 //! and popover that surface it are rendered by `panels::status`.
 
+use std::time::Instant;
+
 use gpui::WeakEntity;
 
 use super::*;
@@ -18,14 +20,43 @@ pub(crate) enum RcHealth {
 }
 
 /// At most one automatic restart per this long, so an rclone that keeps
-/// crashing is left down (with Restart offered) rather than respawned forever.
+/// crashing isn't respawned nonstop.
 const AUTO_RESTART_EVERY: Duration = Duration::from_secs(60);
+
+#[derive(Debug, PartialEq)]
+enum CrashStep {
+    Restart,
+    /// Too soon to restart again: say so, once.
+    Tell,
+    Wait,
+}
+
+/// What to do about a crashed daemon, asked on every ping.
+#[derive(Default)]
+struct Crashes {
+    last_restart: Option<Instant>,
+    /// The user knows it is down.
+    told: bool,
+}
+
+impl Crashes {
+    fn next(&mut self, now: Instant) -> CrashStep {
+        if self.last_restart.is_none_or(|t| now.duration_since(t) >= AUTO_RESTART_EVERY) {
+            self.last_restart = Some(now);
+            CrashStep::Restart
+        } else if !std::mem::replace(&mut self.told, true) {
+            CrashStep::Tell
+        } else {
+            CrashStep::Wait
+        }
+    }
+}
 
 pub(crate) struct DaemonStatus {
     workspace: WeakEntity<Workspace>,
     service: Service,
     health: RcHealth,
-    last_auto_restart: Option<std::time::Instant>,
+    crashes: Crashes,
 }
 
 impl DaemonStatus {
@@ -54,13 +85,12 @@ impl DaemonStatus {
                                 return;
                             }
                             if matches!((&this.health, &health), (RcHealth::Down(_), RcHealth::Up)) {
+                                this.crashes.told = false;
                                 this.workspace.update(cx, |ws, cx| ws.withdraw(RCLONE_TAG, cx)).ok();
                             }
                             this.health = health;
-                            if crashed && this.last_auto_restart.is_none_or(|t| t.elapsed() >= AUTO_RESTART_EVERY) {
-                                tracing::warn!("rclone daemon exited unexpectedly; restarting");
-                                this.last_auto_restart = Some(std::time::Instant::now());
-                                this.restart(true, cx);
+                            if crashed {
+                                this.on_crash(cx);
                             }
                             cx.notify();
                         })
@@ -74,16 +104,49 @@ impl DaemonStatus {
             }
         })
         .detach();
-        Self { workspace, service, health: RcHealth::Unknown, last_auto_restart: None }
+        Self { workspace, service, health: RcHealth::Unknown, crashes: Crashes::default() }
     }
 
     pub(crate) fn health(&self) -> &RcHealth {
         &self.health
     }
 
+    fn on_crash(&mut self, cx: &mut Context<Self>) {
+        match self.crashes.next(Instant::now()) {
+            CrashStep::Restart => {
+                tracing::warn!("rclone daemon exited unexpectedly; restarting");
+                self.restart(true, cx);
+            }
+            CrashStep::Tell => {
+                self.toast_down("rclone stopped again", "rspace will restart it within a minute.", "Restart now", cx)
+            }
+            CrashStep::Wait => {}
+        }
+    }
+
+    /// Tell the user rclone is down, here and through the OS, until it is back.
+    fn toast_down(
+        &mut self,
+        title: &'static str,
+        why: impl Into<SharedString>,
+        restart: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        self.crashes.told = true;
+        self.workspace
+            .update(cx, |ws, cx| {
+                let again = Workspace::toast_action(cx, |ws, cx| {
+                    ws.daemon.update(cx, |d, cx| d.restart(false, cx));
+                });
+                ws.toast(ToastBody::failed(title).detail(why).action(restart, again).away(RCLONE_TAG), cx);
+            })
+            .ok();
+    }
+
     /// Mark the daemon healthy and re-sync the workspace views.
     fn on_daemon_up(&mut self, cx: &mut Context<Self>) {
         self.health = RcHealth::Up;
+        self.crashes.told = false;
         self.workspace
             .update(cx, |ws, cx| {
                 ws.withdraw(RCLONE_TAG, cx);
@@ -150,15 +213,7 @@ impl DaemonStatus {
                     Err(e) => {
                         let why = e.to_string();
                         this.health = RcHealth::Down(why.clone());
-                        this.workspace
-                            .update(cx, |ws, cx| {
-                                let again = Workspace::toast_action(cx, |ws, cx| {
-                                    ws.daemon.update(cx, |d, cx| d.restart(false, cx));
-                                });
-                                let body = ToastBody::failed("Couldn\u{2019}t restart rclone").detail(why);
-                                ws.toast(body.action("Restart", again).away(RCLONE_TAG), cx);
-                            })
-                            .ok();
+                        this.toast_down("Couldn\u{2019}t restart rclone", why, "Restart", cx);
                     }
                 }
                 cx.notify();
@@ -166,5 +221,21 @@ impl DaemonStatus {
             .ok();
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repeated_crash_is_told_once_until_the_next_restart() {
+        let mut crashes = Crashes::default();
+        let start = Instant::now();
+        let after = |secs| start + Duration::from_secs(secs);
+        assert_eq!(crashes.next(start), CrashStep::Restart);
+        assert_eq!(crashes.next(after(10)), CrashStep::Tell);
+        assert_eq!(crashes.next(after(13)), CrashStep::Wait);
+        assert_eq!(crashes.next(after(60)), CrashStep::Restart);
     }
 }
