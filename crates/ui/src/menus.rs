@@ -25,15 +25,9 @@ impl Workspace {
     /// bodies inline in the status bar; here they contribute only the backdrop.
     pub(crate) fn render_active_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(match self.menu.as_ref()? {
-            ActiveMenu::Items { menu, pos, .. } => deferred(
-                anchored()
-                    .position(*pos)
-                    .anchor(gpui::Anchor::TopLeft)
-                    .snap_to_window_with_margin(px(8.0))
-                    .child(menu.clone()),
-            )
-            .priority(3)
-            .into_any_element(),
+            ActiveMenu::Items { menu, pos, .. } => {
+                popover_layer(gpui::Anchor::TopLeft, Some(*pos), menu.clone()).into_any_element()
+            }
             ActiveMenu::RcPopover { .. } | ActiveMenu::SyncPopover => self.rc_popover_backdrop(cx).into_any_element(),
         })
     }

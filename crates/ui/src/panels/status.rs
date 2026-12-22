@@ -2,7 +2,7 @@
 //! job counts. The daemon health/logic lives in the `DaemonStatus` entity; this
 //! renders it with the shared popover/menu helpers (consistent with the menus).
 
-use gpui::{Anchor, anchored};
+use gpui::Anchor;
 
 use super::*;
 
@@ -286,10 +286,7 @@ fn status_cell(id: &'static str) -> Stateful<Div> {
 fn popover_above(corner: Anchor, card: impl IntoElement) -> impl IntoElement {
     let edge = div().absolute().top_0();
     let edge = if corner == Anchor::BottomRight { edge.right_0() } else { edge.left_0() };
-    edge.child(
-        deferred(anchored().anchor(corner).snap_to_window_with_margin(px(8.0)).child(div().pb_1().child(card)))
-            .priority(3),
-    )
+    edge.child(popover_layer(corner, None, card))
 }
 
 #[cfg(test)]
@@ -303,7 +300,7 @@ mod tests {
     impl Render for Bar {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let cell = |text: &'static str| {
-                let cell = status_cell(text).child(text);
+                let cell = status_cell(text).debug_selector(|| "cell".into()).child(text);
                 let card = div().w(px(200.0)).child(div().debug_selector(move || text.into()).child(text));
                 cell_with_popover(cell, Anchor::BottomLeft, Some(card))
             };
@@ -315,6 +312,11 @@ mod tests {
     fn popover_text_wraps(cx: &mut gpui::TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Bar);
         cx.run_until_parked();
+        let card = cx.debug_bounds("short").unwrap();
+        assert_eq!(card.left(), px(8.0), "clear of the window's edge");
+        let trigger = cx.debug_bounds("cell").unwrap();
+        // gpui rounds the popover to whole pixels.
+        assert!((card.bottom() - trigger.top()).abs() < px(1.0), "right above its trigger");
         let height = |cx: &mut gpui::VisualTestContext, id| cx.debug_bounds(id).unwrap().size.height;
         assert!(height(cx, LONG) > height(cx, "short"));
     }

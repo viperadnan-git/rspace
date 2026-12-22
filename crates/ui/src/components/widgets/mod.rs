@@ -4,9 +4,9 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyView, App, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
-    HighlightStyle, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Rems, Render, SharedString, Stateful,
-    StyledText, Window, div, prelude::*, px, rems, rgb, rgba, svg,
+    Anchor, Animation, AnimationExt as _, AnyView, App, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
+    HighlightStyle, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point, Rems, Render, SharedString,
+    Stateful, StyledText, Window, anchored, deferred, div, point, prelude::*, px, rems, rgb, rgba, svg,
 };
 
 use crate::text_input::TextInput;
@@ -295,6 +295,25 @@ pub fn status_dot(color: u32) -> Div {
     div().size(rem(6.0)).flex_shrink_0().rounded_full().bg(rgb(color))
 }
 
+/// Floats `card` with its `corner` at `at`, else where it is laid out, always
+/// clear of the window's edges. The gutter is part of what is kept inside the
+/// window: gpui's own snap margin applies only once the card overflows, so one
+/// flush with the edge would stay there.
+pub fn popover_layer(corner: Anchor, at: Option<Point<Pixels>>, card: impl IntoElement) -> impl IntoElement {
+    let gutter = px(8.0);
+    let out = |far: bool| if far { gutter } else { -gutter };
+    let offset = point(
+        out(matches!(corner, Anchor::TopRight | Anchor::BottomRight)),
+        out(matches!(corner, Anchor::BottomLeft | Anchor::BottomRight)),
+    );
+    let layer = anchored().anchor(corner).offset(offset).snap_to_window();
+    let layer = match at {
+        Some(at) => layer.position(at),
+        None => layer,
+    };
+    deferred(layer.child(div().p(gutter).child(card))).priority(3)
+}
+
 /// The shadow under menus, the palette and toasts: lighter than a modal's.
 pub fn menu_shadow() -> Vec<gpui::BoxShadow> {
     vec![gpui::BoxShadow::new(px(0.0), px(12.0), rgba(SHADOW_MENU).into()).blur_radius(px(32.0))]
@@ -540,6 +559,38 @@ pub fn form_field(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Popover(Anchor, Point<Pixels>);
+
+    impl Render for Popover {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let card = div().debug_selector(|| "card".into()).size(px(100.0));
+            div().size_full().child(popover_layer(self.0, Some(self.1), card))
+        }
+    }
+
+    #[gpui::test]
+    fn a_popover_keeps_off_the_window_edges(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Popover(Anchor::TopLeft, Point::default()));
+        let window = cx.update(|window, _| window.viewport_size());
+        let mut card = |corner, at| {
+            view.update(cx, |view, cx| {
+                *view = Popover(corner, at);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("card").unwrap()
+        };
+        let far = window.width - px(8.0);
+        for x in [0.0, 3.0, 8.0].map(px) {
+            assert_eq!(card(Anchor::BottomLeft, point(x, px(300.0))).left(), px(8.0));
+            assert_eq!(card(Anchor::BottomRight, point(window.width - x, px(300.0))).right(), far);
+        }
+        let free = card(Anchor::BottomLeft, point(px(50.0), px(300.0)));
+        assert_eq!((free.left(), free.bottom()), (px(50.0), px(300.0)), "in line with its trigger");
+        let corner = card(Anchor::TopLeft, point(window.width, window.height));
+        assert_eq!((corner.right(), corner.bottom()), (far, window.height - px(8.0)));
+    }
 
     #[gpui::test]
     fn a_long_field_error_wraps(cx: &mut gpui::TestAppContext) {

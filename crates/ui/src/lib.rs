@@ -48,8 +48,8 @@ use gpui::{
     AnyElement, App, AssetSource, Bounds, ClickEvent, ClipboardItem, Context, DismissEvent, Div, DragMoveEvent, Entity,
     FocusHandle, Focusable, Menu, MenuItem, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PathPromptOptions,
     Pixels, Point, ScrollHandle, ScrollStrategy, SharedString, Stateful, TitlebarOptions, UniformListScrollHandle,
-    WeakEntity, Window, WindowBounds, WindowOptions, actions, anchored, deferred, div, point, prelude::*, px, relative,
-    rgb, rgba, size, svg, uniform_list,
+    WeakEntity, Window, WindowBounds, WindowOptions, actions, deferred, div, point, prelude::*, px, relative, rgb,
+    rgba, size, svg, uniform_list,
 };
 use gpui_platform::application;
 use rspace_core::{
