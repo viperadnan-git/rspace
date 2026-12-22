@@ -332,6 +332,11 @@ impl Render for RcMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         focus_once(&mut self.focused, &self.focus_handle, window, cx);
         let rows = rows(&self.state.health);
+        // The field goes with its row; the keyboard must not go with it.
+        if !rows.contains(&Row::Limit) && self.field.focus_handle(cx).contains_focused(window, cx) {
+            self.choosing = false;
+            self.focus_handle.focus(window, cx);
+        }
         let down = matches!(self.state.health, RcHealth::Down(..));
         // The limit and, while down, the restart button are drawn above the rows.
         let items = rows.iter().filter(|r| **r != Row::Limit && !(down && **r == Row::Restart));
@@ -432,6 +437,16 @@ mod tests {
         step(cx);
         step(cx);
         assert_eq!(events.take(), [limit("10M"), limit("9M")]);
+    }
+
+    #[gpui::test]
+    fn the_keyboard_outlives_the_field(cx: &mut TestAppContext) {
+        let (menu, events, cx) = open(state(RcHealth::Up, None), cx);
+        cx.simulate_keystrokes("up right right right right enter");
+        menu.update(cx, |m, cx| m.show(state(RcHealth::Down(DownCause::Stopped, ERROR.into()), None), cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert_eq!(events.take(), [RcMenuEvent::Dismiss]);
     }
 
     #[gpui::test]
