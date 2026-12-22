@@ -138,10 +138,10 @@ The tag push triggers [`package.yml`](.github/workflows/package.yml): it runs
 then builds the macOS/Linux/Windows installers with
 [cargo-packager](https://github.com/crabnebula-dev/cargo-packager), signs the
 auto-update artifacts, and publishes the GitHub Release with `latest.json`.
-GitHub's generated notes list merged PRs only, so commits pushed straight to
-`main` show up as just a compare link; write the notes by hand. Push one release
-tag at a time: whichever release publishes last becomes "latest", which is what
-installed apps update to.
+The release notes, also shown in the app's update dialog, come from the `feat`,
+`fix`, `perf` and breaking (`!`) commit subjects since the last tag. Push one
+release tag at a time: whichever release publishes last becomes "latest", which
+is what installed apps update to.
 
 One-time repo secret:
 

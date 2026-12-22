@@ -178,6 +178,8 @@ jobs:
           path: dl
           merge-multiple: true
 
+      # From the commit subjects since the last tag. Only types users notice are
+      # listed; AGENTS.md says how to word them.
       - name: Write release notes
         shell: bash
         run: |
@@ -186,15 +188,21 @@ jobs:
           range="${prev:+$prev..}$GITHUB_REF_NAME"
           section() {
             local lines
-            lines="$(git log --no-merges --format='%h %s' "$range" \
-              | sed -nE "s/^([0-9a-f]+) ($2)(\([^)]*\))?!?: (.*)$/- \4 (\1)/p")"
+            lines="$(git log --no-merges --format=%s "$range" | sed -nE "s/^$2: +//p" \
+              | awk '{ print "- " toupper(substr($0, 1, 1)) substr($0, 2) }')"
             if [ -n "$lines" ]; then printf '### %s\n\n%s\n\n' "$1" "$lines"; fi
           }
-          changes="$(section Features feat; section Fixes fix; section Other 'perf|refactor|build')"
-          notes="$(cat .github/release_notes.md)"
-          notes="${notes//'{{version}}'/${GITHUB_REF_NAME#v}}"
-          notes="${notes//'{{changes}}'/$changes}"
-          printf '%s\n' "$notes" > notes.md
+          scope='(\([^)]*\))?'
+          changes="$(section 'Breaking changes' "[a-z]+$scope!"; section New "feat$scope"
+            section Improved "perf$scope"; section Fixed "fix$scope")"
+          changes="${changes:-Internal improvements only.}"
+          { printf '%s\n\n' "$changes"; sed "s/{{version}}/${GITHUB_REF_NAME#v}/g" .github/release_notes.md; } > notes.md
+          if [ -n "$prev" ]; then
+            printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' \
+              "$GITHUB_REPOSITORY" "$prev" "$GITHUB_REF_NAME" >> notes.md
+          fi
+          # The app's update dialog shows plain text.
+          printf '%s\n' "$changes" | sed -E 's/^### //; s/^- /• /' > whats_new.txt
           cat notes.md
 
       - name: Assemble latest.json
@@ -207,8 +215,8 @@ jobs:
           platforms="$(for f in dl/frag/*.json; do
             jq --arg k "$(basename "$f" .json)" '{($k): .}' "$f"
           done | jq -s 'add')"
-          jq -n --arg v "$version" --argjson p "$platforms" \
-            '{version:$v, platforms:$p}' > latest.json
+          jq -n --arg v "$version" --argjson p "$platforms" --rawfile n whats_new.txt \
+            '{version:$v, notes:$n, platforms:$p}' > latest.json
           cat latest.json
           # Clients read this from releases/latest; a partial one breaks every install.
           jq -e '(.platforms|length) == 4 and (.platforms|all(.url != "" and .signature != ""))' \
@@ -221,4 +229,3 @@ jobs:
             dl/upload/*
             latest.json
           body_path: notes.md
-          generate_release_notes: true
