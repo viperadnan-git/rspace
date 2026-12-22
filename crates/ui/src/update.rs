@@ -102,6 +102,8 @@ impl Workspace {
     }
 
     fn install_update(&mut self, version: &str, cx: &mut Context<Self>) {
+        // What the last attempt said is old news.
+        self.withdraw(UPDATE_TAG, cx);
         let name = format!("rspace {version}");
         let toast = self.toast(ToastBody::working(format!("Downloading {name}\u{2026}")), cx);
         self.installing_update = true;
