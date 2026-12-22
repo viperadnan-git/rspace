@@ -25,7 +25,7 @@ pub const FG_SUBTLE: u32 = 0x939597; // labels, placeholders, metadata
 
 /// Accent fill: primary buttons, checked controls. Carries `ON_ACCENT` text.
 pub const ACCENT: u32 = 0x3774cc;
-pub const ACCENT_HOVER: u32 = 0x2f68b8;
+pub const ACCENT_HOVER: u32 = 0x2a5ca6;
 /// Accent as text/icon/outline: links, match highlights, focus, spinners.
 pub const ACCENT_TEXT: u32 = 0x64a3ff;
 /// Translucent accent wash for drop targets and selected chips.

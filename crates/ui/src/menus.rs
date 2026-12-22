@@ -25,15 +25,9 @@ impl Workspace {
     /// bodies inline in the status bar; here they contribute only the backdrop.
     pub(crate) fn render_active_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(match self.menu.as_ref()? {
-            ActiveMenu::Items { menu, pos, .. } => deferred(
-                anchored()
-                    .position(*pos)
-                    .anchor(gpui::Anchor::TopLeft)
-                    .snap_to_window_with_margin(px(8.0))
-                    .child(menu.clone()),
-            )
-            .priority(3)
-            .into_any_element(),
+            ActiveMenu::Items { menu, pos, .. } => {
+                popover_layer(gpui::Anchor::TopLeft, Some(*pos), menu.clone()).into_any_element()
+            }
             ActiveMenu::RcPopover { .. } | ActiveMenu::SyncPopover => self.rc_popover_backdrop(cx).into_any_element(),
         })
     }
@@ -45,36 +39,18 @@ impl Workspace {
     }
 
     /// The open daemon popover's menu, for the status bar to render in place.
-    pub(crate) fn rc_popover(&self) -> Option<Entity<ContextMenu>> {
+    pub(crate) fn rc_popover(&self) -> Option<Entity<RcMenu>> {
         match &self.menu {
             Some(ActiveMenu::RcPopover { menu, .. }) => Some(menu.clone()),
             _ => None,
         }
     }
 
-    /// Build a menu for a caller that anchors it itself (the status-bar
-    /// popovers), rather than at a cursor position.
-    pub(crate) fn build_menu(
-        &mut self,
-        spec: MenuSpec,
-        cx: &mut Context<Self>,
-    ) -> (Entity<ContextMenu>, gpui::Subscription) {
-        let weak = cx.entity().downgrade();
-        let menu = cx.new(|cx| ContextMenu::new(spec, weak, cx));
-        let sub = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
-            this.close_menus();
-            cx.notify();
-        });
-        (menu, sub)
-    }
-
     pub(crate) fn sync_popover_open(&self) -> bool {
         matches!(self.menu, Some(ActiveMenu::SyncPopover))
     }
 
-    /// The elevated popover card: occludes content behind it and dismisses on an
-    /// outside mouse-down. Used both free-anchored (menus) and attached to a
-    /// trigger element (the status-bar daemon button).
+    /// The elevated popover card; occludes content behind it.
     pub(crate) fn popover_surface(&self, id: &'static str, items: Vec<AnyElement>) -> Stateful<Div> {
         v_flex().id(id).occlude().min_w(rem(180.0)).p_1().map(menu_chrome).text_color(rgb(FG)).children(items)
     }

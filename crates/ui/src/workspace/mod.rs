@@ -3,9 +3,12 @@
 use super::*;
 
 mod dock;
+mod events;
+mod init;
 mod layout;
 pub(crate) mod modal;
 mod navigation;
+pub(crate) mod os_notifications;
 pub(crate) mod pane;
 mod remotes;
 mod render;

@@ -1,5 +1,6 @@
 //! Toasts raised by the workspace, and the wording of finished tasks.
 
+use super::os_notifications::task_tag;
 use super::*;
 
 /// The toast for the latest finished task, so that more of the same kind add
@@ -12,13 +13,22 @@ pub(crate) struct Finished {
 }
 
 impl Workspace {
-    /// Show `body`; the id lets [`Self::resolve_toast`] replace it later.
+    /// Show `body`, here and to the OS if it says so (see [`ToastBody::away`]);
+    /// the id lets [`Self::resolve_toast`] replace it later.
     pub(crate) fn toast(&mut self, body: ToastBody, cx: &mut Context<Self>) -> usize {
+        self.tell_os(&body, cx);
         self.toasts.update(cx, |t, cx| t.push(body, cx))
     }
 
-    pub(crate) fn resolve_toast(&mut self, id: usize, body: ToastBody, cx: &mut Context<Self>) {
-        self.toasts.update(cx, |t, cx| t.resolve(id, body, cx));
+    pub(crate) fn resolve_toast(&mut self, id: usize, body: ToastBody, cx: &mut Context<Self>) -> usize {
+        self.tell_os(&body, cx);
+        self.toasts.update(cx, |t, cx| t.resolve(id, body, cx))
+    }
+
+    fn tell_os(&mut self, body: &ToastBody, cx: &App) {
+        if let Some((tag, title, text)) = body.os_text() {
+            self.notify_os(tag, title, text, cx);
+        }
     }
 
     /// A toast button's handler that runs on the workspace.
@@ -34,8 +44,9 @@ impl Workspace {
 
     pub(crate) fn on_job_finished(&mut self, job: &Job, cx: &mut Context<Self>) {
         let outcome = Outcome::new(job.kind, &job.targets);
+        self.tallies.entry(job.action).or_default().add(job.id, outcome.clone(), job.error.as_deref());
         if job.failed() {
-            self.task_failed(job, outcome, cx);
+            self.task_failed(job.action, cx);
         } else {
             // A completed bisync sets the baseline: the next run reconciles
             // instead of resyncing again.
@@ -47,17 +58,36 @@ impl Workspace {
         cx.notify();
     }
 
-    fn task_failed(&mut self, job: &Job, outcome: Outcome, cx: &mut Context<Self>) {
-        let id = job.id;
-        let title = format!("Couldn\u{2019}t {} {}", outcome.base, outcome.name);
-        self.notify_finished(&title, job.error.as_deref(), cx);
-        let retry = Self::toast_action(cx, move |this, cx| this.retry_job(id, cx));
+    /// Post the actions with no task left running.
+    pub(crate) fn settle_actions(&mut self, cx: &mut Context<Self>) {
+        // Runs on every job update. Newest first: those are the ones still running.
+        let jobs = self.jobs.read(cx).items();
+        let running = |action| jobs.iter().rev().any(|j| !j.done && j.action == action);
+        let settled: Vec<_> = self.tallies.extract_if(|action, _| !running(*action)).collect();
+        for (action, tally) in settled {
+            let Some((title, detail)) = tally.summary() else { continue };
+            self.notify_os(task_tag(action), title, detail.unwrap_or_default(), cx);
+        }
+    }
+
+    /// One toast for all the failures of an action.
+    fn task_failed(&mut self, action: usize, cx: &mut Context<Self>) {
+        let Some(tally) = self.tallies.get_mut(&action) else { return };
+        let (ids, shown): (Vec<_>, _) = (tally.failed().map(|t| t.id).collect(), tally.toast);
+        let (title, detail) = tally.failure();
+        let retry = Self::toast_action(cx, move |this, cx| this.retry_selected_tasks(&ids, cx));
         let details = Self::toast_action(cx, |this, cx| this.set_screen(Some(Screen::Tasks), cx));
         let mut body = ToastBody::failed(title).action("Try again", retry).action("Details", details);
-        if let Some(error) = &job.error {
-            body = body.detail(error.clone());
+        if let Some(detail) = detail {
+            body = body.detail(detail);
         }
-        self.toast(body, cx);
+        let toast = match shown {
+            Some(id) => self.resolve_toast(id, body, cx),
+            None => self.toast(body, cx),
+        };
+        if let Some(tally) = self.tallies.get_mut(&action) {
+            tally.toast = Some(toast);
+        }
     }
 
     fn task_done(&mut self, job: &Job, outcome: Outcome, cx: &mut Context<Self>) {
@@ -67,8 +97,7 @@ impl Workspace {
             .take()
             .filter(|f| f.past == past && f.detail == detail && self.toasts.read(cx).contains(f.toast));
         let count = earlier.as_ref().map_or(1, |f| f.count + 1);
-        let title = if count == 1 { format!("{past} {name}") } else { format!("{past} {}", plural(count, "item")) };
-        self.notify_finished(&title, detail.as_deref(), cx);
+        let title = format!("{past} {}", name_or_count(count, &name, "item"));
         let mut body = ToastBody::done(title);
         if let Some(detail) = &detail {
             body = body.detail(detail.clone());
@@ -80,28 +109,10 @@ impl Workspace {
             body = body.action("Show", show);
         }
         let toast = match earlier {
-            Some(f) => {
-                self.resolve_toast(f.toast, body, cx);
-                f.toast
-            }
+            Some(f) => self.resolve_toast(f.toast, body, cx),
             None => self.toast(body, cx),
         };
         self.finished = Some(Finished { toast, past, detail, count });
-    }
-
-    /// Post an OS notification for a finished task, but only when the window
-    /// isn't frontmost: the toast covers the case where the user is looking.
-    /// One shared tag, so a newer finish replaces the last (no stacking).
-    fn notify_finished(&self, title: &str, detail: Option<&str>, cx: &mut Context<Self>) {
-        if self.window_active {
-            return;
-        }
-        cx.show_system_notification(gpui::SystemNotification {
-            tag: "rspace-transfer".into(),
-            title: title.to_string().into(),
-            body: detail.unwrap_or_default().to_string().into(),
-            actions: Vec::new(),
-        });
     }
 
     /// Mounts block `title`; say how many, and offer to unmount them.
@@ -121,7 +132,83 @@ impl Workspace {
     }
 }
 
+/// How the tasks of one action went so far.
+#[derive(Default)]
+pub(crate) struct Tally {
+    tasks: Vec<TaskEnd>,
+    /// The toast listing the failures.
+    toast: Option<usize>,
+}
+
+struct TaskEnd {
+    id: usize,
+    outcome: Outcome,
+    /// Why it failed, if it did.
+    error: Option<String>,
+}
+
+/// What all of `items` have in common.
+fn shared<T: PartialEq>(mut items: impl Iterator<Item = T>) -> Option<T> {
+    let first = items.next()?;
+    items.all(|i| i == first).then_some(first)
+}
+
+impl Tally {
+    fn add(&mut self, id: usize, outcome: Outcome, error: Option<&str>) {
+        self.tasks.push(TaskEnd { id, outcome, error: error.map(Into::into) });
+    }
+
+    /// Leave out `ids`, tried again: they count under their new action.
+    pub(crate) fn retried(&mut self, ids: &[usize]) {
+        self.tasks.retain(|t| !ids.contains(&t.id));
+    }
+
+    fn failed(&self) -> impl Iterator<Item = &TaskEnd> {
+        self.tasks.iter().filter(|t| t.error.is_some())
+    }
+
+    /// Past and base verb, and what to count the tasks as; neutral once they
+    /// differ (a retry of several).
+    fn words(&self) -> (&'static str, &'static str, &'static str) {
+        match shared(self.tasks.iter().map(|t| (t.outcome.past, t.outcome.base))) {
+            Some((past, base)) => (past, base, "item"),
+            None => ("Finished", "finish", "task"),
+        }
+    }
+
+    fn detail(&self) -> Option<String> {
+        shared(self.tasks.iter().map(|t| &t.outcome.detail))?.clone()
+    }
+
+    /// The failures: what couldn't be done, and why or where.
+    fn failure(&self) -> (String, Option<String>) {
+        let (_, base, noun) = self.words();
+        let name = self.failed().next().map_or("", |t| &t.outcome.name);
+        let what = name_or_count(self.failed().count() as u64, name, noun);
+        let why = shared(self.failed().map(|t| &t.error)).cloned().flatten();
+        (format!("Couldn\u{2019}t {base} {what}"), why.or_else(|| self.detail()))
+    }
+
+    /// The whole action, once done; `None` if all of it was tried again.
+    fn summary(&self) -> Option<(String, Option<String>)> {
+        let (past, base, noun) = self.words();
+        let (total, failed) = (self.tasks.len(), self.failed().count());
+        let first = self.tasks.first()?;
+        Some(match failed {
+            0 => (format!("{past} {}", name_or_count(total as u64, &first.outcome.name, noun)), self.detail()),
+            _ if failed == total => self.failure(),
+            _ => (format!("Couldn\u{2019}t {base} {failed} of {}", plural(total as u64, noun)), self.failure().1),
+        })
+    }
+}
+
+/// The one thing's `name`, else how many.
+fn name_or_count(n: u64, name: &str, noun: &str) -> String {
+    if n == 1 { name.to_string() } else { plural(n, noun) }
+}
+
 /// How a finished task reads: "Copied report.pdf", "To nas:backup".
+#[derive(Clone)]
 struct Outcome {
     past: &'static str,
     /// After "Couldn't".
@@ -199,5 +286,61 @@ mod tests {
         case(Op(Operation::Delete), &[at("a", "x/a")], "Deleted a", Some("From nas:x"));
         case(Op(Operation::Delete), &[at("nas", "")], "Deleted everything on nas", None);
         case(Op(Operation::CopyUrl), &[at("f.zip", "dl")], "Copied f.zip", Some("To nas:dl"));
+    }
+
+    fn copied(name: &str, dir: &str) -> Outcome {
+        let at = |path: String| JobTarget::new(name.to_string(), "nas".into(), path, false);
+        Outcome::new(JobKind::Op(Operation::Copy), &[at(format!("src/{name}")), at(format!("{dir}/{name}"))])
+    }
+
+    fn tally(tasks: &[(&str, &str, Option<&str>)]) -> Tally {
+        let mut tally = Tally::default();
+        for (id, (name, dir, error)) in tasks.iter().enumerate() {
+            tally.add(id, copied(name, dir), *error);
+        }
+        tally
+    }
+
+    #[test]
+    fn summary_covers_the_whole_action() {
+        let case = |tasks: &[(&str, &str, Option<&str>)], title: &str, body: Option<&str>| {
+            let (t, b) = tally(tasks).summary().unwrap();
+            assert_eq!((t.as_str(), b.as_deref()), (title, body));
+        };
+        case(&[("a", "x", None)], "Copied a", Some("To nas:x"));
+        case(&[("a", "x", Some("full"))], "Couldn\u{2019}t copy a", Some("full"));
+        case(&[("a", "x", None), ("b", "x", None)], "Copied 2 items", Some("To nas:x"));
+        case(&[("a", "x", None), ("b", "y", None)], "Copied 2 items", None);
+        case(&[("a", "x", None), ("b", "x", Some("full"))], "Couldn\u{2019}t copy 1 of 2 items", Some("full"));
+        case(&[("a", "x", Some("full")), ("b", "x", Some("gone"))], "Couldn\u{2019}t copy 2 items", Some("To nas:x"));
+    }
+
+    #[test]
+    fn tasks_of_different_kinds_share_no_verb() {
+        let delete = || Outcome::new(JobKind::Op(Operation::Delete), &[at("b", "x/b")]);
+        let mut done = tally(&[("a", "x", None)]);
+        done.add(1, delete(), None);
+        assert_eq!(done.summary(), Some(("Finished 2 tasks".into(), None)));
+        let mut failed = tally(&[("a", "x", Some("full"))]);
+        failed.add(1, delete(), Some("gone"));
+        assert_eq!(failed.summary(), Some(("Couldn\u{2019}t finish 2 tasks".into(), None)));
+    }
+
+    #[test]
+    fn failure_names_the_one_that_failed() {
+        let one = tally(&[("a", "x", None), ("b", "x", Some("full"))]);
+        assert_eq!(one.failure(), ("Couldn\u{2019}t copy b".into(), Some("full".into())));
+    }
+
+    #[test]
+    fn a_task_tried_again_no_longer_counts() {
+        let mut t = tally(&[("a", "x", Some("full")), ("b", "x", None), ("c", "x", Some("gone"))]);
+        t.retried(&[0]);
+        assert_eq!(t.failure(), ("Couldn\u{2019}t copy c".into(), Some("gone".into())));
+        assert_eq!(t.summary().unwrap().0, "Couldn\u{2019}t copy 1 of 2 items");
+        t.retried(&[2]);
+        assert_eq!(t.summary().unwrap().0, "Copied b");
+        t.retried(&[1]);
+        assert_eq!(t.summary(), None);
     }
 }

@@ -44,7 +44,7 @@ impl NumberField {
     }
 
     /// The current typed value (falls back to the last committed value), clamped.
-    fn typed(&self, cx: &App) -> u64 {
+    pub(crate) fn typed(&self, cx: &App) -> u64 {
         self.input.read(cx).text().trim().parse::<u64>().unwrap_or(self.value).clamp(self.min, self.max)
     }
 
@@ -65,12 +65,17 @@ impl NumberField {
         cx.notify();
     }
 
-    fn step_by(&mut self, delta: i64, cx: &mut Context<Self>) {
+    /// Focus the value, selected so that typing replaces it.
+    pub(crate) fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| i.edit(window, cx));
+    }
+
+    pub(crate) fn step_by(&mut self, delta: i64, cx: &mut Context<Self>) {
         let next = (self.typed(cx) as i64 + delta).clamp(self.min as i64, self.max as i64) as u64;
         self.set(next, cx);
     }
 
-    fn commit(&mut self, _: &NumberCommit, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn commit(&mut self, _: &NumberCommit, _: &mut Window, cx: &mut Context<Self>) {
         let value = self.typed(cx);
         self.set(value, cx);
     }
@@ -86,6 +91,7 @@ impl NumberField {
             .text_size(rem(15.0))
             .text_color(rgb(FG_MUTED))
             .hover(|s| s.text_color(rgb(FG)).bg(rgba(OVERLAY)))
+            .active(|s| s.bg(rgba(SELECT_HOVER)))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.step_by(delta, cx)))
             .child(glyph)
     }
@@ -112,6 +118,7 @@ impl Render for NumberField {
             .child(self.stepper("num-dec", "\u{2212}", -(self.step as i64), cx))
             .child(
                 h_flex()
+                    .flex_grow(1.0)
                     .h_full()
                     .px(rem(6.0))
                     .gap(rem(3.0))
@@ -119,7 +126,7 @@ impl Render for NumberField {
                     .items_center()
                     // Wide enough for the largest allowed value, so typing never scrolls it.
                     .child(div().w(rem(8.0 * self.max.to_string().len() as f32 + 8.0)).child(self.input.clone()))
-                    .child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(self.unit)),
+                    .child(div().text_xs().text_color(rgb(FG_MUTED)).child(self.unit)),
             )
             .child(self.stepper("num-inc", "+", self.step as i64, cx))
     }

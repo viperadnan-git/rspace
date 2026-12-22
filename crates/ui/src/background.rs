@@ -61,10 +61,13 @@ fn quit_if_hidden(cx: &mut App) {
 #[action(namespace = rspace, no_json)]
 pub(crate) struct DockMountAction(pub String, pub MountAction);
 
-/// App-level handlers: a Dock or tray action arrives with the window hidden,
-/// where no view would receive it.
+/// App-level handlers: a Dock, tray or notification click arrives with the
+/// window hidden, where no view would receive it.
 pub(crate) fn bind(cx: &mut App) {
     cx.on_action(|a: &DockMountAction, cx| with_workspace(cx, |ws, _, cx| ws.run_mount_action(&a.0, a.1, cx)));
+    cx.on_system_notification_response(|response, cx| {
+        with_workspace(cx, |ws, window, cx| ws.open_notification(&response.tag, window, cx))
+    });
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     tray::listen(cx);
     #[cfg(target_os = "macos")]
@@ -186,7 +189,7 @@ impl Workspace {
 fn mount_label(name: &str, state: &MountState) -> String {
     match state {
         MountState::Mounted(n) if *n > 0 => format!("{name} \u{2014} uploading {}", plural(*n, "file")),
-        MountState::Failed(_) => format!("{name} \u{2014} couldn\u{2019}t mount"),
+        MountState::Failed(_) => format!("{name} \u{2014} not mounted"),
         _ => name.to_string(),
     }
 }
@@ -395,8 +398,7 @@ mod tray {
     fn look(now: &Shown) -> (Icon, String) {
         let mounts = &now.mounts;
         let tasks = now.tasks.unwrap_or_default();
-        let uploads: u64 =
-            mounts.iter().filter_map(|(_, s)| if let MountState::Mounted(n) = s { Some(*n) } else { None }).sum();
+        let uploads: u64 = mounts.iter().map(|(_, s)| s.uploads()).sum();
         let failed = mounts.iter().any(|(_, s)| matches!(s, MountState::Failed(_)));
         let (rgba, tip) = if failed {
             (ICONS[2], "rspace: a mount failed".to_string())
@@ -474,7 +476,7 @@ mod tests {
         assert!(!idle(1, 0, None), "still running");
         assert!(!idle(0, 1, None), "a task failed");
         assert!(!idle(0, 0, Some(MountState::Mounted(0))), "tasks done, still mounted");
-        assert!(!idle(0, 0, Some(MountState::Unmounting)), "unmount in flight");
+        assert!(!idle(0, 0, Some(MountState::Unmounting(0))), "unmount in flight");
         assert!(!idle(0, 0, Some(MountState::Failed("no".into()))), "a mount failed");
     }
 }

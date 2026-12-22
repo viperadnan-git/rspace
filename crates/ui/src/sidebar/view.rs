@@ -196,7 +196,7 @@ impl Sidebar {
 
     fn mount_row(&self, name: String, status: MountState, cx: &mut Context<Self>) -> Stateful<Div> {
         let group = SharedString::from(format!("mount-{name}"));
-        let busy = matches!(status, MountState::Mounting | MountState::Unmounting);
+        let busy = matches!(status, MountState::Mounting | MountState::Unmounting(_));
         let failed = matches!(status, MountState::Failed(_));
         let reason = match &status {
             MountState::Failed(why) => Some(why.clone()),
@@ -206,8 +206,8 @@ impl Sidebar {
             MountState::Mounted(0) => (crate::mount_options::mount_path(&name), FG_SUBTLE),
             MountState::Mounted(n) => (format!("Uploading {}", plural(*n, "file")), ACCENT_TEXT),
             MountState::Mounting => ("Mounting\u{2026}".into(), FG_SUBTLE),
-            MountState::Unmounting => ("Unmounting\u{2026}".into(), FG_SUBTLE),
-            MountState::Failed(_) => ("Couldn\u{2019}t mount".into(), DANGER),
+            MountState::Unmounting(_) => ("Unmounting\u{2026}".into(), FG_SUBTLE),
+            MountState::Failed(_) => ("Not mounted".into(), DANGER),
         };
         let marker = if busy {
             spinner(SharedString::from(format!("mount-spin-{name}")), px(10.0), FG_MUTED).into_any_element()

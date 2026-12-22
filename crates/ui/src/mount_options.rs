@@ -419,10 +419,7 @@ impl Workspace {
             defaults: self.store.get().mount_defaults.clone(),
             at_startup: self.mounts_at_startup(&remote),
             mounted: self.is_mounted(&remote),
-            uploads: match self.mount_state(&remote) {
-                Some(MountState::Mounted(n)) => *n,
-                _ => 0,
-            },
+            uploads: self.mount_state(&remote).map_or(0, MountState::uploads),
             remote: remote.clone(),
         };
         let modal = cx.new(|cx| MountOptionsModal::new(seed, cx));

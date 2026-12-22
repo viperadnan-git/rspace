@@ -1,4 +1,4 @@
-//! The one focusable primitive every menu renders through, so keyboard
+//! The focusable primitive context menus render through, so keyboard
 //! navigation belongs to the component (Zed's `ContextMenu`).
 //!
 //! Callers describe rows with [`MenuSpec`]; this owns the focus handle, the
@@ -20,21 +20,18 @@ pub(crate) enum MenuRow {
     Item {
         id: gpui::ElementId,
         label: SharedString,
-        /// An icon, `Radio(on)` for one choice of a set, or `Check(on)` for a toggle.
+        /// An icon, or `Toggle(on)` for a setting.
         mark: MenuMark,
         danger: bool,
         /// Shown with the key it's bound to, looked up when the menu renders.
         shortcut: Option<Box<dyn gpui::Action>>,
         action: MenuAction,
     },
-    /// A small heading over the rows that follow.
-    Label(SharedString),
     Separator,
 }
 
 pub(crate) enum MenuMark {
     Icon(&'static str),
-    Radio(bool),
     Toggle(bool),
 }
 
@@ -44,8 +41,8 @@ impl MenuRow {
     }
 }
 
-/// A non-selectable block above the rows: what the menu acts on, or the
-/// daemon's status (with a coloured dot).
+/// A non-selectable block above the rows: what the menu acts on, or a
+/// mount's state (with a coloured dot).
 pub(crate) struct MenuHeader {
     pub(crate) dot: Option<u32>,
     pub(crate) title: SharedString,
@@ -86,17 +83,6 @@ impl MenuSpec {
         self
     }
 
-    /// One choice of a set, shown with a radio dot.
-    pub(crate) fn radio(
-        self,
-        id: impl Into<gpui::ElementId>,
-        label: impl Into<SharedString>,
-        on: bool,
-        action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
-    ) -> Self {
-        self.row(id, label, MenuMark::Radio(on), false, action)
-    }
-
     /// A setting turned on or off, shown as a switch icon.
     pub(crate) fn toggle(
         self,
@@ -113,11 +99,6 @@ impl MenuSpec {
         if let Some(MenuRow::Item { shortcut, .. }) = self.rows.last_mut() {
             *shortcut = Some(Box::new(action));
         }
-        self
-    }
-
-    pub(crate) fn label(mut self, text: impl Into<SharedString>) -> Self {
-        self.rows.push(MenuRow::Label(text.into()));
         self
     }
 
@@ -157,6 +138,26 @@ impl MenuSpec {
         self.rows.push(MenuRow::Separator);
         self
     }
+}
+
+/// The box of a menu row; `on` marks the keyboard cursor.
+pub(crate) fn menu_row(id: impl Into<gpui::ElementId>, label: SharedString, on: bool) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .aria_label(label)
+        .w_full()
+        .h(rem(26.0))
+        .gap(rem(8.0))
+        .px(rem(8.0))
+        .rounded_md()
+        .cursor_pointer()
+        .when(on, |el| el.bg(rgba(SELECT)))
+        .hover(|s| s.bg(rgba(OVERLAY)))
+        .active(|s| s.bg(rgba(SELECT_HOVER)))
+}
+
+pub(crate) fn menu_divider() -> Div {
+    div().my(rem(4.0)).h(px(1.0)).bg(rgb(BORDER))
 }
 
 pub(crate) struct ContextMenu {
@@ -295,30 +296,14 @@ impl Render for ContextMenu {
         let os = cx.platform_info().os;
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
-        let divider = || div().my(rem(4.0)).h(px(1.0)).bg(rgb(BORDER)).into_any_element();
         // A separator draws only between rows (never first, last, or doubled).
         let (mut any_row, mut pending_divider) = (false, false);
         for (index, row) in self.rows.iter().enumerate() {
             match row {
                 MenuRow::Separator => pending_divider = any_row,
-                MenuRow::Label(text) => {
-                    if std::mem::take(&mut pending_divider) {
-                        items.push(divider());
-                    }
-                    items.push(
-                        div()
-                            .px(rem(8.0))
-                            .pt(rem(4.0))
-                            .pb(rem(2.0))
-                            .text_xs()
-                            .text_color(rgb(FG_SUBTLE))
-                            .child(text.clone())
-                            .into_any_element(),
-                    );
-                }
                 MenuRow::Item { id, label, mark, danger, shortcut, action } => {
                     if std::mem::take(&mut pending_divider) {
-                        items.push(divider());
+                        items.push(menu_divider().into_any_element());
                     }
                     any_row = true;
                     let (text, icon_color) = if *danger { (DANGER, DANGER) } else { (FG, FG_MUTED) };
@@ -330,7 +315,6 @@ impl Render for ContextMenu {
                     };
                     let (role, toggled, mark_el) = match mark {
                         MenuMark::Icon(path) => (gpui::Role::MenuItem, None, icon(path, icon_color)),
-                        MenuMark::Radio(on) => (gpui::Role::MenuItemRadio, Some(*on), radio(*on).into_any_element()),
                         MenuMark::Toggle(true) => {
                             (gpui::Role::MenuItemCheckBox, Some(true), icon("icons/toggle_right.svg", ACCENT_TEXT))
                         }
@@ -340,20 +324,10 @@ impl Render for ContextMenu {
                     };
                     let action = action.clone();
                     items.push(
-                        h_flex()
-                            .id(id.clone())
+                        menu_row(id.clone(), label.clone(), self.selected == Some(index))
                             .role(role)
                             .when_some(toggled, |el, on| el.aria_toggled(on.into()))
-                            .aria_label(label.clone())
-                            .w_full()
-                            .h(rem(26.0))
-                            .gap(rem(8.0))
-                            .px(rem(8.0))
-                            .rounded_md()
-                            .cursor_pointer()
                             .text_color(rgb(text))
-                            .when(self.selected == Some(index), |el| el.bg(rgba(SELECT)))
-                            .hover(|s| s.bg(rgba(OVERLAY)))
                             // Keep the keyboard cursor with the pointer.
                             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                 if *hovered && this.selected != Some(index) {

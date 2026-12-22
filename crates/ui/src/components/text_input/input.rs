@@ -70,6 +70,12 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Take focus with the whole text selected.
+    pub fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+        self.select_all(&SelectAll, window, cx);
+    }
+
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.placeholder = placeholder.into();
         cx.notify();

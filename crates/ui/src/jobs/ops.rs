@@ -441,7 +441,7 @@ impl Workspace {
     }
 
     pub(crate) fn retry_job(&mut self, id: usize, cx: &mut Context<Self>) {
-        self.jobs.update(cx, |jobs, cx| jobs.retry(id, cx));
+        self.retry_selected_tasks(&[id], cx);
     }
 
     pub(crate) fn clear_job(&mut self, id: usize, cx: &mut Context<Self>) {

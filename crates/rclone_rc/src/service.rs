@@ -258,8 +258,8 @@ impl Service {
         self.handle.spawn(async move { mounts.drop_gone(&client).await }).await.unwrap_or_default()
     }
 
-    /// Files each mount has yet to upload (`vfs/stats`), for those with any;
-    /// `None` while the daemon is being replaced.
+    /// Files each mount has yet to upload (`vfs/stats`), without those that
+    /// couldn't be read; `None` while the daemon is being replaced.
     pub async fn pending_uploads(&self) -> Option<Vec<(String, u64)>> {
         if !self.mounts.idle() {
             return None;
@@ -283,7 +283,7 @@ impl Service {
                 &self.handle,
             );
         }
-        let mut pending: Vec<_> = tasks.join_all().await.into_iter().flatten().filter(|(_, n)| *n > 0).collect();
+        let mut pending: Vec<_> = tasks.join_all().await.into_iter().flatten().collect();
         pending.sort();
         Some(pending)
     }

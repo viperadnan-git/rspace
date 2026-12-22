@@ -3,10 +3,13 @@
 use gpui::FontWeight;
 
 use super::*;
+use crate::bootstrap::APP_ID;
 use crate::status_screen::{REPO_URL, semver};
 use crate::update::RELEASES_URL;
 
 const RCLONE_URL: &str = "https://rclone.org";
+/// An app's own page in macOS System Settings; its id follows.
+const NOTIFICATION_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=";
 
 /// Where the app waits while the window is closed.
 const BACKGROUND: &str = if cfg!(target_os = "macos") { "Dock" } else { "tray" };
@@ -45,6 +48,40 @@ impl Workspace {
                     None,
                     |this: &mut Self, cx| {
                         this.store.update(|s| s.keep_running = !s.keep_running);
+                        cx.notify();
+                    },
+                    cx,
+                ),
+                false,
+            ))
+            .child(row(
+                "Notifications",
+                v_flex()
+                    .gap(rem(8.0))
+                    .child(desc(
+                        "While you\u{2019}re in another app, rspace tells you when tasks finish and when a mount or \
+                         rclone fails.",
+                    ))
+                    .when(self.store.get().notifications && self.os.blocked(), |el| {
+                        el.child(
+                            h_flex()
+                                .gap(rem(8.0))
+                                .child(desc("Turned off in System Settings.").text_color(rgb(WARNING)))
+                                .child(
+                                    Button::new("notification-settings", "Open System Settings", ButtonStyle::Secondary)
+                                        .size(ControlSize::Small)
+                                        .on_click(|_, _, cx| cx.open_url(&format!("{NOTIFICATION_SETTINGS_URL}{APP_ID}"))),
+                                ),
+                        )
+                    }),
+                switch(
+                    "notifications",
+                    "Notifications",
+                    self.store.get().notifications,
+                    None,
+                    |this: &mut Self, cx| {
+                        this.store.update(|s| s.notifications = !s.notifications);
+                        this.ask_to_notify(cx);
                         cx.notify();
                     },
                     cx,
@@ -92,7 +129,9 @@ impl Workspace {
     /// Custom: picking it applies the MiB/s field shown beneath.
     fn bandwidth_segments(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.store.get().bwlimit.clone();
-        let custom = custom_mib(current.as_deref()).is_some();
+        let value = custom_rate(self.settings.bwlimit_field.read(cx).value());
+        let custom = custom_mib(current.as_deref()).is_some()
+            || (self.settings.bwlimit_custom && current.as_deref() == Some(value.as_str()));
         v_flex()
             .items_end()
             .gap(rem(8.0))
@@ -100,13 +139,18 @@ impl Workspace {
                 h_flex()
                     .gap(rem(4.0))
                     .children(BANDWIDTH.into_iter().map(|(rate, label)| {
-                        chip(SharedString::from(format!("bw-{label}")), label, current.as_deref() == rate).on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| this.set_bwlimit(rate.map(Into::into), cx)),
-                        )
+                        let on = !custom && current.as_deref() == rate;
+                        chip(SharedString::from(format!("bw-{label}")), label, on).on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.settings.bwlimit_custom = false;
+                                this.set_bwlimit(rate.map(Into::into), cx)
+                            },
+                        ))
                     }))
                     .child(chip("bw-custom", "Custom", custom).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.settings.bwlimit_custom = true;
                         let mib = this.settings.bwlimit_field.read(cx).value();
-                        this.set_bwlimit(Some(format!("{mib}M")), cx);
+                        this.set_bwlimit(Some(custom_rate(mib)), cx);
                     }))),
             )
             .when(custom, |el| el.child(self.settings.bwlimit_field.clone()))
@@ -152,7 +196,7 @@ impl Workspace {
         let health = self.daemon.read(cx).health().clone();
         let (dot, state) = match health {
             RcHealth::Up => (SUCCESS, "Connected"),
-            RcHealth::Down(_) => (DANGER, "Disconnected"),
+            RcHealth::Down(..) => (DANGER, "Disconnected"),
             RcHealth::Restarting => (FG_SUBTLE, "Restarting\u{2026}"),
             RcHealth::Unknown => (FG_SUBTLE, "Connecting\u{2026}"),
         };

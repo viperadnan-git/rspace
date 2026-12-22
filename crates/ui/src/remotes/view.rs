@@ -41,18 +41,7 @@ impl Render for RemoteConfigModal {
             .overflow_hidden()
             .child(self.header(cx))
             .when_some(self.error.clone(), |el, e| {
-                el.child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .items_start()
-                        .gap(rem(6.0))
-                        .px(rem(28.0))
-                        .pt(rem(12.0))
-                        .text_xs()
-                        .text_color(rgb(DANGER))
-                        .child(svg().path("icons/alert.svg").size(rem(13.0)).flex_shrink_0().text_color(rgb(DANGER)))
-                        .child(div().flex_1().min_w(px(0.0)).child(e)),
-                )
+                el.child(field_error(e.into()).flex_shrink_0().px(rem(28.0)).pt(rem(12.0)))
             })
             .child(body)
             .child(self.footer(cx))

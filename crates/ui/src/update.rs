@@ -53,7 +53,9 @@ impl Workspace {
                     this.toasts.update(cx, |t, cx| t.dismiss(toast, cx));
                     this.prompt_update(a, cx);
                 }
-                Ok(None) => this.resolve_toast(toast, ToastBody::notice("rspace is up to date"), cx),
+                Ok(None) => {
+                    this.resolve_toast(toast, ToastBody::notice("rspace is up to date"), cx);
+                }
                 Err(e) => {
                     let body = ToastBody::failed("Couldn\u{2019}t check for updates")
                         .detail(e.to_string())
@@ -100,6 +102,8 @@ impl Workspace {
     }
 
     fn install_update(&mut self, version: &str, cx: &mut Context<Self>) {
+        // What the last attempt said is old news.
+        self.withdraw(UPDATE_TAG, cx);
         let name = format!("rspace {version}");
         let toast = self.toast(ToastBody::working(format!("Downloading {name}\u{2026}")), cx);
         self.installing_update = true;
@@ -124,7 +128,7 @@ impl Workspace {
                         .detail("Download it from the releases page instead.")
                         .action("Open releases page", |_, cx| cx.open_url(RELEASES_URL))
                 };
-                this.resolve_toast(toast, body, cx);
+                this.resolve_toast(toast, body.away(UPDATE_TAG), cx);
             })
             .ok();
         })

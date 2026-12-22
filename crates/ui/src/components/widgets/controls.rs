@@ -57,6 +57,7 @@ pub struct Button {
     tight: bool,
     tooltip: Option<SharedString>,
     focus: Option<FocusHandle>,
+    menu: Option<bool>,
     on_click: Option<ClickHandler>,
 }
 
@@ -73,6 +74,7 @@ impl Button {
             tight: false,
             tooltip: None,
             focus: None,
+            menu: None,
             on_click: None,
         }
     }
@@ -97,6 +99,12 @@ impl Button {
     /// disabled) — for in-flight actions.
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
+        self
+    }
+
+    /// The full-width primary button of a menu; `on` marks the menu's keyboard cursor.
+    pub fn in_menu(mut self, on: bool) -> Self {
+        self.menu = Some(on);
         self
     }
 
@@ -176,7 +184,9 @@ impl RenderOnce for Button {
                 }
             }
         };
-        let base = base.when_some(self.tooltip, |b, t| b.tip(t));
+        let base = base.when_some(self.tooltip, |b, t| b.tip(t)).when_some(self.menu, |b, on| {
+            b.w_full().justify_center().when(on, |b| b.bg(rgb(ACCENT_HOVER))).active(|s| s.bg(rgb(ACCENT)))
+        });
         match self.focus {
             Some(focus) => focus_ring(base).track_focus(&focus).tab_index(0),
             None => base,
@@ -356,6 +366,25 @@ pub fn switch<V: 'static>(
     }
 }
 
+/// The track that holds [`segment`]s.
+pub fn segment_track() -> gpui::Div {
+    h_flex().w_full().gap(px(2.0)).p(px(2.0)).rounded(rem(7.0)).bg(rgba(OVERLAY))
+}
+
+/// The box of one segment; the caller colors it.
+pub fn segment(id: impl Into<ElementId>, name: &'static str) -> gpui::Stateful<gpui::Div> {
+    h_flex()
+        .id(id)
+        .role(gpui::Role::RadioButton)
+        .aria_label(name)
+        .flex_1()
+        .h(rem(24.0))
+        .justify_center()
+        .rounded(rem(5.0))
+        .cursor_pointer()
+        .text_xs()
+}
+
 /// One choice of a few, as equal segments in a track (mode pickers). The
 /// chosen segment is a raised neutral chip, never accent.
 pub fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
@@ -365,29 +394,18 @@ pub fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
     on_pick: impl Fn(&mut V, T, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> gpui::Div {
-    h_flex().w_full().gap(px(2.0)).p(px(2.0)).rounded(rem(7.0)).bg(rgba(OVERLAY)).children(options.iter().map(
-        |&(value, label)| {
-            let on = value == chosen;
-            let pick = on_pick.clone();
-            h_flex()
-                .id(SharedString::from(format!("{id}-{label}")))
-                .role(gpui::Role::RadioButton)
-                .aria_label(label)
-                .flex_1()
-                .h(rem(24.0))
-                .justify_center()
-                .rounded(rem(5.0))
-                .cursor_pointer()
-                .text_xs()
-                .map(|el| {
-                    if on {
-                        el.bg(rgb(SEPARATOR_ELEVATED)).text_color(rgb(FG)).font_weight(FontWeight::MEDIUM)
-                    } else {
-                        el.text_color(rgb(FG_MUTED)).hover(|s| s.text_color(rgb(FG)))
-                    }
-                })
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, value, cx)))
-                .child(label)
-        },
-    ))
+    segment_track().children(options.iter().map(|&(value, label)| {
+        let on = value == chosen;
+        let pick = on_pick.clone();
+        segment(SharedString::from(format!("{id}-{label}")), label)
+            .map(|el| {
+                if on {
+                    el.bg(rgba(SELECT)).text_color(rgb(FG)).font_weight(FontWeight::MEDIUM)
+                } else {
+                    el.text_color(rgb(FG_MUTED)).hover(|s| s.text_color(rgb(FG)))
+                }
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, value, cx)))
+            .child(label)
+    }))
 }

@@ -48,8 +48,8 @@ use gpui::{
     AnyElement, App, AssetSource, Bounds, ClickEvent, ClipboardItem, Context, DismissEvent, Div, DragMoveEvent, Entity,
     FocusHandle, Focusable, Menu, MenuItem, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PathPromptOptions,
     Pixels, Point, ScrollHandle, ScrollStrategy, SharedString, Stateful, TitlebarOptions, UniformListScrollHandle,
-    WeakEntity, Window, WindowBounds, WindowOptions, actions, anchored, deferred, div, point, prelude::*, px, relative,
-    rgb, rgba, size, svg, uniform_list,
+    WeakEntity, Window, WindowBounds, WindowOptions, actions, deferred, div, point, prelude::*, px, relative, rgb,
+    rgba, size, svg, uniform_list,
 };
 use gpui_platform::application;
 use rspace_core::{
@@ -70,6 +70,7 @@ use explorer::{Explorer, ExplorerEvent};
 use jobs::{MountAction, MountFailure, MountState};
 use keybindings::KeybindingsView;
 use number_field::{NumberField, NumberFieldEvent};
+use panels::RcMenu;
 use picker::Picker;
 use preview::PreviewPane;
 use prompt::PromptModal;
@@ -86,6 +87,7 @@ use transfers::{Job, JobKind, JobTarget, Jobs, JobsEvent};
 use well::WellRow;
 use widgets::*;
 use workspace::modal::ActiveModal;
+use workspace::os_notifications::{OsNotifications, RCLONE_TAG, UPDATE_TAG, mount_tag};
 use workspace::pane::{Pane, PaneGroup};
 use workspace::settings::Exit;
 
@@ -255,6 +257,8 @@ struct SettingsView {
     ui_font_field: Entity<NumberField>,
     /// The custom bandwidth limit in MiB/s; committed on change.
     bwlimit_field: Entity<NumberField>,
+    /// The limit was set as a custom one, even if a preset has the same value.
+    bwlimit_custom: bool,
     /// Edit buffers for the default cache limits; committed while valid.
     mount_size_field: Entity<TextInput>,
     mount_age_field: Entity<TextInput>,
@@ -281,7 +285,7 @@ enum ActiveMenu {
     Items { menu: Entity<ContextMenu>, pos: Point<Pixels>, _dismiss: gpui::Subscription },
     /// The rc-daemon health popover, anchored to its status-bar button rather
     /// than the cursor, so it renders there instead of via `render_active_menu`.
-    RcPopover { menu: Entity<ContextMenu>, _dismiss: gpui::Subscription },
+    RcPopover { menu: Entity<RcMenu>, _events: gpui::Subscription },
     /// The sync compare/sync popover (status bar).
     SyncPopover,
 }
@@ -413,6 +417,8 @@ struct Workspace {
     mounts: HashMap<String, MountState>,
     /// Whether the startup mounts ran; they wait for the first remote list.
     startup_mounts_done: bool,
+    /// When a remote's unmount timed out: it may yet finish, as asked.
+    late_unmounts: HashMap<String, std::time::Instant>,
     /// The window was closed to the Dock or tray (see `background`).
     hidden: Option<background::Hidden>,
     /// Quitting now could leave the app half replaced.
@@ -425,6 +431,8 @@ struct Workspace {
     toasts: Entity<Toasts>,
     /// The toast that further tasks of its kind add to while it shows.
     finished: Option<workspace::toasts::Finished>,
+    /// Actions with a finished task and others still running, by [`Job::action`].
+    tallies: HashMap<usize, workspace::toasts::Tally>,
     jobs: Entity<Jobs>,
     /// The right dock (preview).
     dock: Dock,
@@ -444,344 +452,5 @@ struct Workspace {
     sync_pane: Entity<SyncPane>,
     /// Split-view compare/sync state (see [`SyncState`]).
     sync: SyncState,
-    /// Whether our window is frontmost — gates OS notifications so a finished
-    /// transfer only pings the system tray when the user isn't already looking.
-    window_active: bool,
-}
-
-impl Workspace {
-    fn new(
-        app: AppState,
-        rclone_bin: String,
-        version: String,
-        store: SettingsStore,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let AppState { service, db, paths } = app;
-        let focus = cx.focus_handle();
-        let ui = db.load_ui();
-        let pinned = db.load_pinned();
-        let recent_folders = db.recent_folders(RECENT_FOLDERS_FETCH);
-        let mount_configs = db
-            .load_mount_configs()
-            .into_iter()
-            .filter_map(|(name, json)| serde_json::from_str(&json).ok().map(|c| (name, c)))
-            .collect();
-        let mount_at_startup = db.load_mount_at_startup().into_iter().collect();
-        let sidebar_width = clamped_width(ui.sidebar_width, SIDEBAR_W, SIDEBAR_MIN, SIDEBAR_MAX);
-        let preview_width = clamped_width(ui.preview_width, PREVIEW_W, PREVIEW_MIN, PREVIEW_MAX);
-        let col_date_width = clamped_width(ui.col_date_width, COL_DATE, COL_MIN, COL_MAX);
-        let col_size_width = clamped_width(ui.col_size_width, COL_SIZE, COL_MIN, COL_MAX);
-        let jobs = cx.new(|_| Jobs::new(service.clone()));
-        jobs.update(cx, |jobs, cx| jobs.start_polling(cx));
-        let refresh_field = cx.new(|cx| NumberField::new(store.get().refresh_secs, 1, 120, 1, "sec", cx));
-        cx.subscribe(&refresh_field, |this, _, ev, cx| {
-            let NumberFieldEvent::Changed(secs) = ev;
-            this.set_refresh(*secs, cx);
-        })
-        .detach();
-        let font_px = store.get().ui_font_size.round() as u64;
-        let ui_font_field = cx.new(|cx| NumberField::new(font_px, UI_FONT_MIN as u64, UI_FONT_MAX as u64, 1, "px", cx));
-        cx.subscribe(&ui_font_field, |this, _, ev, cx| {
-            let NumberFieldEvent::Changed(px) = ev;
-            this.store.update(|s| s.ui_font_size = (*px as f32).clamp(UI_FONT_MIN, UI_FONT_MAX));
-            cx.notify();
-        })
-        .detach();
-        let custom_mib = panels::custom_mib(store.get().bwlimit.as_deref()).unwrap_or(5);
-        let bwlimit_field = cx.new(|cx| NumberField::new(custom_mib, 1, 9999, 1, "MiB/s", cx));
-        cx.subscribe(&bwlimit_field, |this, _, ev, cx| {
-            let NumberFieldEvent::Changed(mib) = ev;
-            this.set_bwlimit(Some(format!("{mib}M")), cx);
-        })
-        .detach();
-        let (mount_size_field, mount_age_field) = panels::mount_limit_fields(&store.get().mount_defaults, cx);
-        let toasts = cx.new(|cx| Toasts::new(window, cx));
-        let weak = cx.entity().downgrade();
-        let settings = store.get();
-        let sidebar = cx.new(|cx| Sidebar::new(weak.clone(), sidebar_width, cx));
-        let home_focus = cx.focus_handle();
-        if recent_folders.is_empty() {
-            sidebar.focus_handle(cx).focus(window, cx);
-        } else {
-            home_focus.focus(window, cx);
-        }
-        let sidebar_sub = cx.subscribe(&sidebar, Self::on_sidebar_event);
-        let tab = Self::build_tab(0, &weak, &service, settings, (col_date_width, col_size_width), window, cx);
-        let (first_explorer, first_action_bar) = {
-            let pane = tab.pane.read(cx);
-            (pane.explorer.clone(), pane.action_bar.clone())
-        };
-        // The first tab is active: only it polls its folder.
-        first_explorer.update(cx, |e, cx| e.set_active(true, cx));
-        // One shared preview, bound to the active pane's explorer (re-targeted on
-        // tab switch / split focus change). The dock owns its width and visibility.
-        let preview = cx.new(|cx| PreviewPane::new(weak.clone(), first_explorer.clone(), service.clone(), cx));
-        let tasks = cx.new(|cx| TasksPane::new(weak.clone(), jobs.clone(), cx));
-        let sync_pane = cx.new(|cx| SyncPane::new(weak.clone(), cx));
-        let daemon = cx.new(|cx| DaemonStatus::new(weak.clone(), service.clone(), window, cx));
-        // Re-render the status bar when the daemon's health changes.
-        cx.observe(&daemon, |_, _, cx| cx.notify()).detach();
-        // Closing the (only) window quits, so it gets the same running-jobs guard,
-        // unless tasks or mounts keep the app running.
-        let ws = weak.clone();
-        window.on_window_should_close(cx, move |window, cx| {
-            ws.update(cx, |ws, cx| {
-                if ws.keep_running_on_close(window, cx) {
-                    return false;
-                }
-                let close = ws.allow_exit(Exit::Quit, cx);
-                if close {
-                    ws.save_ui();
-                }
-                close
-            })
-            .unwrap_or(true)
-        });
-        // Track geometry in memory; persisted on close/quit, not per drag frame.
-        cx.observe_window_bounds(window, |this, window, _| {
-            let (b, maximized) = match window.window_bounds() {
-                WindowBounds::Windowed(b) => (b, false),
-                WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
-            };
-            this.ui.window = Some(rspace_core::WindowGeometry {
-                x: b.origin.x.into(),
-                y: b.origin.y.into(),
-                width: b.size.width.into(),
-                height: b.size.height.into(),
-                maximized,
-            });
-        })
-        .detach();
-        cx.on_app_quit(|this, _| {
-            this.save_ui();
-            async {}
-        })
-        .detach();
-        // Track frontmost state to gate OS notifications (see `window_active`).
-        cx.observe_window_activation(window, |this, window, cx| {
-            this.window_active = window.is_window_active();
-            // Home's "N min ago" labels are computed per query.
-            if this.window_active {
-                this.window_shown(cx);
-                this.recent_folders = this.app.db.recent_folders(RECENT_FOLDERS_FETCH);
-                cx.notify();
-            }
-        })
-        .detach();
-        // Clicking a transfer notification brings the app forward.
-        cx.on_system_notification_response(|_, cx| {
-            if let Some(handle) = cx.active_window() {
-                handle.update(cx, |_, window, _| window.activate_window()).ok();
-            }
-        });
-        cx.observe(&jobs, |this, _, cx| {
-            // Tasks only matter to the tray and the quit check while hidden.
-            if this.hidden.is_some() {
-                this.background_changed(cx);
-            }
-        })
-        .detach();
-        cx.subscribe(&jobs, |this, _, event, cx| match event {
-            JobsEvent::Invalidate(dirs) => this.invalidate_dirs(dirs, cx),
-            JobsEvent::Finished(job) => this.on_job_finished(job, cx),
-        })
-        .detach();
-        let app = AppState { service, db, paths };
-        let this = Self {
-            app,
-            version,
-            focus,
-            remotes: Vec::new(),
-            sidebar,
-            _sidebar_sub: sidebar_sub,
-            menu: None,
-            settings: SettingsView {
-                section: SettingsSection::General,
-                rclone_bin,
-                rclone_edit: None,
-                rclone_edit_focus: false,
-                rclone_checking: false,
-                refresh_field,
-                ui_font_field,
-                mount_size_field,
-                mount_age_field,
-                bwlimit_field,
-                storage_size: None,
-                rclone_paths: None,
-                rclone_cache_size: None,
-                clearing_cache: false,
-            },
-            mount_configs,
-            mount_at_startup,
-            groups: vec![PaneGroup::new(tab)],
-            active_group: 0,
-            active_explorer: first_explorer,
-            active_action_bar: first_action_bar,
-            split_ratio: 0.5,
-            next_tab_id: 1,
-            spring: SpringLoad::new(),
-            remote_paths: HashMap::new(),
-            copied: None,
-            store,
-            ui,
-            pinned,
-            recent_folders,
-            home_focus,
-            home_sel: 0,
-            mounts: HashMap::new(),
-            startup_mounts_done: false,
-            hidden: None,
-            installing_update: false,
-            modal: None,
-            prompt: None,
-            prompt_sub: None,
-            toasts,
-            finished: None,
-            jobs,
-            dock: Dock { open: false, size: preview_width },
-            screen: None,
-            preview,
-            daemon,
-            clipboard: None,
-            tasks,
-            sync_pane,
-            sync: SyncState { compare: Compare::Idle, mode: SyncMode::Copy, bisync_resync: false, compared_at: None },
-            window_active: true,
-        };
-        this.load_remotes(cx);
-        this.poll_mounts(cx);
-        Self::check_updates_on_startup(cx);
-        this
-    }
-
-    /// Build a fresh browse-context tab (welcome screen; no remote open), sorted
-    /// and refreshed per `settings`, with `cols` column widths.
-    fn build_tab(
-        id: usize,
-        weak: &WeakEntity<Workspace>,
-        service: &Service,
-        settings: &Settings,
-        cols: (Pixels, Pixels),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Tab {
-        let sort = (settings.sort_field, settings.sort_order);
-        let (pane, explorer_sub) = Pane::new(weak, service, sort, settings.refresh_secs, cols, window, cx);
-        Tab { id, pinned: false, pane, _explorer_sub: explorer_sub }
-    }
-
-    /// A fresh tab matching the focused pane's column widths, so it matches
-    /// what's on screen.
-    fn fresh_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Tab {
-        let weak = cx.entity().downgrade();
-        let cols = {
-            let e = self.explorer().read(cx);
-            (e.col_date_width(), e.col_size_width())
-        };
-        let id = self.next_tab_id;
-        self.next_tab_id += 1;
-        Self::build_tab(id, &weak, &self.app.service, self.store.get(), cols, window, cx)
-    }
-
-    fn active_group(&self) -> &PaneGroup {
-        &self.groups[self.active_group]
-    }
-
-    fn active_group_mut(&mut self) -> &mut PaneGroup {
-        &mut self.groups[self.active_group]
-    }
-
-    /// The focused group's active tab.
-    fn active(&self) -> &Tab {
-        self.active_group().active_tab()
-    }
-
-    /// The focused tab's pane entity (cheap handle; always the current active tab).
-    fn focused_pane(&self) -> Entity<Pane> {
-        self.active().pane.clone()
-    }
-
-    /// The focused pane's open remote / path, read through the pane entity.
-    fn open_remote(&self, cx: &App) -> Option<String> {
-        self.focused_pane().read(cx).open_remote.clone()
-    }
-
-    fn open_path(&self, cx: &App) -> String {
-        self.focused_pane().read(cx).path.clone()
-    }
-
-    /// The active pane's explorer/action bar. Cached handles, refreshed by
-    /// [`Self::sync_active_handles`] on every active-tab change, so these stay
-    /// cheap and borrow-free at their many call sites.
-    fn explorer(&self) -> Entity<Explorer> {
-        self.active_explorer.clone()
-    }
-
-    fn action_bar(&self) -> Entity<ActionBar> {
-        self.active_action_bar.clone()
-    }
-
-    /// Re-cache the active pane's explorer/action-bar handles. Call after any
-    /// change to which tab/group is active.
-    fn sync_active_handles(&mut self, cx: &App) {
-        let pane = self.active().pane.clone();
-        let pane = pane.read(cx);
-        self.active_explorer = pane.explorer.clone();
-        self.active_action_bar = pane.action_bar.clone();
-    }
-
-    fn preview(&self) -> Entity<PreviewPane> {
-        self.preview.clone()
-    }
-
-    /// Bridge explorer signals to navigation, preview, menus, and file ops —
-    /// handled after the explorer's own update completes, so calling back into
-    /// the explorer here never re-enters its borrow.
-    fn on_explorer_event(&mut self, explorer: Entity<Explorer>, event: &ExplorerEvent, cx: &mut Context<Self>) {
-        match event {
-            ExplorerEvent::OpenDir(path) => {
-                // A spring-loaded row can open in the unfocused pane of a split.
-                self.focus_group_of(&explorer, cx);
-                let remote = self.open_remote(cx).unwrap_or_default();
-                self.navigate(remote, path.clone(), None, cx);
-            }
-            ExplorerEvent::OpenFile => self.open_preview(cx),
-            ExplorerEvent::Context(entry, pos) => {
-                let spec = self.entry_menu_spec(entry.clone(), cx);
-                self.open_menu(spec, *pos, cx);
-            }
-            ExplorerEvent::Background(pos) => {
-                let spec = self.bg_menu_spec(cx);
-                self.open_menu(spec, *pos, cx);
-            }
-            ExplorerEvent::Drop(drop) => self.drop_on(drop, cx),
-            ExplorerEvent::SortChanged(field, order) => {
-                let (field, order) = (*field, *order);
-                self.store.update(|s| {
-                    s.sort_field = field;
-                    s.sort_order = order;
-                });
-            }
-        }
-    }
-
-    /// Bridge sidebar signals to the remotes model and navigation.
-    fn on_sidebar_event(&mut self, _: Entity<Sidebar>, event: &SidebarEvent, cx: &mut Context<Self>) {
-        match event {
-            SidebarEvent::Open(ix) => self.load_remote(*ix, cx),
-            SidebarEvent::Menu(name, pos) => {
-                let spec = self.remote_menu_spec(name.clone());
-                self.open_menu(spec, *pos, cx);
-            }
-            SidebarEvent::MountMenu(name, pos) => {
-                let spec = self.mount_menu_spec(name.clone());
-                self.open_menu(spec, *pos, cx);
-            }
-            SidebarEvent::Add => self.begin_add_remote(cx),
-            SidebarEvent::Place { name, slot } => self.place_remote(name, slot, cx),
-            SidebarEvent::Drop(drop) => self.drop_on(drop, cx),
-        }
-    }
+    os: OsNotifications,
 }
