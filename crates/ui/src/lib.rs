@@ -574,7 +574,13 @@ impl Workspace {
                 handle.update(cx, |_, window, _| window.activate_window()).ok();
             }
         });
-        cx.observe(&jobs, |this, _, cx| this.background_changed(cx)).detach();
+        cx.observe(&jobs, |this, _, cx| {
+            // Tasks only matter to the tray and the quit check while hidden.
+            if this.hidden.is_some() {
+                this.background_changed(cx);
+            }
+        })
+        .detach();
         cx.subscribe(&jobs, |this, _, event, cx| match event {
             JobsEvent::Invalidate(dirs) => this.invalidate_dirs(dirs, cx),
             JobsEvent::Finished(job) => this.on_job_finished(job, cx),

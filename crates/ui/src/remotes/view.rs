@@ -21,7 +21,7 @@ impl Render for RemoteConfigModal {
             Phase::Form => self.config_form(cx).into_any_element(),
             Phase::Question => self.config_question(cx).into_any_element(),
         };
-        let name = if self.mode == ConfigMode::Add { "Add remote" } else { "Edit remote" };
+        let name = if self.adding() { "Add remote" } else { "Edit remote" };
         modal_card("remote-config-card", name, &self.focus_handle, cx)
             // "modal" suppresses the workspace's `!modal` shortcuts; "RemoteConfig"
             // scopes the dialog's own key bindings.
@@ -78,7 +78,7 @@ impl RemoteConfigModal {
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let adding = self.mode == ConfigMode::Add;
+        let adding = self.adding();
         let step = self.current_step();
         let title: SharedString = match (adding, step) {
             (_, 2) => "Sign in".into(),
@@ -150,7 +150,7 @@ impl RemoteConfigModal {
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let adding = self.mode == ConfigMode::Add;
+        let adding = self.adding();
         let cancel =
             self.config_button(&self.cancel_focus, "cfg-cancel", "Cancel", false, |this, cx| this.dismiss(cx), cx);
         let back = |id: &'static str, cx: &mut Context<Self>, back: fn(&mut Self, &mut Context<Self>)| {

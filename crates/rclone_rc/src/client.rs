@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 use reqwest::Client;
@@ -400,9 +400,15 @@ impl RcClient {
         Ok(r.remotes)
     }
 
+    /// Every remote's stored parameters, by name.
+    pub(crate) async fn config_dump(&self) -> Result<BTreeMap<String, serde_json::Map<String, Value>>, RcError> {
+        self.call("config/dump", &json!({})).await
+    }
+
     pub async fn remotes(&self) -> Result<Vec<RemoteInfo>, RcError> {
-        let dump: std::collections::BTreeMap<String, Value> = self.call("config/dump", &json!({})).await?;
-        let mut out: Vec<RemoteInfo> = dump
+        let mut out: Vec<RemoteInfo> = self
+            .config_dump()
+            .await?
             .into_iter()
             .map(|(name, cfg)| {
                 let kind = cfg.get("type").and_then(Value::as_str).unwrap_or_default().to_string();

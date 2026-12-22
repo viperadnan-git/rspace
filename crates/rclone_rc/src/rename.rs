@@ -23,10 +23,13 @@ impl RcClient {
     /// put back; until the last step both names work, so nothing can be lost.
     pub async fn config_rename(&self, old: &str, new: &str) -> Result<(), RcError> {
         // Asked afresh: another program may have added it, and the copy would overwrite it.
-        if self.remotes().await?.iter().any(|r| r.name == new) {
+        let mut remotes = self.config_dump().await?;
+        if remotes.contains_key(new) {
             return Err(refused(format!("A remote named \"{new}\" already exists")));
         }
-        let settings = self.config_get(old).await?;
+        let Some(settings) = remotes.remove(old) else {
+            return Err(refused(format!("There is no remote named \"{old}\"")));
+        };
         // Created as `local`, with the real type among the parameters: rclone then
         // doesn't run the backend's own set-up, which may ask or go online.
         self.config_create(new, "local", Value::Object(settings.clone()), as_is()).await?;
@@ -50,11 +53,11 @@ impl RcClient {
         settings: &Map<String, Value>,
         moved: &mut Vec<(String, Map<String, Value>)>,
     ) -> Result<(), RcError> {
-        if self.config_get(new).await? != *settings {
+        let remotes = self.config_dump().await?;
+        if remotes.get(new) != Some(settings) {
             return Err(refused("rclone didn\u{2019}t copy every setting".into()));
         }
-        for remote in self.remotes().await? {
-            let config = self.config_get(&remote.name).await?;
+        for (name, config) in remotes {
             let (mut was, mut now) = (Map::new(), Map::new());
             for key in ["remote", "upstreams"] {
                 if let Some(value) = config.get(key).and_then(Value::as_str)
@@ -65,8 +68,8 @@ impl RcClient {
                 }
             }
             if !now.is_empty() {
-                moved.push((remote.name.clone(), was));
-                self.config_update(&remote.name, Value::Object(now), as_is()).await?;
+                moved.push((name.clone(), was));
+                self.config_update(&name, Value::Object(now), as_is()).await?;
             }
         }
         self.config_delete(old).await

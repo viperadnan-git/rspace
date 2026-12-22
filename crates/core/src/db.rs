@@ -271,20 +271,17 @@ impl Db {
     /// Move what is kept about remote `old` to its new name, replacing anything
     /// left from an earlier remote of that name.
     pub fn rename_remote(&self, old: &str, new: &str) {
-        let rename = |conn: &Mutex<Connection>, tables: &[(&str, &str)]| {
+        let rename = |conn: &Mutex<Connection>, column: &str, tables: &[&str]| {
             let mut conn = conn.lock().unwrap();
             let Ok(tx) = conn.transaction() else { return };
-            for (table, column) in tables {
+            for table in tables {
                 let _ = tx.execute(&format!("DELETE FROM {table} WHERE {column} = ?1"), [new]);
                 let _ = tx.execute(&format!("UPDATE {table} SET {column} = ?2 WHERE {column} = ?1"), [old, new]);
             }
             let _ = tx.commit();
         };
-        rename(
-            &self.data,
-            &[("pinned", "name"), ("mount_config", "name"), ("mount_at_startup", "name"), ("mount_path", "name")],
-        );
-        rename(&self.cache, &[("folder_visits", "remote")]);
+        rename(&self.data, "name", &["pinned", "mount_config", "mount_at_startup", "mount_path"]);
+        rename(&self.cache, "remote", &["folder_visits"]);
     }
 
     /// Record a visit to `path` on `remote` (`""` = its top level). Drops the

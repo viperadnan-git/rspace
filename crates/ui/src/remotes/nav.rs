@@ -46,7 +46,7 @@ impl RemoteConfigModal {
                         }
                     }
                 }
-                if self.mode == ConfigMode::Add {
+                if self.adding() {
                     handles.push(self.back_focus.clone());
                 }
                 handles.push(self.cancel_focus.clone());

@@ -93,13 +93,10 @@ impl Workspace {
         self.app.db.rename_remote(old, new);
         self.pinned = self.app.db.load_pinned();
         self.recent_folders = self.app.db.recent_folders(RECENT_FOLDERS_FETCH);
+        self.mount_at_startup = self.app.db.load_mount_at_startup().into_iter().collect();
         self.mount_configs.remove(new);
         if let Some(config) = self.mount_configs.remove(old) {
             self.mount_configs.insert(new.to_string(), config);
-        }
-        self.mount_at_startup.remove(new);
-        if self.mount_at_startup.remove(old) {
-            self.mount_at_startup.insert(new.to_string());
         }
         rspace_core::set_mount_path(new, rspace_core::custom_mountpoint(old));
         rspace_core::set_mount_path(old, None);

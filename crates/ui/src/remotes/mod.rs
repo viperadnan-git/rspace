@@ -13,12 +13,6 @@ use super::*;
 actions!(remote_config, [ConfigNext, ConfigPrev, ConfigConfirm, ConfigCancel, FocusNext, FocusPrev]);
 use crate::text_input::TextInput;
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum ConfigMode {
-    Add,
-    Edit,
-}
-
 #[derive(Clone, PartialEq)]
 enum Phase {
     PickType,
@@ -54,8 +48,8 @@ pub(crate) struct RemoteConfigModal {
     workspace: WeakEntity<Workspace>,
     /// Existing remote names, for the uniqueness check.
     remote_names: Vec<String>,
-    mode: ConfigMode,
-    /// The edited remote's name in the config; `name` may hold a new one.
+    /// The edited remote's name in the config, `None` when adding; `name` may
+    /// hold a new one.
     original: Option<String>,
     phase: Phase,
     providers: Vec<Provider>,
@@ -119,7 +113,6 @@ impl Focusable for RemoteConfigModal {
 
 impl RemoteConfigModal {
     fn new(
-        mode: ConfigMode,
         edit_name: Option<&str>,
         workspace: WeakEntity<Workspace>,
         service: Service,
@@ -135,7 +128,6 @@ impl RemoteConfigModal {
             service,
             workspace,
             remote_names,
-            mode,
             original: edit_name.map(str::to_string),
             phase: Phase::Busy,
             providers: Vec::new(),
@@ -371,8 +363,13 @@ impl RemoteConfigModal {
         cx.notify();
     }
 
+    fn adding(&self) -> bool {
+        self.original.is_none()
+    }
+
     /// The remote rclone is asked about: the edited one, whatever its name is
-    /// being changed to, or the one being added.
+    /// being changed to, or the one being added. Trimmed, as it was when checked
+    /// against the existing names.
     fn target(&self, cx: &App) -> String {
         self.original.clone().unwrap_or_else(|| self.name.read(cx).text().trim().to_string())
     }
@@ -386,18 +383,17 @@ impl RemoteConfigModal {
 
     fn name_error(&self, cx: &App) -> Option<SharedString> {
         let name = self.name.read(cx).text().trim().to_string();
-        let rename = self.rename(cx);
         if name.is_empty() {
             Some("Name is required".into())
-        } else if self.original.is_some() && rename.is_none() {
+        } else if self.original.as_ref() == Some(&name) {
             None
         } else if self.remote_names.contains(&name) {
             Some(format!("A remote named \"{name}\" already exists").into())
         } else if let Some(problem) = rspace_rclone_rc::name_problem(&name) {
             Some(problem.into())
         } else {
-            let (old, _) = rename?;
-            self.workspace.read_with(cx, |ws, cx| ws.rename_blocked(&old, cx)).ok()?.map(Into::into)
+            let old = self.original.as_ref()?;
+            self.workspace.read_with(cx, |ws, cx| ws.rename_blocked(old, cx)).ok()?.map(Into::into)
         }
     }
 
@@ -435,7 +431,6 @@ impl RemoteConfigModal {
             cx.notify();
             return;
         }
-        let name = self.target(cx);
         let provider = self.provider(cx);
         let mut params = Map::new();
         // Only what the form shows: a value typed under another provider doesn't apply.
@@ -449,11 +444,10 @@ impl RemoteConfigModal {
         if params.is_empty() && self.rename(cx).is_some() {
             return self.saved(cx);
         }
-        let (mode, kind) = (self.mode, self.kind.clone());
         self.phase = Phase::Busy;
         self.error = None;
         let opt = serde_json::json!({ "nonInteractive": true, "obscure": true });
-        self.run_config_step(mode, name, kind, Value::Object(params), opt, cx);
+        self.run_config_step(Value::Object(params), opt, cx);
     }
 
     /// Bring the first field with an error into view. The form's scroll children
@@ -477,10 +471,6 @@ impl RemoteConfigModal {
     }
 
     fn answer_question(&mut self, cx: &mut Context<Self>) {
-        // Trim to match validate_config/submit_config: continuing a mid-flow
-        // question under an untrimmed name would target a remote that was never
-        // collision-checked.
-        let (mode, name, kind, state) = (self.mode, self.target(cx), self.kind.clone(), self.state.clone());
         let mut answer = self.answer.read(cx).text().to_string();
         // rclone stores an answer as sent; its `obscure` flag covers only
         // parameters, so a password answer is obscured here, as its CLI does.
@@ -490,26 +480,20 @@ impl RemoteConfigModal {
         self.phase = Phase::Busy;
         self.error = None;
         let opt = serde_json::json!({
-            "nonInteractive": true, "obscure": true, "continue": true, "state": state, "result": answer,
+            "nonInteractive": true, "obscure": true, "continue": true, "state": self.state, "result": answer,
         });
-        self.run_config_step(mode, name, kind, Value::Object(Map::new()), opt, cx);
+        self.run_config_step(Value::Object(Map::new()), opt, cx);
     }
 
-    fn run_config_step(
-        &mut self,
-        mode: ConfigMode,
-        name: String,
-        kind: String,
-        params: Value,
-        opt: Value,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_config_step(&mut self, params: Value, opt: Value, cx: &mut Context<Self>) {
         let service = self.service.clone();
+        let (adding, name, kind) = (self.adding(), self.target(cx), self.kind.clone());
         self.watch_oauth(cx);
         self.pending = Some(cx.spawn(async move |this, cx| {
-            let step = match mode {
-                ConfigMode::Add => service.config_create(name, kind, params, opt).await,
-                ConfigMode::Edit => service.config_update(name, params, opt).await,
+            let step = if adding {
+                service.config_create(name, kind, params, opt).await
+            } else {
+                service.config_update(name, params, opt).await
             };
             this.update(cx, |this, cx| match step {
                 Ok(step) => this.on_config_step(step, cx),
@@ -668,7 +652,7 @@ impl RemoteConfigModal {
             // A yes/no question has no text to type; its switch takes Tab.
             Phase::Question if self.question.as_ref().is_some_and(|q| q.kind == "bool") => None,
             Phase::Question => Some(self.answer.clone()),
-            Phase::Form if self.mode == ConfigMode::Add => Some(self.name.clone()),
+            Phase::Form if self.adding() => Some(self.name.clone()),
             _ => None,
         };
         match input {
@@ -691,7 +675,7 @@ impl Workspace {
         let service = self.app.service.clone();
         let workspace = cx.weak_entity();
         let modal = cx.new(|cx| {
-            let mut m = RemoteConfigModal::new(ConfigMode::Add, None, workspace, service, names, cx);
+            let mut m = RemoteConfigModal::new(None, workspace, service, names, cx);
             m.preselect = kind;
             m.start(None, cx);
             m
@@ -704,7 +688,7 @@ impl Workspace {
         let service = self.app.service.clone();
         let workspace = cx.weak_entity();
         let modal = cx.new(|cx| {
-            let mut m = RemoteConfigModal::new(ConfigMode::Edit, Some(&name), workspace, service, names, cx);
+            let mut m = RemoteConfigModal::new(Some(&name), workspace, service, names, cx);
             m.start(Some(name), cx);
             m
         });
