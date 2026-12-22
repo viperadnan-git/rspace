@@ -101,11 +101,11 @@ async fn mounts_live_in_the_daemon() {
     eventually(5, || lists(&mp, "outside.txt") && lists(&mp.join("sub"), "inner.txt")).await;
     assert!(mp.join("sub").join("inner.txt").exists());
 
-    // A write is queued for upload (write-back delay) and reported.
+    // A write is queued for upload (write-back delay) and reported. rclone
+    // queues it on FUSE's release, which the kernel sends after close returns.
     std::fs::write(mp.join("new.txt"), b"x").unwrap();
-    let svc = service.clone();
-    let pending = tokio::task::spawn_blocking(move || svc.pending_uploads_blocking()).await.unwrap();
-    assert_eq!(pending, vec![("src".to_string(), 1)]);
+    let pending = || tokio::task::block_in_place(|| service.pending_uploads_blocking());
+    eventually(4, || pending() == [("src".to_string(), 1)]).await;
 
     // Busy: an open file keeps it mounted, never forced.
     let open = std::fs::File::open(mp.join("hello.txt")).unwrap();
