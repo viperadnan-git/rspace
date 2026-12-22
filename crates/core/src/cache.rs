@@ -81,6 +81,11 @@ impl<K: Eq + Hash + Clone, V> QueryCache<K, V> {
         self.entries.remove(key);
     }
 
+    /// Drop the entries whose key matches.
+    pub fn forget(&mut self, matches: impl Fn(&K) -> bool) {
+        self.entries.retain(|k, _| !matches(k));
+    }
+
     pub fn clear(&mut self) {
         self.entries.clear();
     }

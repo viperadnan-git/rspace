@@ -181,6 +181,11 @@ impl Workspace {
             done(self, Err(MountFailure { summary, detail: None }), cx);
             return;
         }
+        if self.jobs.read(cx).renaming() && op != MountOp::Unmount {
+            let summary = "A remote is being renamed. Mount again when that\u{2019}s done.".into();
+            done(self, Err(MountFailure { summary, detail: None }), cx);
+            return;
+        }
         let uploads = match self.mount_state(&remote) {
             Some(MountState::Mounted(n)) => *n,
             _ => 0,

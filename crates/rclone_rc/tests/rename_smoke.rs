@@ -26,7 +26,10 @@ async fn rename_keeps_settings_and_dependents() {
     )
     .unwrap();
     // SAFETY: this test binary runs only this test; set before the daemon spawns.
-    unsafe { std::env::set_var("RCLONE_CONFIG", &conf) };
+    unsafe {
+        std::env::set_var("RCLONE_CONFIG", &conf);
+        std::env::set_var("RCLONE_CACHE_DIR", tmp.path().join("cache"));
+    }
     let daemon = Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None)
         .await
         .expect("daemon");
@@ -43,6 +46,14 @@ async fn rename_keeps_settings_and_dependents() {
     assert_eq!((&vault["remote"], &vault["password"]), (&json!("new base:enc"), &json!(pass)));
     let listed = client.list("all:", "").await.unwrap();
     assert!(listed.iter().any(|e| e.name == "hello.txt"), "the union still reads the renamed remote");
+
+    // A file rclone has cached for `vault`'s mount but not uploaded holds it back.
+    let meta = tmp.path().join("cache").join("vfsMeta").join("vault").join("sub");
+    std::fs::create_dir_all(&meta).unwrap();
+    std::fs::write(meta.join("a.txt"), r#"{"Size":1,"Dirty":true}"#).unwrap();
+    let refused = client.config_rename("vault", "safe").await.unwrap_err().to_string();
+    assert!(refused.contains("uploaded yet"), "{refused}");
+    std::fs::write(meta.join("a.txt"), r#"{"Size":1,"Dirty":false}"#).unwrap();
 
     assert!(client.config_rename("vault", "bad:name").await.is_err());
     assert!(client.config_rename("vault", "my cloud").await.is_err(), "taken");

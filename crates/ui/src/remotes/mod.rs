@@ -392,8 +392,8 @@ impl RemoteConfigModal {
         } else if let Some(problem) = rspace_rclone_rc::name_problem(&name) {
             Some(problem.into())
         } else {
-            let old = self.original.as_ref()?;
-            self.workspace.read_with(cx, |ws, cx| ws.rename_blocked(old, cx)).ok()?.map(Into::into)
+            self.original.as_ref()?;
+            self.workspace.read_with(cx, |ws, cx| ws.rename_blocked(cx)).ok()?.map(Into::into)
         }
     }
 
