@@ -11,6 +11,7 @@ use crate::explorer::{CloseSearch, SearchSubmit};
 use crate::keybindings::DismissKeybindings;
 use crate::mount_options::{MountCancel, MountSave};
 use crate::number_field::NumberCommit;
+use crate::panels::{ChoiceNext, ChoicePrev};
 use crate::prompt::{PromptCancel, PromptSubmit};
 use crate::remotes::{ConfigCancel, ConfigConfirm, ConfigNext, ConfigPrev, FocusNext, FocusPrev};
 use crate::status_screen::SetupSubmit;
@@ -181,11 +182,13 @@ pub(crate) fn commands(cx: &App) -> Vec<Command> {
         cmd(Category::Dialogs, "Go to typed path", &["enter"], PathSubmit, Some("PathInput"), false, cx),
         cmd(Category::Dialogs, "Cancel path", &["escape"], PathCancel, Some("PathInput"), false, cx),
         cmd(Category::Dialogs, "Close shortcuts", &["escape"], DismissKeybindings, Some("Keybindings"), false, cx),
-        // Every menu renders through `ContextMenu`, so these cover all of them.
+        // Both `ContextMenu` and `RcMenu` carry this context.
         cmd(Category::Dialogs, "Next menu item", &["down", "ctrl-n"], MenuNext, Some("Menu"), false, cx),
         cmd(Category::Dialogs, "Previous menu item", &["up", "ctrl-p"], MenuPrev, Some("Menu"), false, cx),
         cmd(Category::Dialogs, "Run menu item", &["enter"], MenuConfirm, Some("Menu"), false, cx),
         cmd(Category::Dialogs, "Close menu", &["escape"], MenuCancel, Some("Menu"), false, cx),
+        cmd(Category::Dialogs, "Next speed limit", &["right"], ChoiceNext, Some("RcMenu"), false, cx),
+        cmd(Category::Dialogs, "Previous speed limit", &["left"], ChoicePrev, Some("RcMenu"), false, cx),
     ];
     // Minimize is a macOS app convention (cmd-m); elsewhere the window manager owns
     // it, so it stays a palette-only command there.

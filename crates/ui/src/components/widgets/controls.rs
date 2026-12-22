@@ -57,6 +57,7 @@ pub struct Button {
     tight: bool,
     tooltip: Option<SharedString>,
     focus: Option<FocusHandle>,
+    menu: Option<bool>,
     on_click: Option<ClickHandler>,
 }
 
@@ -73,6 +74,7 @@ impl Button {
             tight: false,
             tooltip: None,
             focus: None,
+            menu: None,
             on_click: None,
         }
     }
@@ -97,6 +99,12 @@ impl Button {
     /// disabled) — for in-flight actions.
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
+        self
+    }
+
+    /// The full-width primary button of a menu; `on` marks the menu's keyboard cursor.
+    pub fn in_menu(mut self, on: bool) -> Self {
+        self.menu = Some(on);
         self
     }
 
@@ -176,7 +184,9 @@ impl RenderOnce for Button {
                 }
             }
         };
-        let base = base.when_some(self.tooltip, |b, t| b.tip(t));
+        let base = base.when_some(self.tooltip, |b, t| b.tip(t)).when_some(self.menu, |b, on| {
+            b.w_full().justify_center().when(on, |b| b.bg(rgb(ACCENT_HOVER))).active(|s| s.bg(rgb(ACCENT)))
+        });
         match self.focus {
             Some(focus) => focus_ring(base).track_focus(&focus).tab_index(0),
             None => base,

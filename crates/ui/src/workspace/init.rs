@@ -43,7 +43,7 @@ impl Workspace {
         })
         .detach();
         let custom_mib = panels::custom_mib(store.get().bwlimit.as_deref()).unwrap_or(5);
-        let bwlimit_field = cx.new(|cx| NumberField::new(custom_mib, 1, 9999, 1, "MiB/s", cx));
+        let bwlimit_field = cx.new(|cx| panels::custom_limit_field(custom_mib, cx));
         cx.subscribe(&bwlimit_field, |this, _, ev, cx| {
             let NumberFieldEvent::Changed(mib) = ev;
             this.set_bwlimit(Some(format!("{mib}M")), cx);
@@ -76,10 +76,7 @@ impl Workspace {
         let daemon = cx.new(|cx| DaemonStatus::new(weak.clone(), service.clone(), window, cx));
         // The status bar and its open popover show the daemon's health.
         cx.observe(&daemon, |this, _, cx| {
-            if let Some(menu) = this.rc_popover() {
-                let spec = this.rc_menu_spec(cx);
-                menu.update(cx, |menu, cx| menu.update_spec(spec, cx));
-            }
+            this.refresh_rc_menu(cx);
             cx.notify();
         })
         .detach();
@@ -133,6 +130,7 @@ impl Workspace {
         .detach();
         cx.observe(&jobs, |this, _, cx| {
             this.settle_actions(cx);
+            this.refresh_rc_menu(cx);
             // Tasks only matter to the tray and the quit check while hidden.
             if this.hidden.is_some() {
                 this.background_changed(cx);

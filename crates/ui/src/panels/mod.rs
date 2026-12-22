@@ -21,6 +21,12 @@ pub(crate) fn bw_label(rate: &str) -> String {
     }
 }
 
+pub(crate) fn custom_limit_field(mib: u64, cx: &mut Context<NumberField>) -> NumberField {
+    NumberField::new(mib, 1, 9999, 1, "MiB/s", cx)
+}
+
+mod rc_menu;
+pub(crate) use rc_menu::{ChoiceNext, ChoicePrev, RcMenu, RcMenuEvent, RcState};
 mod settings;
 pub(crate) use settings::mount_limit_fields;
 mod status;

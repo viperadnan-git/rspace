@@ -94,12 +94,7 @@ impl Workspace {
         let health = self.daemon.read(cx).health().clone();
         let dot = |color: u32| status_dot(color).size(rem(7.0)).into_any_element();
         let (color, icon, label, tip): (u32, AnyElement, SharedString, SharedString) = match &health {
-            RcHealth::Up => (
-                FG_MUTED,
-                dot(SUCCESS),
-                self.version.replacen(" v", " ", 1).into(),
-                "rclone rc daemon connected".into(),
-            ),
+            RcHealth::Up => (FG_MUTED, dot(SUCCESS), self.rclone_title(), "rclone rc daemon connected".into()),
             RcHealth::Down(cause, e) => {
                 let label = match cause {
                     DownCause::Unreachable => "rclone not responding",
@@ -134,14 +129,10 @@ impl Workspace {
                 .when(!open, |el| el.tip(tip))
                 // Only reachable while closed — the open backdrop intercepts clicks.
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.close_menus();
-                    let spec = this.rc_menu_spec(cx);
-                    let (menu, sub) = this.build_menu(spec, cx);
-                    this.menu = Some(ActiveMenu::RcPopover { menu, _dismiss: sub });
-                    cx.notify();
+                    this.open_rc_menu(cx);
                 })),
             Anchor::BottomLeft,
-            open.then(|| div().w(rem(220.0)).children(popover.clone())),
+            popover,
         )
     }
 
@@ -158,48 +149,50 @@ impl Workspace {
         .priority(2)
     }
 
-    /// The daemon status + actions, rendered through [`ContextMenu`].
-    pub(crate) fn rc_menu_spec(&self, cx: &mut Context<Self>) -> MenuSpec {
-        let health = self.daemon.read(cx).health().clone();
-        let (dot, status) = match &health {
-            RcHealth::Unknown => (FG_SUBTLE, "Connecting\u{2026}"),
-            RcHealth::Up => (SUCCESS, "Connected"),
-            RcHealth::Down(..) => (DANGER, "Disconnected"),
-            RcHealth::Restarting => (FG_MUTED, "Restarting\u{2026}"),
-        };
-        let logs = self.app.paths.logs_dir().to_string_lossy().into_owned();
-        let current = self.store.get().bwlimit.clone();
-        let menu = MenuSpec::new()
-            .header(MenuHeader {
-                dot: Some(dot),
-                title: status.into(),
-                subtitle: self.version.clone().into(),
-                error: match &health {
-                    RcHealth::Down(_, e) => Some(e.clone().into()),
-                    _ => None,
-                },
-            })
-            // Restarting already in flight: skip a redundant restart.
-            .when(!matches!(health, RcHealth::Restarting), |m| {
-                m.item("rc-restart", "Restart rclone", "icons/refresh.svg", |this, _, cx| {
-                    this.daemon.update(cx, |d, cx| d.restart(false, cx));
-                })
-            })
-            .item("rc-copy-logs", "Copy logs path", "icons/copy.svg", move |this, _, cx| {
-                this.copy_to_clipboard(logs.clone(), cx)
-            })
-            .separator()
-            .label("Bandwidth limit");
-        let custom = custom_mib(current.as_deref()).and(current.as_deref()).map(bw_label);
-        let menu = BANDWIDTH.into_iter().fold(menu, |menu, (rate, label)| {
-            menu.radio(label, label, current.as_deref() == rate, move |this, _, cx| {
-                this.set_bwlimit(rate.map(Into::into), cx)
-            })
+    /// "rclone 1.76.1"
+    fn rclone_title(&self) -> SharedString {
+        self.version.replacen(" v", " ", 1).into()
+    }
+
+    fn rc_state(&self, cx: &App) -> RcState {
+        RcState {
+            health: self.daemon.read(cx).health().clone(),
+            version: self.rclone_title(),
+            limit: self.store.get().bwlimit.clone(),
+            rate: self.jobs.read(cx).progress().rate(),
+        }
+    }
+
+    fn open_rc_menu(&mut self, cx: &mut Context<Self>) {
+        self.close_menus();
+        let (state, mib) = (self.rc_state(cx), self.settings.bwlimit_field.read(cx).value());
+        let menu = cx.new(|cx| RcMenu::new(state, mib, cx));
+        let events = cx.subscribe(&menu, |this, _, event, cx| {
+            // A new limit shows in the menu, so that alone keeps it open.
+            if !matches!(event, RcMenuEvent::Limit(_)) {
+                this.close_menus();
+            }
+            match event {
+                RcMenuEvent::Limit(rate) => this.set_bwlimit(rate.clone(), cx),
+                RcMenuEvent::Restart => this.daemon.update(cx, |d, cx| d.restart(false, cx)),
+                RcMenuEvent::CopyError(e) => this.copy_to_clipboard(e.clone(), cx),
+                RcMenuEvent::ShowLogs => {
+                    let logs = this.app.paths.logs_dir().to_path_buf();
+                    this.reveal_dir(&logs, cx);
+                }
+                RcMenuEvent::Dismiss => {}
+            }
+            cx.notify();
         });
-        // Set in Settings; listed here only while it is the active limit.
-        match custom {
-            Some(label) => menu.radio("bw-custom", label, true, |_, _, _| {}),
-            None => menu,
+        self.menu = Some(ActiveMenu::RcPopover { menu, _events: events });
+        cx.notify();
+    }
+
+    /// Bring the open rclone menu up to date.
+    pub(crate) fn refresh_rc_menu(&self, cx: &mut Context<Self>) {
+        if let Some(menu) = self.rc_popover() {
+            let state = self.rc_state(cx);
+            menu.update(cx, |menu, cx| menu.show(state, cx));
         }
     }
 

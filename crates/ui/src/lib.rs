@@ -70,6 +70,7 @@ use explorer::{Explorer, ExplorerEvent};
 use jobs::{MountAction, MountFailure, MountState};
 use keybindings::KeybindingsView;
 use number_field::{NumberField, NumberFieldEvent};
+use panels::RcMenu;
 use picker::Picker;
 use preview::PreviewPane;
 use prompt::PromptModal;
@@ -282,7 +283,7 @@ enum ActiveMenu {
     Items { menu: Entity<ContextMenu>, pos: Point<Pixels>, _dismiss: gpui::Subscription },
     /// The rc-daemon health popover, anchored to its status-bar button rather
     /// than the cursor, so it renders there instead of via `render_active_menu`.
-    RcPopover { menu: Entity<ContextMenu>, _dismiss: gpui::Subscription },
+    RcPopover { menu: Entity<RcMenu>, _events: gpui::Subscription },
     /// The sync compare/sync popover (status bar).
     SyncPopover,
 }

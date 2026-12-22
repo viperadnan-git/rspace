@@ -39,27 +39,11 @@ impl Workspace {
     }
 
     /// The open daemon popover's menu, for the status bar to render in place.
-    pub(crate) fn rc_popover(&self) -> Option<Entity<ContextMenu>> {
+    pub(crate) fn rc_popover(&self) -> Option<Entity<RcMenu>> {
         match &self.menu {
             Some(ActiveMenu::RcPopover { menu, .. }) => Some(menu.clone()),
             _ => None,
         }
-    }
-
-    /// Build a menu for a caller that anchors it itself (the status-bar
-    /// popovers), rather than at a cursor position.
-    pub(crate) fn build_menu(
-        &mut self,
-        spec: MenuSpec,
-        cx: &mut Context<Self>,
-    ) -> (Entity<ContextMenu>, gpui::Subscription) {
-        let weak = cx.entity().downgrade();
-        let menu = cx.new(|cx| ContextMenu::new(spec, weak, cx));
-        let sub = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
-            this.close_menus();
-            cx.notify();
-        });
-        (menu, sub)
     }
 
     pub(crate) fn sync_popover_open(&self) -> bool {

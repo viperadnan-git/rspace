@@ -326,6 +326,10 @@ impl Workspace {
     /// Limit transfers to `rate` (rclone spec) or lift it; persisted.
     pub(crate) fn set_bwlimit(&mut self, rate: Option<String>, cx: &mut Context<Self>) {
         self.store.update(|s| s.bwlimit = rate.clone());
+        if let Some(mib) = panels::custom_mib(rate.as_deref()) {
+            self.settings.bwlimit_field.update(cx, |field, cx| field.set_value(mib, cx));
+        }
+        self.refresh_rc_menu(cx);
         let service = self.app.service.clone();
         cx.spawn(async move |this, cx| {
             if let Err(e) = service.set_bwlimit(rate).await {

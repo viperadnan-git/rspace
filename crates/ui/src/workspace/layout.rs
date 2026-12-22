@@ -68,6 +68,19 @@ impl Workspace {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
+    /// Opens a folder in the OS file manager, creating it first if missing: these
+    /// folders appear only once used (the mount folder goes with the last mount),
+    /// and the OS opener fails silently on a missing path.
+    pub(crate) fn reveal_dir(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        match std::fs::create_dir_all(dir) {
+            Ok(()) => cx.open_with_system(dir),
+            Err(e) => {
+                let title = format!("Couldn\u{2019}t open {}", dir.display());
+                self.toast(ToastBody::failed(title).detail(e.to_string()), cx);
+            }
+        }
+    }
+
     pub(crate) fn toggle_pane(&mut self, _: &TogglePane, window: &mut Window, cx: &mut Context<Self>) {
         if self.explorer_focused(window, cx) || self.home_focus.contains_focused(window, cx) {
             self.focus_sidebar_pane(window, cx);
