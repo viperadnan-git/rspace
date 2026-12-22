@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Matches the packager `identifier`.
+pub(crate) const APP_ID: &str = "com.viperadnan.rspace";
+
 struct Assets;
 
 impl AssetSource for Assets {
@@ -216,6 +219,8 @@ pub fn run(startup: Startup) {
     #[cfg(target_os = "macos")]
     crate::dock_quit::install();
     application().with_assets(Assets).run(move |cx: &mut App| {
+        // Before any window or notification; Windows shows no notification without it.
+        cx.set_app_identity(APP_ID, "rspace");
         // gpui's animations honor this but nothing sets it from the OS.
         // ponytail: read once at launch; toggling the setting needs a relaunch.
         cx.set_reduce_motion(os_reduce_motion());
@@ -241,8 +246,8 @@ pub fn run(startup: Startup) {
                 traffic_light_position: Some(point(px(9.0), px(9.0))),
             }),
             window_bounds: Some(window_bounds),
-            // Matches the packager `identifier`: Wayland/X11 icon and grouping.
-            app_id: Some("com.viperadnan.rspace".into()),
+            // Wayland/X11 icon and grouping.
+            app_id: Some(APP_ID.into()),
             ..Default::default()
         };
 

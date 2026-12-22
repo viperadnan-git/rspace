@@ -33,6 +33,8 @@ pub struct Settings {
     /// Keep running in the background (Dock, tray) when the window closes
     /// while tasks run or anything is mounted, rather than quitting.
     pub keep_running: bool,
+    /// Post OS notifications while the window isn't active.
+    pub notifications: bool,
 }
 
 impl Default for Settings {
@@ -50,6 +52,7 @@ impl Default for Settings {
             mount_dir: None,
             mount_defaults: MountConfig::default(),
             keep_running: true,
+            notifications: true,
         }
     }
 }

@@ -171,6 +171,14 @@ impl Workspace {
     /// Run `op` on `remote` with its config, mounting at `at`, showing its
     /// state meanwhile.
     fn run_mount(&mut self, remote: String, at: Option<PathBuf>, op: MountOp, done: MountDone, cx: &mut Context<Self>) {
+        self.withdraw(&mount_tag(&remote), cx);
+        let name = remote.clone();
+        let done: MountDone = Box::new(move |this, result, cx| {
+            if let Err(e) = &result {
+                this.notify_os(mount_tag(&name), e.summary.clone(), e.detail.clone().unwrap_or_default(), cx);
+            }
+            done(this, result, cx);
+        });
         let Some(mountpoint) = at else {
             let failure = MountFailure { summary: "Couldn\u{2019}t find a place to mount".into(), detail: None };
             done(self, Err(failure), cx);
@@ -308,7 +316,7 @@ impl Workspace {
             self.set_mount_state(remote, Some(MountState::Failed(why.clone())), cx);
             let name = remote.clone();
             let again = Self::toast_action(cx, move |this, cx| this.run_mount_action(&name, MountAction::Retry, cx));
-            let body = ToastBody::failed(title).detail(why).action("Mount again", again);
+            let body = ToastBody::failed(title).detail(why).action("Mount again", again).away(mount_tag(remote));
             self.toast(body, cx);
         }
     }
@@ -419,7 +427,7 @@ impl Workspace {
         }
         for (remote, e) in failed {
             let failure = MountFailure::from_mount(&e);
-            self.toast(failure.toast(), cx);
+            self.toast(failure.toast().away(mount_tag(&remote)), cx);
             self.mounts.insert(remote, MountState::Failed(failure.reason()));
         }
         self.mounts_changed(cx);

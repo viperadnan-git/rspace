@@ -86,6 +86,7 @@ use transfers::{Job, JobKind, JobTarget, Jobs, JobsEvent};
 use well::WellRow;
 use widgets::*;
 use workspace::modal::ActiveModal;
+use workspace::os_notifications::{OsNotifications, RCLONE_TAG, UPDATE_TAG, mount_tag};
 use workspace::pane::{Pane, PaneGroup};
 use workspace::settings::Exit;
 
@@ -425,6 +426,8 @@ struct Workspace {
     toasts: Entity<Toasts>,
     /// The toast that further tasks of its kind add to while it shows.
     finished: Option<workspace::toasts::Finished>,
+    /// Actions with a finished task and others still running, by [`Job::action`].
+    tallies: HashMap<usize, workspace::toasts::Tally>,
     jobs: Entity<Jobs>,
     /// The right dock (preview).
     dock: Dock,
@@ -444,9 +447,7 @@ struct Workspace {
     sync_pane: Entity<SyncPane>,
     /// Split-view compare/sync state (see [`SyncState`]).
     sync: SyncState,
-    /// Whether our window is frontmost — gates OS notifications so a finished
-    /// transfer only pings the system tray when the user isn't already looking.
-    window_active: bool,
+    os: OsNotifications,
 }
 
 impl Workspace {
@@ -559,24 +560,20 @@ impl Workspace {
             async {}
         })
         .detach();
-        // Track frontmost state to gate OS notifications (see `window_active`).
         cx.observe_window_activation(window, |this, window, cx| {
-            this.window_active = window.is_window_active();
+            let active = window.is_window_active();
+            this.os.set_window_active(active, cx);
             // Home's "N min ago" labels are computed per query.
-            if this.window_active {
+            if active {
                 this.window_shown(cx);
+                this.recheck_permission(cx);
                 this.recent_folders = this.app.db.recent_folders(RECENT_FOLDERS_FETCH);
                 cx.notify();
             }
         })
         .detach();
-        // Clicking a transfer notification brings the app forward.
-        cx.on_system_notification_response(|_, cx| {
-            if let Some(handle) = cx.active_window() {
-                handle.update(cx, |_, window, _| window.activate_window()).ok();
-            }
-        });
         cx.observe(&jobs, |this, _, cx| {
+            this.settle_actions(cx);
             // Tasks only matter to the tray and the quit check while hidden.
             if this.hidden.is_some() {
                 this.background_changed(cx);
@@ -639,6 +636,7 @@ impl Workspace {
             prompt_sub: None,
             toasts,
             finished: None,
+            tallies: HashMap::new(),
             jobs,
             dock: Dock { open: false, size: preview_width },
             screen: None,
@@ -648,10 +646,11 @@ impl Workspace {
             tasks,
             sync_pane,
             sync: SyncState { compare: Compare::Idle, mode: SyncMode::Copy, bisync_resync: false, compared_at: None },
-            window_active: true,
+            os: OsNotifications::new(),
         };
         this.load_remotes(cx);
         this.poll_mounts(cx);
+        this.ask_to_notify(cx);
         Self::check_updates_on_startup(cx);
         this
     }

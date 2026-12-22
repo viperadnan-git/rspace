@@ -99,6 +99,8 @@ pub(crate) type JobRun = Rc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result
 #[derive(Clone)]
 pub(crate) struct Job {
     pub(crate) id: usize,
+    /// Shared by the tasks started together, by one drop, paste, delete…
+    pub(crate) action: usize,
     pub(crate) group: String,
     pub(crate) jobid: Option<u64>,
     pub(crate) kind: JobKind,
@@ -221,6 +223,26 @@ pub(crate) enum JobsEvent {
     Invalidate(Vec<(String, String)>),
     /// A job succeeded or failed (not one the user cancelled).
     Finished(Box<Job>),
+}
+
+#[derive(Default)]
+struct Actions {
+    last: usize,
+    open: bool,
+}
+
+impl gpui::Global for Actions {}
+
+/// The number of the user action being handled: one for everything queued in
+/// the same gpui update.
+fn current_action(cx: &mut App) -> usize {
+    let actions = cx.default_global::<Actions>();
+    if !actions.open {
+        actions.open = true;
+        actions.last += 1;
+        cx.defer(|cx| cx.global_mut::<Actions>().open = false);
+    }
+    cx.global::<Actions>().last
 }
 
 pub(crate) struct Jobs {
@@ -445,6 +467,7 @@ impl Jobs {
         run: JobRun,
         cx: &mut Context<Self>,
     ) {
+        let action = current_action(cx);
         let id = self.seq;
         self.seq += 1;
         self.writes += usize::from(reload_on_done);
@@ -452,6 +475,7 @@ impl Jobs {
         tracing::info!(%group, command = %command, "job enqueued");
         self.items.push(Job {
             id,
+            action,
             group: group.clone(),
             jobid: None,
             kind,
@@ -565,6 +589,13 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn an_action_spans_one_update(cx: &mut gpui::TestAppContext) {
+        let drop = cx.update(|cx| [current_action(cx), current_action(cx)]);
+        assert_eq!(drop[0], drop[1]);
+        assert_ne!(cx.update(current_action), drop[0]);
+    }
 
     #[test]
     fn progress_leaves_unsized_jobs_out_of_share_and_time() {

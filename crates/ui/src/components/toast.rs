@@ -70,6 +70,8 @@ pub(crate) struct ToastBody {
     meter: Option<(f32, SharedString)>,
     actions: Vec<ToastAction>,
     sticky: bool,
+    /// Tag to also post it to the OS under, if the user is away.
+    away: Option<SharedString>,
 }
 
 impl ToastBody {
@@ -83,6 +85,7 @@ impl ToastBody {
             meter: None,
             actions: Vec::new(),
             sticky: false,
+            away: None,
         }
     }
 
@@ -151,13 +154,28 @@ impl ToastBody {
         self
     }
 
+    /// Also tell the OS, under `tag`, if the user is away.
+    pub(crate) fn away(mut self, tag: impl Into<SharedString>) -> Self {
+        self.away = Some(tag.into());
+        self
+    }
+
+    /// The tag, title and text to tell the OS, if it is to know.
+    pub(crate) fn os_text(&self) -> Option<(SharedString, SharedString, SharedString)> {
+        Some((self.away.clone()?, self.title.clone(), self.detail_text().cloned().unwrap_or_default()))
+    }
+
     fn detail_text(&self) -> Option<&SharedString> {
         self.detail.as_ref().map(|(ToastDetail::Text(t) | ToastDetail::Location(t))| t)
     }
 
-    /// Whether `newer` says the same. Not if it offers something, which may act
-    /// on other things, nor while `Working`, for work of its own.
+    /// Whether `newer` makes it pointless: later news under the same tag, or the
+    /// same words. Not if it offers something, which may act on other things, nor
+    /// while `Working`, for work of its own.
     fn superseded_by(&self, newer: &Self) -> bool {
+        if self.away.is_some() && self.away == newer.away {
+            return true;
+        }
         self.kind != ToastKind::Working
             && self.actions.is_empty()
             && self.value.is_none()
@@ -228,16 +246,16 @@ impl Toasts {
     }
 
     /// Replace a toast in place, with a fresh timer; one already dismissed
-    /// comes back as a new toast.
-    pub(crate) fn resolve(&mut self, id: usize, body: ToastBody, cx: &mut Context<Self>) {
+    /// comes back as a new toast. Returns the id it now has.
+    pub(crate) fn resolve(&mut self, id: usize, body: ToastBody, cx: &mut Context<Self>) -> usize {
         let Some(t) = self.items.iter_mut().find(|t| t.id == id) else {
-            self.push(body, cx);
-            return;
+            return self.push(body, cx);
         };
         t.left = body.ttl();
         t.body = body;
         self.tick(cx);
         cx.notify();
+        id
     }
 
     pub(crate) fn contains(&self, id: usize) -> bool {
@@ -250,6 +268,13 @@ impl Toasts {
         // With none left, nothing reports the pointer leaving.
         self.hovered &= !self.items.is_empty();
         cx.notify();
+    }
+
+    /// Dismiss what was shown under `tag` (see [`ToastBody::away`]).
+    pub(crate) fn withdraw(&mut self, tag: &str, cx: &mut Context<Self>) {
+        while let Some(t) = self.items.iter().find(|t| t.body.away.as_deref() == Some(tag)) {
+            self.dismiss(t.id, cx);
+        }
     }
 
     /// Run the one countdown for the whole stack while any toast can expire.
@@ -520,6 +545,11 @@ mod tests {
             t.push(ToastBody::done("c").action("Undo", |_, _| {}), cx);
             t.push(ToastBody::done("c").action("Undo", |_, _| {}), cx);
             assert_eq!(t.items.len(), 6, "each undoes its own");
+            t.push(ToastBody::failed("d").action("Retry", |_, _| {}).away("mount:x"), cx);
+            t.push(ToastBody::failed("e").action("Retry", |_, _| {}).away("mount:x"), cx);
+            assert_eq!(t.items.len(), 7, "later news of the same mount");
+            t.withdraw("mount:x", cx);
+            assert_eq!(t.items.len(), 6);
         });
     }
 

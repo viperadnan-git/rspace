@@ -53,6 +53,9 @@ impl DaemonStatus {
                             if matches!(this.health, RcHealth::Restarting) {
                                 return;
                             }
+                            if matches!((&this.health, &health), (RcHealth::Down(_), RcHealth::Up)) {
+                                this.workspace.update(cx, |ws, cx| ws.withdraw(RCLONE_TAG, cx)).ok();
+                            }
                             this.health = health;
                             if crashed && this.last_auto_restart.is_none_or(|t| t.elapsed() >= AUTO_RESTART_EVERY) {
                                 tracing::warn!("rclone daemon exited unexpectedly; restarting");
@@ -83,6 +86,7 @@ impl DaemonStatus {
         self.health = RcHealth::Up;
         self.workspace
             .update(cx, |ws, cx| {
+                ws.withdraw(RCLONE_TAG, cx);
                 ws.load_remotes(cx);
                 if ws.open_remote(cx).is_some() {
                     ws.force_reload_entries(cx);
@@ -143,7 +147,19 @@ impl DaemonStatus {
                             .ok();
                         this.on_daemon_up(cx);
                     }
-                    Err(e) => this.health = RcHealth::Down(e.to_string()),
+                    Err(e) => {
+                        let why = e.to_string();
+                        this.health = RcHealth::Down(why.clone());
+                        this.workspace
+                            .update(cx, |ws, cx| {
+                                let again = Workspace::toast_action(cx, |ws, cx| {
+                                    ws.daemon.update(cx, |d, cx| d.restart(false, cx));
+                                });
+                                let body = ToastBody::failed("Couldn\u{2019}t restart rclone").detail(why);
+                                ws.toast(body.action("Restart", again).away(RCLONE_TAG), cx);
+                            })
+                            .ok();
+                    }
                 }
                 cx.notify();
             })

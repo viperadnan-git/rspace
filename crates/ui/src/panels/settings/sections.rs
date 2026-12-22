@@ -3,10 +3,13 @@
 use gpui::FontWeight;
 
 use super::*;
+use crate::bootstrap::APP_ID;
 use crate::status_screen::{REPO_URL, semver};
 use crate::update::RELEASES_URL;
 
 const RCLONE_URL: &str = "https://rclone.org";
+/// An app's own page in macOS System Settings; its id follows.
+const NOTIFICATION_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=";
 
 /// Where the app waits while the window is closed.
 const BACKGROUND: &str = if cfg!(target_os = "macos") { "Dock" } else { "tray" };
@@ -45,6 +48,40 @@ impl Workspace {
                     None,
                     |this: &mut Self, cx| {
                         this.store.update(|s| s.keep_running = !s.keep_running);
+                        cx.notify();
+                    },
+                    cx,
+                ),
+                false,
+            ))
+            .child(row(
+                "Notifications",
+                v_flex()
+                    .gap(rem(8.0))
+                    .child(desc(
+                        "While you\u{2019}re in another app, rspace tells you when tasks finish and when a mount or \
+                         rclone fails.",
+                    ))
+                    .when(self.store.get().notifications && self.os.blocked(), |el| {
+                        el.child(
+                            h_flex()
+                                .gap(rem(8.0))
+                                .child(desc("Turned off in System Settings.").text_color(rgb(WARNING)))
+                                .child(
+                                    Button::new("notification-settings", "Open System Settings", ButtonStyle::Secondary)
+                                        .size(ControlSize::Small)
+                                        .on_click(|_, _, cx| cx.open_url(&format!("{NOTIFICATION_SETTINGS_URL}{APP_ID}"))),
+                                ),
+                        )
+                    }),
+                switch(
+                    "notifications",
+                    "Notifications",
+                    self.store.get().notifications,
+                    None,
+                    |this: &mut Self, cx| {
+                        this.store.update(|s| s.notifications = !s.notifications);
+                        this.ask_to_notify(cx);
                         cx.notify();
                     },
                     cx,

@@ -61,10 +61,13 @@ fn quit_if_hidden(cx: &mut App) {
 #[action(namespace = rspace, no_json)]
 pub(crate) struct DockMountAction(pub String, pub MountAction);
 
-/// App-level handlers: a Dock or tray action arrives with the window hidden,
-/// where no view would receive it.
+/// App-level handlers: a Dock, tray or notification click arrives with the
+/// window hidden, where no view would receive it.
 pub(crate) fn bind(cx: &mut App) {
     cx.on_action(|a: &DockMountAction, cx| with_workspace(cx, |ws, _, cx| ws.run_mount_action(&a.0, a.1, cx)));
+    cx.on_system_notification_response(|response, cx| {
+        with_workspace(cx, |ws, window, cx| ws.open_notification(&response.tag, window, cx))
+    });
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     tray::listen(cx);
     #[cfg(target_os = "macos")]
