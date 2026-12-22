@@ -49,8 +49,7 @@ Don't launch the app or take screenshots; the maintainer tests the UI manually.
 - Subject line well under 50 chars; imperative mood, no trailing period.
 - Body optional — add only when the *why* is non-obvious.
 - One change per commit or PR; PRs are squash-merged under their title.
-- `feat`, `fix` and `perf` subjects become the release notes: use them only for
-  what users notice, in their words. Mark breaking changes with `!`.
+- Mark breaking changes with `!`.
 
 ## Comments
 - No narrative or restating-the-code comments.
