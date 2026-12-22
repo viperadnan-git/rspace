@@ -288,11 +288,9 @@ impl Service {
         Some(pending)
     }
 
-    /// [`Self::pending_uploads`] of those with any, for the quit guard, which must answer at once.
+    /// [`Self::pending_uploads`] for the quit guard, which must answer at once.
     pub fn pending_uploads_blocking(&self) -> Vec<(String, u64)> {
-        let mut pending = self.handle.block_on(self.pending_uploads()).unwrap_or_default();
-        pending.retain(|(_, n)| *n > 0);
-        pending
+        self.handle.block_on(self.pending_uploads()).unwrap_or_default()
     }
 
     async fn run<T, Fut>(&self, call: impl FnOnce(RcClient) -> Fut + Send + 'static) -> Result<T, ServiceError>

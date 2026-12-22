@@ -1,5 +1,7 @@
 //! Mount / unmount lifecycle, per-remote status and mount config.
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 /// A remote's mount, from asking for it until it is gone. Shown under the
@@ -120,6 +122,31 @@ const MOUNTS_POLL: Duration = Duration::from_secs(3);
 
 /// Called with a mount op's outcome, after the mounted set is updated.
 type MountDone = Box<dyn FnOnce(&mut Workspace, Result<(), MountFailure>, &mut Context<Workspace>)>;
+
+/// Take over the counts `read`; whether any changed. The last count stands for
+/// a mount whose uploads couldn't be read.
+fn record_uploads(mounts: &mut HashMap<String, MountState>, read: &HashMap<String, u64>) -> bool {
+    let mut changed = false;
+    for (remote, state) in mounts {
+        if let (MountState::Mounted(n), Some(&next)) = (state, read.get(remote)) {
+            changed |= std::mem::replace(n, next) != next;
+        }
+    }
+    changed
+}
+
+/// The mounts with files to upload, by name: as `read`, else as last counted.
+fn with_uploads(mounts: &HashMap<String, MountState>, read: Vec<(String, u64)>) -> Vec<(String, u64)> {
+    let mut left: BTreeMap<String, u64> = mounts
+        .iter()
+        .filter_map(|(remote, state)| match state {
+            MountState::Mounted(n) => Some((remote.clone(), *n)),
+            _ => None,
+        })
+        .collect();
+    left.extend(read);
+    left.into_iter().filter(|(_, n)| *n > 0).collect()
+}
 
 impl Workspace {
     /// Mount `remote` if unmounted, else unmount it.
@@ -322,17 +349,14 @@ impl Workspace {
     }
 
     fn apply_uploads(&mut self, pending: &HashMap<String, u64>, cx: &mut Context<Self>) {
-        let mut changed = false;
-        for (remote, state) in &mut self.mounts {
-            if let MountState::Mounted(n) = state {
-                // Unread this time: the last count stands.
-                let Some(&next) = pending.get(remote) else { continue };
-                changed |= std::mem::replace(n, next) != next;
-            }
-        }
-        if changed {
+        if record_uploads(&mut self.mounts, pending) {
             self.mounts_changed(cx);
         }
+    }
+
+    /// Files each mount has yet to upload, read now, for those with any.
+    pub(crate) fn uploads_left(&self) -> Vec<(String, u64)> {
+        with_uploads(&self.mounts, self.app.service.pending_uploads_blocking())
     }
 
     /// Mount the remotes marked to mount at startup, once, when the remote list
@@ -437,5 +461,29 @@ impl Workspace {
         if let Some(mountpoint) = mountpoint(remote) {
             cx.open_with_system(&mountpoint);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unread_uploads_keep_their_last_count() {
+        let mut mounts = HashMap::from([
+            ("a".to_string(), MountState::Mounted(2)),
+            ("b".to_string(), MountState::Mounted(3)),
+            ("c".to_string(), MountState::Mounting),
+        ]);
+        let left = |mounts: &_, read: &[(&str, u64)]| {
+            let read = read.iter().map(|(r, n)| (r.to_string(), *n)).collect();
+            with_uploads(mounts, read).into_iter().map(|(r, n)| format!("{r}{n}")).collect::<Vec<_>>()
+        };
+        assert_eq!(left(&mounts, &[]), ["a2", "b3"]);
+        assert_eq!(left(&mounts, &[("a", 0)]), ["b3"]);
+
+        assert!(record_uploads(&mut mounts, &HashMap::from([("a".to_string(), 0)])));
+        assert!(!record_uploads(&mut mounts, &HashMap::new()));
+        assert_eq!(left(&mounts, &[]), ["b3"]);
     }
 }
