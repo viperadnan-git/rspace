@@ -6,6 +6,86 @@
 use super::*;
 
 impl Workspace {
+    /// Build a fresh browse-context tab (welcome screen; no remote open), sorted
+    /// and refreshed per `settings`, with `cols` column widths.
+    pub(crate) fn build_tab(
+        id: usize,
+        weak: &WeakEntity<Workspace>,
+        service: &Service,
+        settings: &Settings,
+        cols: (Pixels, Pixels),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Tab {
+        let sort = (settings.sort_field, settings.sort_order);
+        let (pane, explorer_sub) = Pane::new(weak, service, sort, settings.refresh_secs, cols, window, cx);
+        Tab { id, pinned: false, pane, _explorer_sub: explorer_sub }
+    }
+
+    /// A fresh tab matching the focused pane's column widths, so it matches
+    /// what's on screen.
+    pub(crate) fn fresh_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Tab {
+        let weak = cx.entity().downgrade();
+        let cols = {
+            let e = self.explorer().read(cx);
+            (e.col_date_width(), e.col_size_width())
+        };
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        Self::build_tab(id, &weak, &self.app.service, self.store.get(), cols, window, cx)
+    }
+
+    pub(crate) fn active_group(&self) -> &PaneGroup {
+        &self.groups[self.active_group]
+    }
+
+    pub(crate) fn active_group_mut(&mut self) -> &mut PaneGroup {
+        &mut self.groups[self.active_group]
+    }
+
+    /// The focused group's active tab.
+    pub(crate) fn active(&self) -> &Tab {
+        self.active_group().active_tab()
+    }
+
+    /// The focused tab's pane entity (cheap handle; always the current active tab).
+    pub(crate) fn focused_pane(&self) -> Entity<Pane> {
+        self.active().pane.clone()
+    }
+
+    /// The focused pane's open remote / path, read through the pane entity.
+    pub(crate) fn open_remote(&self, cx: &App) -> Option<String> {
+        self.focused_pane().read(cx).open_remote.clone()
+    }
+
+    pub(crate) fn open_path(&self, cx: &App) -> String {
+        self.focused_pane().read(cx).path.clone()
+    }
+
+    /// The active pane's explorer/action bar. Cached handles, refreshed by
+    /// [`Self::sync_active_handles`] on every active-tab change, so these stay
+    /// cheap and borrow-free at their many call sites.
+    pub(crate) fn explorer(&self) -> Entity<Explorer> {
+        self.active_explorer.clone()
+    }
+
+    pub(crate) fn action_bar(&self) -> Entity<ActionBar> {
+        self.active_action_bar.clone()
+    }
+
+    /// Re-cache the active pane's explorer/action-bar handles. Call after any
+    /// change to which tab/group is active.
+    pub(crate) fn sync_active_handles(&mut self, cx: &App) {
+        let pane = self.active().pane.clone();
+        let pane = pane.read(cx);
+        self.active_explorer = pane.explorer.clone();
+        self.active_action_bar = pane.action_bar.clone();
+    }
+
+    pub(crate) fn preview(&self) -> Entity<PreviewPane> {
+        self.preview.clone()
+    }
+
     /// A tab's strip label: the open folder, the remote at its root, or "Home".
     pub(crate) fn tab_title(&self, tab: &Tab, cx: &App) -> String {
         let pane = tab.pane.read(cx);

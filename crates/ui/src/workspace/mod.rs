@@ -3,6 +3,8 @@
 use super::*;
 
 mod dock;
+mod events;
+mod init;
 mod layout;
 pub(crate) mod modal;
 mod navigation;
