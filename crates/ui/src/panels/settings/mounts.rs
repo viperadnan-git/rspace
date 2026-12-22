@@ -1,14 +1,11 @@
-//! Settings › Mounts: where mounts appear, running on with the window closed,
-//! what mounts at startup, and the options for remotes without their own.
+//! Settings › Mounts: where mounts appear, what mounts at startup, and the
+//! options for remotes without their own.
 
 use rspace_core::MountConfig;
 
 use super::*;
 use crate::mount_options::{mode_hint, mode_options, tilde};
 use crate::text_input::TextInputEvent;
-
-/// Where the app waits while the window is closed.
-const BACKGROUND: &str = if cfg!(target_os = "macos") { "Dock" } else { "tray" };
 
 /// The default cache-limit fields, holding `limits`; edits commit while valid.
 pub(crate) fn mount_limit_fields(
@@ -39,7 +36,6 @@ impl Workspace {
         let root = rspace_core::mount_root();
         let busy = !self.mounts.is_empty();
         let custom_root = settings.mount_dir.is_some();
-        let keep = settings.keep_running;
         let mode = settings.mount_defaults.cache_mode;
         // Why the default cache limits aren't saved, if they aren't.
         let limits_error =
@@ -85,25 +81,6 @@ impl Workspace {
                         )
                     })
                     .child(choose),
-                false,
-            ))
-            .child(row(
-                "Keep running when the window closes",
-                desc(format!(
-                    "While anything is mounted, rspace stays in the {BACKGROUND} so mounts stay up. Quit from the \
-                     {BACKGROUND} to unmount."
-                )),
-                switch(
-                    "keep-running",
-                    "Keep running when the window closes",
-                    keep,
-                    None,
-                    |this: &mut Self, cx| {
-                        this.store.update(|s| s.keep_running = !s.keep_running);
-                        cx.notify();
-                    },
-                    cx,
-                ),
                 true,
             ))
             .child(sub_heading("Mount at startup", false))

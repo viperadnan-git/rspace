@@ -412,7 +412,7 @@ struct Workspace {
     /// Whether the startup mounts ran; they wait for the first remote list.
     startup_mounts_done: bool,
     /// The window was closed to the Dock or tray (see `background`).
-    hidden: bool,
+    hidden: Option<background::Hidden>,
     /// The single active modal overlay (palette, remote config, mount options,
     /// confirm). At most one is open; see [`ActiveModal`].
     modal: Option<ActiveModal>,
@@ -520,7 +520,7 @@ impl Workspace {
         // Re-render the status bar when the daemon's health changes.
         cx.observe(&daemon, |_, _, cx| cx.notify()).detach();
         // Closing the (only) window quits, so it gets the same running-jobs guard,
-        // unless mounts keep the app running.
+        // unless tasks or mounts keep the app running.
         let ws = weak.clone();
         window.on_window_should_close(cx, move |window, cx| {
             ws.update(cx, |ws, cx| {
@@ -560,6 +560,7 @@ impl Workspace {
             this.window_active = window.is_window_active();
             // Home's "N min ago" labels are computed per query.
             if this.window_active {
+                this.window_shown(cx);
                 this.recent_folders = this.app.db.recent_folders(RECENT_FOLDERS_FETCH);
                 cx.notify();
             }
@@ -571,6 +572,7 @@ impl Workspace {
                 handle.update(cx, |_, window, _| window.activate_window()).ok();
             }
         });
+        cx.observe(&jobs, |this, _, cx| this.background_changed(cx)).detach();
         cx.subscribe(&jobs, |this, _, event, cx| match event {
             JobsEvent::Invalidate(dirs) => this.invalidate_dirs(dirs, cx),
             JobsEvent::Finished(job) => this.on_job_finished(job, cx),
@@ -620,7 +622,7 @@ impl Workspace {
             home_sel: 0,
             mounts: HashMap::new(),
             startup_mounts_done: false,
-            hidden: false,
+            hidden: None,
             modal: None,
             prompt: None,
             prompt_sub: None,
