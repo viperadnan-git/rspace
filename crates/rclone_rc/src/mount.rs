@@ -190,11 +190,8 @@ impl Mounts {
             Ok(Err(e)) => return Err(e),
             Err(_) => return Err(MountError::Timeout(remote.to_string())),
         }
-        let m = self.active.lock().unwrap().remove(remote).expect("held by this remote's turn");
         tracing::info!(remote, "unmounted");
-        if owns(remote, &m.requested) {
-            let _ = tokio::task::spawn_blocking(move || remove_mountpoint(&m.requested)).await;
-        }
+        self.forget(remote).await;
         Ok(())
     }
 
@@ -235,6 +232,40 @@ impl Mounts {
             }
         }
         failed
+    }
+
+    /// Forget mounts that went away unasked: ejected in Finder, or an unmount
+    /// that finished after its timeout. Returns their remotes. One being
+    /// mounted or unmounted is left to that op, and a crash's to the restart,
+    /// which mounts them again.
+    pub(crate) async fn drop_gone(&self, client: &RcClient) -> Vec<String> {
+        let Ok(_gate) = self.gate.try_read() else { return Vec::new() };
+        let mut gone = Vec::new();
+        for remote in self.remotes() {
+            let turn = self.turns.lock().unwrap().entry(remote.clone()).or_default().clone();
+            let Ok(_turn) = turn.try_lock() else { continue };
+            let Some(served) = self.served(&remote) else { continue };
+            if tokio::task::spawn_blocking(move || is_mount(&served)).await.unwrap_or(true) {
+                continue;
+            }
+            // Asked after the check: a daemon still up didn't take the mount with it.
+            if client.noop().await.is_err() {
+                break;
+            }
+            tracing::info!(remote, "mount went away");
+            self.forget(&remote).await;
+            gone.push(remote);
+        }
+        gone
+    }
+
+    /// Drop the entry of `remote`, now unmounted, and the folder rspace made
+    /// for it. Call in its turn.
+    async fn forget(&self, remote: &str) {
+        let m = self.active.lock().unwrap().remove(remote).expect("held by this remote's turn");
+        if owns(remote, &m.requested) {
+            let _ = tokio::task::spawn_blocking(move || remove_mountpoint(&m.requested)).await;
+        }
     }
 
     pub(crate) fn is_mounted(&self, remote: &str) -> bool {
@@ -422,10 +453,12 @@ fn parse_mountpoint(line: &str, root: &str) -> Option<PathBuf> {
 /// mount (its server gone) that fails, and reading the failure as "not a
 /// mount" deleted the folder under it, orphaning the mount for good. Only the
 /// parent, a local folder, is resolved, to match the table's real paths.
+/// An unreadable table (a real one lists `/`) counts as mounted, the safe side.
 #[cfg(unix)]
 fn is_mount(mountpoint: &Path) -> bool {
     let path = resolved(mountpoint);
-    parse_under(&mount_table(), &path).contains(&path)
+    let table = mount_table();
+    table.is_empty() || parse_under(&table, &path).contains(&path)
 }
 
 /// `path` with its parent resolved (`/tmp` is `/private/tmp` on macOS), as the

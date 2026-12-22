@@ -213,6 +213,8 @@ fn app_menus() -> Vec<Menu> {
 }
 
 pub fn run(startup: Startup) {
+    #[cfg(target_os = "macos")]
+    crate::dock_quit::install();
     application().with_assets(Assets).run(move |cx: &mut App| {
         // gpui's animations honor this but nothing sets it from the OS.
         // ponytail: read once at launch; toggling the setting needs a relaunch.

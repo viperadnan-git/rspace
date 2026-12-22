@@ -31,7 +31,7 @@ pub struct Settings {
     /// Options for remotes mounted without their own.
     pub mount_defaults: MountConfig,
     /// Keep running in the background (Dock, tray) when the window closes
-    /// while anything is mounted, rather than quitting and unmounting.
+    /// while tasks run or anything is mounted, rather than quitting.
     pub keep_running: bool,
 }
 

@@ -348,6 +348,16 @@ impl PreviewPane {
         }
     }
 
+    /// Drop the previews kept for `remote`, whose name now means another remote
+    /// or none.
+    pub(crate) fn forget_remote(&mut self, remote: &str, cx: &mut Context<Self>) {
+        self.cache.retain(|(key, _)| key.split_once(':').is_none_or(|(r, _)| r != remote));
+        if self.current.as_ref().is_some_and(|p| p.remote == remote) {
+            self.current = None;
+            self.refresh(cx);
+        }
+    }
+
     /// LRU fetch: promote to most-recent on hit.
     fn cache_get(&mut self, key: &str) -> Option<PreviewState> {
         let pos = self.cache.iter().position(|(k, _)| k == key)?;

@@ -16,7 +16,6 @@ const COMBO_LIST_H: f32 = 220.0;
 
 impl RemoteConfigModal {
     pub(super) fn config_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let adding = self.mode == ConfigMode::Add;
         let basic = self.shown_options(false, cx);
         let advanced = self.shown_options(true, cx);
         let rows = |opts: &[&RemoteOption], cx: &mut Context<Self>| -> Vec<AnyElement> {
@@ -25,8 +24,9 @@ impl RemoteConfigModal {
         let basic_rows = rows(&basic, cx);
         let advanced_rows = if self.show_advanced { rows(&advanced, cx) } else { Vec::new() };
         self.scroll_body()
-            .when(adding, |el| el.child(heading("Remote").pb(rem(2.0))).child(self.name_row(cx)))
-            .child(heading("Options").pt(rem(if adding { 18.0 } else { 0.0 })).pb(rem(2.0)))
+            .child(heading("Remote").pb(rem(2.0)))
+            .child(self.name_row(cx))
+            .child(heading("Options").pt(rem(18.0)).pb(rem(2.0)))
             .map(|el| {
                 if basic_rows.is_empty() {
                     el.child(div().py(rem(12.0)).text_xs().text_color(rgb(FG_MUTED)).child("Nothing else to set up."))
@@ -87,7 +87,10 @@ impl RemoteConfigModal {
 
     fn name_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.name.read(cx).text().trim().to_string();
-        let path = format!("Paths look like {}:Photos/2026", if name.is_empty() { "name" } else { &name });
+        let mut help = format!("Paths look like {}:Photos/2026", if name.is_empty() { "name" } else { &name });
+        if let Some((old, _)) = self.rename(cx) {
+            help += &format!("\nScripts and other apps that use {old}: will need the new name.");
+        }
         h_flex()
             .items_start()
             .gap(rem(24.0))
@@ -97,7 +100,7 @@ impl RemoteConfigModal {
             .child(row_text(
                 "Name".into(),
                 true,
-                Some(div().text_xs().text_color(rgb(FG_MUTED)).child(path).into_any_element()),
+                Some(div().text_xs().text_color(rgb(FG_MUTED)).child(help).into_any_element()),
                 None,
                 self.name.read(cx).error(),
             ))

@@ -21,7 +21,7 @@ impl Render for RemoteConfigModal {
             Phase::Form => self.config_form(cx).into_any_element(),
             Phase::Question => self.config_question(cx).into_any_element(),
         };
-        let name = if self.mode == ConfigMode::Add { "Add remote" } else { "Edit remote" };
+        let name = if self.adding() { "Add remote" } else { "Edit remote" };
         modal_card("remote-config-card", name, &self.focus_handle, cx)
             // "modal" suppresses the workspace's `!modal` shortcuts; "RemoteConfig"
             // scopes the dialog's own key bindings.
@@ -78,13 +78,13 @@ impl RemoteConfigModal {
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let adding = self.mode == ConfigMode::Add;
+        let adding = self.adding();
         let step = self.current_step();
         let title: SharedString = match (adding, step) {
             (_, 2) => "Sign in".into(),
             (true, 0) => "Choose storage".into(),
             (true, _) => "Settings".into(),
-            (false, _) => format!("Edit {}", self.name.read(cx).text()).into(),
+            (false, _) => format!("Edit {}", self.target(cx)).into(),
         };
         h_flex()
             .flex_shrink_0()
@@ -150,7 +150,7 @@ impl RemoteConfigModal {
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let adding = self.mode == ConfigMode::Add;
+        let adding = self.adding();
         let cancel =
             self.config_button(&self.cancel_focus, "cfg-cancel", "Cancel", false, |this, cx| this.dismiss(cx), cx);
         let back = |id: &'static str, cx: &mut Context<Self>, back: fn(&mut Self, &mut Context<Self>)| {
@@ -220,7 +220,7 @@ impl RemoteConfigModal {
     fn sign_in(&self, url: String, cx: &mut Context<Self>) -> impl IntoElement {
         let (open, copy) = (url.clone(), url.clone());
         let service = self.kind_title();
-        let name = self.name.read(cx).text().trim().to_string();
+        let name = self.target(cx);
         let node = |icon: &'static str, label: SharedString| {
             v_flex()
                 .w(rem(96.0))

@@ -229,17 +229,35 @@ pub(crate) struct Jobs {
     seq: usize,
     /// Jobs started so far that change files.
     writes: usize,
+    /// A remote is being renamed: tasks fail at once rather than start on a name
+    /// about to go.
+    renaming: bool,
 }
 
 impl EventEmitter<JobsEvent> for Jobs {}
 
 impl Jobs {
     pub(crate) fn new(service: Service) -> Self {
-        Self { service, items: Vec::new(), seq: 0, writes: 0 }
+        Self { service, items: Vec::new(), seq: 0, writes: 0, renaming: false }
     }
 
     pub(crate) fn items(&self) -> &[Job] {
         &self.items
+    }
+
+    pub(crate) fn renaming(&self) -> bool {
+        self.renaming
+    }
+
+    pub(crate) fn set_renaming(&mut self, renaming: bool) {
+        self.renaming = renaming;
+    }
+
+    /// Drop the finished tasks on `remote`, whose name now means another remote or
+    /// none: trying one again would run it there.
+    pub(crate) fn forget_remote(&mut self, remote: &str, cx: &mut Context<Self>) {
+        self.items.retain(|j| !j.done || j.targets.iter().all(|t| t.is_local() || t.remote != remote));
+        cx.notify();
     }
 
     pub(crate) fn has_finished(&self) -> bool {
@@ -455,8 +473,14 @@ impl Jobs {
             run: run.clone(),
         });
         self.trim_history();
+        let renaming = self.renaming;
         cx.spawn(async move |this, cx| {
-            let result = run(group).await;
+            let result = if renaming {
+                let message = "A remote is being renamed. Try again when that\u{2019}s done.".into();
+                Err(ServiceError::Rc(rspace_rclone_rc::RcError::Status { status: 409, message }))
+            } else {
+                run(group).await
+            };
             this.update(cx, |this, cx| this.on_job_submitted(id, result, cx)).ok();
         })
         .detach();

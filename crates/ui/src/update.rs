@@ -102,9 +102,13 @@ impl Workspace {
     fn install_update(&mut self, version: &str, cx: &mut Context<Self>) {
         let name = format!("rspace {version}");
         let toast = self.toast(ToastBody::working(format!("Downloading {name}\u{2026}")), cx);
+        self.installing_update = true;
+        self.background_changed(cx);
         cx.spawn(async move |this, cx| {
             let ok = cx.background_executor().spawn(async { install() }).await;
             this.update(cx, |this, cx| {
+                this.installing_update = false;
+                this.background_changed(cx);
                 let body = if ok {
                     let restart = Self::toast_action(cx, |this, cx| {
                         if this.allow_exit(Exit::Restart, cx) {

@@ -268,6 +268,22 @@ impl Db {
         let _ = conn.execute("DELETE FROM mount_path WHERE name = ?1", [name]);
     }
 
+    /// Move what is kept about remote `old` to its new name, replacing anything
+    /// left from an earlier remote of that name.
+    pub fn rename_remote(&self, old: &str, new: &str) {
+        let rename = |conn: &Mutex<Connection>, column: &str, tables: &[&str]| {
+            let mut conn = conn.lock().unwrap();
+            let Ok(tx) = conn.transaction() else { return };
+            for table in tables {
+                let _ = tx.execute(&format!("DELETE FROM {table} WHERE {column} = ?1"), [new]);
+                let _ = tx.execute(&format!("UPDATE {table} SET {column} = ?2 WHERE {column} = ?1"), [old, new]);
+            }
+            let _ = tx.commit();
+        };
+        rename(&self.data, "name", &["pinned", "mount_config", "mount_at_startup", "mount_path"]);
+        rename(&self.cache, "remote", &["folder_visits"]);
+    }
+
     /// Record a visit to `path` on `remote` (`""` = its top level). Drops the
     /// folder's recorded ancestors, so browsing down to a folder leaves that
     /// folder rather than every step on the way.
@@ -474,6 +490,22 @@ mod tests {
         assert!(db.load_mount_paths().is_empty());
         db.set_mount_at_startup("b", false);
         assert!(db.load_mount_at_startup().is_empty());
+    }
+
+    #[test]
+    fn rename_remote_moves_everything_kept() {
+        let db = memory();
+        db.save_pinned(&["a".into(), "old".into(), "b".into()]);
+        db.save_mount_config("old", "{}");
+        db.set_mount_at_startup("old", true);
+        db.record_folder("old", "Photos");
+        db.set_mount_path("new", Some("/left/over"));
+        db.rename_remote("old", "new");
+        assert_eq!(db.load_pinned(), ["a", "new", "b"]);
+        assert_eq!(db.load_mount_configs(), [("new".to_string(), "{}".to_string())]);
+        assert_eq!(db.load_mount_at_startup(), ["new"]);
+        assert!(db.load_mount_paths().is_empty(), "an earlier remote's folder isn't inherited");
+        assert_eq!(db.recent_folders(10)[0].remote, "new");
     }
 
     #[test]

@@ -252,6 +252,12 @@ impl Service {
         });
     }
 
+    /// Forget mounts that went away without being asked to; returns their remotes.
+    pub async fn drop_gone_mounts(&self) -> Vec<String> {
+        let (mounts, client) = (self.mounts.clone(), self.client());
+        self.handle.spawn(async move { mounts.drop_gone(&client).await }).await.unwrap_or_default()
+    }
+
     /// Files each mount has yet to upload (`vfs/stats`), for those with any;
     /// `None` while the daemon is being replaced.
     pub async fn pending_uploads(&self) -> Option<Vec<(String, u64)>> {
@@ -330,6 +336,12 @@ impl Service {
     pub async fn config_delete(&self, name: String) -> Result<(), ServiceError> {
         self.fs_info.write().unwrap().remove(&name);
         self.run(move |c| async move { c.config_delete(&name).await }).await
+    }
+
+    /// Rename a remote (see [`RcClient::config_rename`]).
+    pub async fn config_rename(&self, old: String, new: String) -> Result<(), ServiceError> {
+        self.fs_info.write().unwrap().remove(&old);
+        self.run(move |c| async move { c.config_rename(&old, &new).await }).await
     }
 
     /// The remote's backend capabilities, once its first listing has loaded.

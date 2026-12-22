@@ -64,6 +64,13 @@ where
         self.status = Status::Idle;
     }
 
+    /// Drop what is cached or being fetched for the keys that match. Load another
+    /// key after it if the current one does.
+    pub fn forget(&mut self, matches: impl Fn(&K) -> bool) {
+        self.in_flight.retain(|k, _| !matches(k));
+        self.cache.forget(matches);
+    }
+
     pub fn data(&self) -> Option<&V> {
         self.data.as_ref()
     }

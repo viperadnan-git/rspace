@@ -1,4 +1,4 @@
-//! Remote list: loading, pinning, ordering, deletion.
+//! Remote list: loading, pinning, ordering, renaming, deletion.
 
 use super::*;
 
@@ -35,6 +35,94 @@ impl Workspace {
 
     pub(crate) fn is_pinned(&self, name: &str) -> bool {
         self.pinned.iter().any(|n| n == name)
+    }
+
+    /// Why no remote can be renamed now: a mount or task goes on using the old
+    /// name, also through a remote built on it.
+    pub(crate) fn rename_blocked(&self, cx: &App) -> Option<&'static str> {
+        let jobs = self.jobs.read(cx);
+        if self.mounts.values().any(|m| !matches!(m, MountState::Failed(_))) {
+            Some("Unmount all remotes before renaming")
+        } else if jobs.running_count() > 0 {
+            Some("Wait for running tasks to finish before renaming")
+        } else if jobs.renaming() {
+            Some("Wait for the other rename to finish")
+        } else {
+            None
+        }
+    }
+
+    /// Rename a remote in the rclone config, and everything kept under its name.
+    pub(crate) fn rename_remote(&mut self, old: String, new: String, cx: &mut Context<Self>) {
+        let failed = |old: &str, why: String| ToastBody::failed(format!("Couldn\u{2019}t rename {old}")).detail(why);
+        // Asked again: signing in may have taken a while since the form was checked.
+        if let Some(why) = self.rename_blocked(cx) {
+            self.toast(failed(&old, why.into()), cx);
+            return self.load_remotes(cx);
+        }
+        self.jobs.update(cx, |jobs, _| jobs.set_renaming(true));
+        let service = self.app.service.clone();
+        cx.spawn(async move |this, cx| {
+            let result = service.config_rename(old.clone(), new.clone()).await;
+            this.update(cx, |this, cx| {
+                this.jobs.update(cx, |jobs, _| jobs.set_renaming(false));
+                match result {
+                    Ok(()) => this.remote_renamed(&old, &new, cx),
+                    Err(e) => {
+                        this.toast(failed(&old, e.to_string()), cx);
+                    }
+                }
+                this.load_remotes(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Carry pins, mount settings, history, tabs and the clipboard over.
+    fn remote_renamed(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        let selected = self.sidebar_cursor_name(cx).map(|n| if n == old { new.to_string() } else { n });
+        self.app.db.rename_remote(old, new);
+        self.pinned = self.app.db.load_pinned();
+        self.recent_folders = self.app.db.recent_folders(RECENT_FOLDERS_FETCH);
+        self.mount_at_startup = self.app.db.load_mount_at_startup().into_iter().collect();
+        self.mount_configs.remove(new);
+        if let Some(config) = self.mount_configs.remove(old) {
+            self.mount_configs.insert(new.to_string(), config);
+        }
+        rspace_core::set_mount_path(new, rspace_core::custom_mountpoint(old));
+        rspace_core::set_mount_path(old, None);
+        if self.mounts.remove(old).is_some() {
+            self.mounts_changed(cx);
+        }
+        if let Some(path) = self.remote_paths.remove(old) {
+            self.remote_paths.insert(new.to_string(), path);
+        }
+        if let Some(clip) = self.clipboard.as_mut().filter(|c| c.remote == old) {
+            clip.remote = new.to_string();
+        }
+        self.jobs.update(cx, |jobs, cx| jobs.forget_remote(old, cx));
+        for tab in self.groups.iter().flat_map(|g| &g.tabs) {
+            tab.pane.update(cx, |pane, cx| {
+                pane.explorer.update(cx, |e, _| [old, new].map(|name| e.forget_remote(name)));
+                for place in pane.history.iter_mut().filter(|l| l.remote == old) {
+                    place.remote = new.to_string();
+                }
+                if pane.open_remote.as_deref().is_some_and(|r| r == old || r == new) {
+                    pane.open_remote = Some(new.to_string());
+                    let path = pane.path.clone();
+                    pane.explorer.update(cx, |e, cx| e.show(Some(new.to_string()), path, None, cx));
+                }
+            });
+        }
+        self.preview.update(cx, |p, cx| [old, new].map(|name| p.forget_remote(name, cx)));
+        // Renamed here too, so the row doesn't drop out until the list reloads.
+        if let Some(remote) = self.remotes.iter_mut().find(|r| r.name == old) {
+            remote.name = new.to_string();
+        }
+        self.remotes.sort_by_key(|r| r.name.to_lowercase());
+        self.select_remote(selected.as_deref(), cx);
+        cx.notify();
     }
 
     /// Confirm, then remove a remote from the rclone config (files untouched).

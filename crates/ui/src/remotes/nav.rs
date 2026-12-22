@@ -33,9 +33,7 @@ impl RemoteConfigModal {
         let mut handles: Vec<gpui::FocusHandle> = Vec::new();
         match self.phase {
             Phase::Form => {
-                if self.mode == ConfigMode::Add {
-                    handles.push(self.name.read(cx).focus_handle(cx));
-                }
+                handles.push(self.name.read(cx).focus_handle(cx));
                 for opt in self.shown_options(false, cx) {
                     handles.extend(self.option_stops(opt, provider, cx));
                 }
@@ -48,7 +46,7 @@ impl RemoteConfigModal {
                         }
                     }
                 }
-                if self.mode == ConfigMode::Add {
+                if self.adding() {
                     handles.push(self.back_focus.clone());
                 }
                 handles.push(self.cancel_focus.clone());

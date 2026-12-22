@@ -13,12 +13,6 @@ use super::*;
 actions!(remote_config, [ConfigNext, ConfigPrev, ConfigConfirm, ConfigCancel, FocusNext, FocusPrev]);
 use crate::text_input::TextInput;
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum ConfigMode {
-    Add,
-    Edit,
-}
-
 #[derive(Clone, PartialEq)]
 enum Phase {
     PickType,
@@ -42,16 +36,21 @@ struct Backend {
 pub(crate) enum RemoteConfigEvent {
     /// Close without changes.
     Dismiss,
-    /// A remote was created/updated; reload the list, then close.
-    Saved,
+    /// A remote was created/updated: close, and reload the list. An edited
+    /// remote given another name, `(old, new)`, is still to be renamed.
+    Saved { rename: Option<(String, String)> },
 }
 
 pub(crate) struct RemoteConfigModal {
     focus_handle: gpui::FocusHandle,
     service: Service,
-    /// Existing remote names, for the add-mode uniqueness check.
+    /// Asked whether a rename can go ahead.
+    workspace: WeakEntity<Workspace>,
+    /// Existing remote names, for the uniqueness check.
     remote_names: Vec<String>,
-    mode: ConfigMode,
+    /// The edited remote's name in the config, `None` when adding; `name` may
+    /// hold a new one.
+    original: Option<String>,
     phase: Phase,
     providers: Vec<Provider>,
     kind: String,
@@ -114,8 +113,8 @@ impl Focusable for RemoteConfigModal {
 
 impl RemoteConfigModal {
     fn new(
-        mode: ConfigMode,
         edit_name: Option<&str>,
+        workspace: WeakEntity<Workspace>,
         service: Service,
         remote_names: Vec<String>,
         cx: &mut Context<Self>,
@@ -127,8 +126,9 @@ impl RemoteConfigModal {
         Self {
             focus_handle: cx.focus_handle(),
             service,
+            workspace,
             remote_names,
-            mode,
+            original: edit_name.map(str::to_string),
             phase: Phase::Busy,
             providers: Vec::new(),
             kind: String::new(),
@@ -363,17 +363,44 @@ impl RemoteConfigModal {
         cx.notify();
     }
 
+    fn adding(&self) -> bool {
+        self.original.is_none()
+    }
+
+    /// The remote rclone is asked about: the edited one, whatever its name is
+    /// being changed to, or the one being added. Trimmed, as it was when checked
+    /// against the existing names.
+    fn target(&self, cx: &App) -> String {
+        self.original.clone().unwrap_or_else(|| self.name.read(cx).text().trim().to_string())
+    }
+
+    /// The edited remote's `(old, new)` name, if it was changed.
+    fn rename(&self, cx: &App) -> Option<(String, String)> {
+        let old = self.original.clone()?;
+        let new = self.name.read(cx).text().trim().to_string();
+        (new != old).then_some((old, new))
+    }
+
+    fn name_error(&self, cx: &App) -> Option<SharedString> {
+        let name = self.name.read(cx).text().trim().to_string();
+        if name.is_empty() {
+            Some("Name is required".into())
+        } else if self.original.as_ref() == Some(&name) {
+            None
+        } else if self.remote_names.contains(&name) {
+            Some(format!("A remote named \"{name}\" already exists").into())
+        } else if let Some(problem) = rspace_rclone_rc::name_problem(&name) {
+            Some(problem.into())
+        } else {
+            self.original.as_ref()?;
+            self.workspace.read_with(cx, |ws, cx| ws.rename_blocked(cx)).ok()?.map(Into::into)
+        }
+    }
+
     /// Validate the form, setting per-field errors. Returns true when valid.
     /// Expands the advanced section if it hides an invalid field.
     fn validate_config(&mut self, cx: &mut Context<Self>) -> bool {
-        let name = self.name.read(cx).text().trim().to_string();
-        let name_err: Option<SharedString> = if name.is_empty() {
-            Some("Name is required".into())
-        } else if self.mode == ConfigMode::Add && self.remote_names.iter().any(|n| n == &name) {
-            Some(format!("A remote named \"{name}\" already exists").into())
-        } else {
-            None
-        };
+        let name_err = self.name_error(cx);
 
         // (entity, error, advanced) for every shown field — clears stale errors too.
         let provider = self.provider(cx);
@@ -404,7 +431,6 @@ impl RemoteConfigModal {
             cx.notify();
             return;
         }
-        let name = self.name.read(cx).text().trim().to_string();
         let provider = self.provider(cx);
         let mut params = Map::new();
         // Only what the form shows: a value typed under another provider doesn't apply.
@@ -414,22 +440,24 @@ impl RemoteConfigModal {
                 params.insert(opt.name.clone(), Value::String(value));
             }
         }
-        let (mode, kind) = (self.mode, self.kind.clone());
+        // Only the name changed: no need for rclone's set-up questions.
+        if params.is_empty() && self.rename(cx).is_some() {
+            return self.saved(cx);
+        }
         self.phase = Phase::Busy;
         self.error = None;
         let opt = serde_json::json!({ "nonInteractive": true, "obscure": true });
-        self.run_config_step(mode, name, kind, Value::Object(params), opt, cx);
+        self.run_config_step(Value::Object(params), opt, cx);
     }
 
     /// Bring the first field with an error into view. The form's scroll children
-    /// are [Remote heading, name row,] Options heading, a row per basic option
+    /// are Remote heading, name row, Options heading, a row per basic option
     /// (or a "nothing to set" line), the advanced toggle, then advanced rows.
     fn scroll_to_first_error(&self, cx: &App) {
-        let adding = self.mode == ConfigMode::Add;
         let failed = |name: &str| self.fields.get(name).is_some_and(|i| i.read(cx).error().is_some());
-        let base = if adding { 3 } else { 1 };
+        let base = 3;
         let basic = self.shown_options(false, cx);
-        let item = if adding && self.name.read(cx).error().is_some() {
+        let item = if self.name.read(cx).error().is_some() {
             Some(1)
         } else if let Some(i) = basic.iter().position(|o| failed(&o.name)) {
             Some(base + i)
@@ -443,11 +471,6 @@ impl RemoteConfigModal {
     }
 
     fn answer_question(&mut self, cx: &mut Context<Self>) {
-        // Trim to match validate_config/submit_config: continuing a mid-flow
-        // question under an untrimmed name would target a remote that was never
-        // collision-checked.
-        let (mode, name, kind, state) =
-            (self.mode, self.name.read(cx).text().trim().to_string(), self.kind.clone(), self.state.clone());
         let mut answer = self.answer.read(cx).text().to_string();
         // rclone stores an answer as sent; its `obscure` flag covers only
         // parameters, so a password answer is obscured here, as its CLI does.
@@ -457,26 +480,20 @@ impl RemoteConfigModal {
         self.phase = Phase::Busy;
         self.error = None;
         let opt = serde_json::json!({
-            "nonInteractive": true, "obscure": true, "continue": true, "state": state, "result": answer,
+            "nonInteractive": true, "obscure": true, "continue": true, "state": self.state, "result": answer,
         });
-        self.run_config_step(mode, name, kind, Value::Object(Map::new()), opt, cx);
+        self.run_config_step(Value::Object(Map::new()), opt, cx);
     }
 
-    fn run_config_step(
-        &mut self,
-        mode: ConfigMode,
-        name: String,
-        kind: String,
-        params: Value,
-        opt: Value,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_config_step(&mut self, params: Value, opt: Value, cx: &mut Context<Self>) {
         let service = self.service.clone();
+        let (adding, name, kind) = (self.adding(), self.target(cx), self.kind.clone());
         self.watch_oauth(cx);
         self.pending = Some(cx.spawn(async move |this, cx| {
-            let step = match mode {
-                ConfigMode::Add => service.config_create(name, kind, params, opt).await,
-                ConfigMode::Edit => service.config_update(name, params, opt).await,
+            let step = if adding {
+                service.config_create(name, kind, params, opt).await
+            } else {
+                service.config_update(name, params, opt).await
             };
             this.update(cx, |this, cx| match step {
                 Ok(step) => this.on_config_step(step, cx),
@@ -548,8 +565,12 @@ impl RemoteConfigModal {
             self.phase = self.error_phase();
             cx.notify();
         } else {
-            cx.emit(RemoteConfigEvent::Saved);
+            self.saved(cx);
         }
+    }
+
+    fn saved(&mut self, cx: &mut Context<Self>) {
+        cx.emit(RemoteConfigEvent::Saved { rename: self.rename(cx) });
     }
 
     /// Phase a recoverable error returns to (a mid-flow question, else the form).
@@ -631,7 +652,7 @@ impl RemoteConfigModal {
             // A yes/no question has no text to type; its switch takes Tab.
             Phase::Question if self.question.as_ref().is_some_and(|q| q.kind == "bool") => None,
             Phase::Question => Some(self.answer.clone()),
-            Phase::Form if self.mode == ConfigMode::Add => Some(self.name.clone()),
+            Phase::Form if self.adding() => Some(self.name.clone()),
             _ => None,
         };
         match input {
@@ -652,8 +673,9 @@ impl Workspace {
     pub(crate) fn begin_add_remote_of(&mut self, kind: Option<String>, cx: &mut Context<Self>) {
         let names = self.remotes.iter().map(|r| r.name.clone()).collect();
         let service = self.app.service.clone();
+        let workspace = cx.weak_entity();
         let modal = cx.new(|cx| {
-            let mut m = RemoteConfigModal::new(ConfigMode::Add, None, service, names, cx);
+            let mut m = RemoteConfigModal::new(None, workspace, service, names, cx);
             m.preselect = kind;
             m.start(None, cx);
             m
@@ -664,8 +686,9 @@ impl Workspace {
     pub(crate) fn begin_edit_remote(&mut self, name: String, cx: &mut Context<Self>) {
         let names = self.remotes.iter().map(|r| r.name.clone()).collect();
         let service = self.app.service.clone();
+        let workspace = cx.weak_entity();
         let modal = cx.new(|cx| {
-            let mut m = RemoteConfigModal::new(ConfigMode::Edit, Some(&name), service, names, cx);
+            let mut m = RemoteConfigModal::new(Some(&name), workspace, service, names, cx);
             m.start(Some(name), cx);
             m
         });
@@ -674,9 +697,12 @@ impl Workspace {
 
     fn attach_remote_config(&mut self, modal: Entity<RemoteConfigModal>, cx: &mut Context<Self>) {
         let sub = cx.subscribe(&modal, |this, _, event, cx| match event {
-            RemoteConfigEvent::Saved => {
+            RemoteConfigEvent::Saved { rename } => {
                 this.modal = None;
-                this.load_remotes(cx);
+                match rename.clone() {
+                    Some((old, new)) => this.rename_remote(old, new, cx),
+                    None => this.load_remotes(cx),
+                }
             }
             RemoteConfigEvent::Dismiss => this.close_modal(cx),
         });

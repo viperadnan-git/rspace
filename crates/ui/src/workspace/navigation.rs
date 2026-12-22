@@ -71,7 +71,7 @@ impl Workspace {
     /// growing the guard with another special case. The search field is listed
     /// explicitly because it lives on the action bar, outside the explorer subtree.
     pub(crate) fn any_pane_focused(&self, window: &Window, cx: &App) -> bool {
-        let mut handles = vec![self.sidebar.focus_handle(cx), self.focus.clone(), self.home_focus.clone()];
+        let mut handles = vec![self.sidebar.focus_handle(cx), self.home_focus.clone()];
         // Either group's visible pane can own the keyboard, plus its search and
         // path fields (which live on the action bar, outside the explorer subtree).
         for group in &self.groups {
@@ -80,7 +80,9 @@ impl Workspace {
             handles.push(pane.explorer.read(cx).search_input().focus_handle(cx));
             handles.extend(pane.action_bar.read(cx).path_focus(cx));
         }
-        handles.iter().any(|h| h.contains_focused(window, cx))
+        // The root only by itself: in the last frame it still contains a dialog
+        // that just closed, whose focus must move on.
+        self.focus.is_focused(window) || handles.iter().any(|h| h.contains_focused(window, cx))
     }
 
     pub(crate) fn focus_explorer_pane(&self, window: &mut Window, cx: &mut Context<Self>) {

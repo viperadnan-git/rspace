@@ -381,6 +381,13 @@ impl Explorer {
         self.dir_query.invalidate(&key, cx, |this| &mut this.dir_query, fetch);
     }
 
+    /// Drop every listing and search kept for `remote`, whose name now means
+    /// another remote or none.
+    pub(crate) fn forget_remote(&mut self, remote: &str) {
+        self.dir_query.forget(|(r, _)| r == remote);
+        self.search_query.forget(|(r, _, _)| r == remote);
+    }
+
     /// Show `remote:path`, resetting selection and search (Finder-style: a fresh
     /// directory has no selection unless `pending` names a row to land on).
     pub(crate) fn show(

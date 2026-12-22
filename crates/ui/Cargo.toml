@@ -19,8 +19,9 @@ serde_json.workspace = true
 tracing.workspace = true
 cargo-packager-updater = "0.2"
 
-# Already in the build via gpui's macOS backend; read here for Reduce Motion.
+# Already in the build via gpui's macOS backend: Quit from the Dock, Reduce Motion.
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAccessibility", "NSWorkspace"] }
 
 # Tray icon while mounted. ksni talks D-Bus directly on Linux (no GTK).
@@ -31,4 +32,4 @@ async-channel = "2"
 # Hiding the window to the tray: gpui has no hide on Windows.
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

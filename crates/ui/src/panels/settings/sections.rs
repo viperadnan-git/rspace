@@ -8,6 +8,9 @@ use crate::update::RELEASES_URL;
 
 const RCLONE_URL: &str = "https://rclone.org";
 
+/// Where the app waits while the window is closed.
+const BACKGROUND: &str = if cfg!(target_os = "macos") { "Dock" } else { "tray" };
+
 impl Workspace {
     pub(super) fn general_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let keys = |action: &dyn gpui::Action| crate::keybindings::action_keys(action, cx).unwrap_or_default();
@@ -26,6 +29,26 @@ impl Workspace {
                 "Refresh open folders",
                 desc("How often rspace checks open folders for changes."),
                 self.settings.refresh_field.clone(),
+                true,
+            ))
+            .child(sub_heading("Background", false))
+            .child(row(
+                "Keep running when the window closes",
+                desc(format!(
+                    "While tasks run or anything is mounted, rspace stays in the {BACKGROUND}. It quits when they\u{2019}re \
+                     done, or stays if something failed."
+                )),
+                switch(
+                    "keep-running",
+                    "Keep running when the window closes",
+                    self.store.get().keep_running,
+                    None,
+                    |this: &mut Self, cx| {
+                        this.store.update(|s| s.keep_running = !s.keep_running);
+                        cx.notify();
+                    },
+                    cx,
+                ),
                 true,
             ))
             .child(sub_heading("Transfers", false))
