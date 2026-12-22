@@ -45,7 +45,7 @@ fn is_idle(tasks: Tasks, installing: bool, mounts: &HashMap<String, MountState>,
 fn quit_if_hidden(cx: &mut App) {
     let mut shown = false;
     with_workspace(cx, |ws, window, cx| {
-        shown = window.is_visible() || window.is_window_active();
+        shown = is_shown(window);
         if shown {
             ws.window_shown(cx);
         }
@@ -206,6 +206,25 @@ fn hide_window(window: &mut Window, _: &mut App) {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn hide_window(window: &mut Window, _: &mut App) {
     window.minimize_window();
+}
+
+/// Whether the window is on screen after [`hide_window`]. gpui counts one that
+/// others cover as not visible, so ask whether the app is hidden.
+#[cfg(target_os = "macos")]
+fn is_shown(_: &Window) -> bool {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    // SAFETY: documented NSApplication methods with their declared types, called
+    // on the main thread.
+    let hidden: bool = unsafe {
+        let app: &AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        msg_send![app, isHidden]
+    };
+    !hidden
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_shown(window: &Window) -> bool {
+    window.is_visible() || window.is_window_active()
 }
 
 fn show_window(window: &mut Window, cx: &mut App) {
