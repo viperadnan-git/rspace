@@ -207,7 +207,7 @@ impl Sidebar {
             MountState::Mounted(n) => (format!("Uploading {}", plural(*n, "file")), ACCENT_TEXT),
             MountState::Mounting => ("Mounting\u{2026}".into(), FG_SUBTLE),
             MountState::Unmounting => ("Unmounting\u{2026}".into(), FG_SUBTLE),
-            MountState::Failed(_) => ("Couldn\u{2019}t mount".into(), DANGER),
+            MountState::Failed(_) => ("Not mounted".into(), DANGER),
         };
         let marker = if busy {
             spinner(SharedString::from(format!("mount-spin-{name}")), px(10.0), FG_MUTED).into_any_element()

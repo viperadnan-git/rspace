@@ -186,7 +186,7 @@ impl Workspace {
 fn mount_label(name: &str, state: &MountState) -> String {
     match state {
         MountState::Mounted(n) if *n > 0 => format!("{name} \u{2014} uploading {}", plural(*n, "file")),
-        MountState::Failed(_) => format!("{name} \u{2014} couldn\u{2019}t mount"),
+        MountState::Failed(_) => format!("{name} \u{2014} not mounted"),
         _ => name.to_string(),
     }
 }

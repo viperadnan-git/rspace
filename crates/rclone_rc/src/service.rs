@@ -258,8 +258,8 @@ impl Service {
         self.handle.spawn(async move { mounts.drop_gone(&client).await }).await.unwrap_or_default()
     }
 
-    /// Files each mount has yet to upload (`vfs/stats`), for those with any;
-    /// `None` while the daemon is being replaced.
+    /// Files each mount has yet to upload (`vfs/stats`), without those that
+    /// couldn't be read; `None` while the daemon is being replaced.
     pub async fn pending_uploads(&self) -> Option<Vec<(String, u64)>> {
         if !self.mounts.idle() {
             return None;
@@ -283,14 +283,16 @@ impl Service {
                 &self.handle,
             );
         }
-        let mut pending: Vec<_> = tasks.join_all().await.into_iter().flatten().filter(|(_, n)| *n > 0).collect();
+        let mut pending: Vec<_> = tasks.join_all().await.into_iter().flatten().collect();
         pending.sort();
         Some(pending)
     }
 
-    /// [`Self::pending_uploads`] for the quit guard, which must answer at once.
+    /// [`Self::pending_uploads`] of those with any, for the quit guard, which must answer at once.
     pub fn pending_uploads_blocking(&self) -> Vec<(String, u64)> {
-        self.handle.block_on(self.pending_uploads()).unwrap_or_default()
+        let mut pending = self.handle.block_on(self.pending_uploads()).unwrap_or_default();
+        pending.retain(|(_, n)| *n > 0);
+        pending
     }
 
     async fn run<T, Fut>(&self, call: impl FnOnce(RcClient) -> Fut + Send + 'static) -> Result<T, ServiceError>

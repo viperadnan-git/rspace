@@ -11,8 +11,8 @@ pub(crate) enum MountState {
     Mounted(u64),
     /// Mounted, being unmounted or remounted.
     Unmounting,
-    /// Not mounted though it should be: a mount, remount or restart failed,
-    /// for this reason (rclone's, when it gave one).
+    /// Not mounted though it should be: a mount, remount or restart failed, or
+    /// it went away mid-upload, for this reason (rclone's, when it gave one).
     Failed(String),
 }
 
@@ -295,9 +295,21 @@ impl Workspace {
     fn mounts_gone(&mut self, gone: &[String], cx: &mut Context<Self>) {
         for remote in gone {
             // Any other state is a newer op's.
-            if matches!(self.mounts.get(remote), Some(MountState::Mounted(_))) {
+            let Some(&MountState::Mounted(uploads)) = self.mounts.get(remote) else { continue };
+            let title = format!("{remote} was disconnected");
+            // Without uploads to lose, likely the user's own doing: ejected in Finder, say.
+            if uploads == 0 {
                 self.set_mount_state(remote, None, cx);
+                self.toast(ToastBody::notice(title), cx);
+                continue;
             }
+            let were = if uploads == 1 { "was" } else { "were" };
+            let why = format!("{} {were} still uploading.", plural(uploads, "file"));
+            self.set_mount_state(remote, Some(MountState::Failed(why.clone())), cx);
+            let name = remote.clone();
+            let again = Self::toast_action(cx, move |this, cx| this.run_mount_action(&name, MountAction::Retry, cx));
+            let body = ToastBody::failed(title).detail(why).action("Mount again", again);
+            self.toast(body, cx);
         }
     }
 
@@ -305,7 +317,8 @@ impl Workspace {
         let mut changed = false;
         for (remote, state) in &mut self.mounts {
             if let MountState::Mounted(n) = state {
-                let next = pending.get(remote).copied().unwrap_or(0);
+                // Unread this time: the last count stands.
+                let Some(&next) = pending.get(remote) else { continue };
                 changed |= std::mem::replace(n, next) != next;
             }
         }
