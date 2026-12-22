@@ -10,7 +10,7 @@ use gpui::WeakEntity;
 use super::*;
 
 /// Reachability of the rclone rc daemon.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum RcHealth {
     Unknown,
     Up,
@@ -132,9 +132,12 @@ impl DaemonStatus {
     }
 
     /// The only place health changes: once up, what was said of it being down
-    /// no longer holds.
+    /// no longer holds. Every ping lands here, so no change must cost no redraw.
     fn set_health(&mut self, health: RcHealth, cx: &mut Context<Self>) {
-        if matches!(health, RcHealth::Up) && !matches!(self.health, RcHealth::Up) {
+        if self.health == health {
+            return;
+        }
+        if matches!(health, RcHealth::Up) {
             self.crashes.told = false;
             self.workspace.update(cx, |ws, cx| ws.withdraw(RCLONE_TAG, cx)).ok();
         }
