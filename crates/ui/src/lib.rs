@@ -417,6 +417,8 @@ struct Workspace {
     mounts: HashMap<String, MountState>,
     /// Whether the startup mounts ran; they wait for the first remote list.
     startup_mounts_done: bool,
+    /// When a remote's unmount timed out: it may yet finish, as asked.
+    late_unmounts: HashMap<String, std::time::Instant>,
     /// The window was closed to the Dock or tray (see `background`).
     hidden: Option<background::Hidden>,
     /// Quitting now could leave the app half replaced.

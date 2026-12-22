@@ -1,5 +1,7 @@
 //! Mount / unmount lifecycle, per-remote status and mount config.
 
+use std::time::Instant;
+
 use super::*;
 
 /// A remote's mount, from asking for it until it is gone. Shown under the
@@ -127,6 +129,10 @@ impl MountFailure {
 /// How often mounts are checked, and their pending uploads read.
 const MOUNTS_POLL: Duration = Duration::from_secs(3);
 
+/// How long after timing out an unmount may still finish. Later, the mount went
+/// away for another reason, which must not pass for the unmount.
+const LATE_UNMOUNT: Duration = Duration::from_secs(60);
+
 /// Called with a mount op's outcome, after the mounted set is updated.
 type MountDone = Box<dyn FnOnce(&mut Workspace, Result<(), MountFailure>, &mut Context<Workspace>)>;
 
@@ -214,12 +220,17 @@ impl Workspace {
         let uploads = self.mount_state(&remote).map_or(0, MountState::uploads);
         let state = if op == MountOp::Mount { MountState::Mounting } else { MountState::Unmounting(uploads) };
         self.set_mount_state(&remote, Some(state), cx);
+        self.late_unmounts.remove(&remote);
         let config = self.mount_config_for(&remote);
         let service = self.app.service.clone();
         cx.spawn(async move |this, cx| {
             let (result, mounted) = service.mount_op(op, remote.clone(), mountpoint, config).await;
+            let late = op == MountOp::Unmount && matches!(result, Err(ServiceError::Mount(MountError::Timeout(_))));
             let result = result.map_err(|e| MountFailure::of(&e));
             this.update(cx, |this, cx| {
+                if late {
+                    this.late_unmounts.insert(remote.clone(), Instant::now());
+                }
                 let uploads = this.mount_state(&remote).map_or(0, MountState::uploads);
                 let state = match &result {
                     _ if mounted => Some(MountState::Mounted(uploads)),
@@ -320,6 +331,11 @@ impl Workspace {
         for remote in gone {
             // Any other state is a newer op's.
             let Some(&MountState::Mounted(uploads)) = self.mounts.get(remote) else { continue };
+            if self.late_unmounts.remove(remote).is_some_and(|at| at.elapsed() < LATE_UNMOUNT) {
+                self.set_mount_state(remote, None, cx);
+                self.toast(ToastBody::done(format!("{remote} unmounted")), cx);
+                continue;
+            }
             let title = format!("{remote} was disconnected");
             // Without uploads to lose, likely the user's own doing: ejected in Finder, say.
             if uploads == 0 {

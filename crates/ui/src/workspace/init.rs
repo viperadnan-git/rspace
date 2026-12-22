@@ -188,6 +188,7 @@ impl Workspace {
             home_sel: 0,
             mounts: HashMap::new(),
             startup_mounts_done: false,
+            late_unmounts: HashMap::new(),
             hidden: None,
             installing_update: false,
             modal: None,
