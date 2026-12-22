@@ -381,7 +381,7 @@ pub fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
                 .text_xs()
                 .map(|el| {
                     if on {
-                        el.bg(rgb(SEPARATOR_ELEVATED)).text_color(rgb(FG)).font_weight(FontWeight::MEDIUM)
+                        el.bg(rgba(SELECT)).text_color(rgb(FG)).font_weight(FontWeight::MEDIUM)
                     } else {
                         el.text_color(rgb(FG_MUTED)).hover(|s| s.text_color(rgb(FG)))
                     }

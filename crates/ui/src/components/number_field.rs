@@ -119,7 +119,7 @@ impl Render for NumberField {
                     .items_center()
                     // Wide enough for the largest allowed value, so typing never scrolls it.
                     .child(div().w(rem(8.0 * self.max.to_string().len() as f32 + 8.0)).child(self.input.clone()))
-                    .child(div().text_xs().text_color(rgb(FG_SUBTLE)).child(self.unit)),
+                    .child(div().text_xs().text_color(rgb(FG_MUTED)).child(self.unit)),
             )
             .child(self.stepper("num-inc", "+", self.step as i64, cx))
     }
