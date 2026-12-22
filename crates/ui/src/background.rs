@@ -47,6 +47,8 @@ pub(crate) fn bind(cx: &mut App) {
     cx.on_action(|a: &DockMountAction, cx| with_workspace(cx, |ws, _, cx| ws.run_mount_action(&a.0, a.1, cx)));
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     tray::listen(cx);
+    #[cfg(target_os = "macos")]
+    crate::dock_quit::listen(cx);
 }
 
 /// Quit with no window focused (hidden, or the status screen): still guarded

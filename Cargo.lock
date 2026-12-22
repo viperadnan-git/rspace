@@ -4758,6 +4758,7 @@ dependencies = [
  "cargo-packager-updater",
  "gpui",
  "gpui_platform",
+ "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "raw-window-handle",
  "rspace-core",

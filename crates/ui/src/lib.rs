@@ -6,6 +6,8 @@ mod bootstrap;
 mod command_palette;
 mod components;
 mod daemon;
+#[cfg(target_os = "macos")]
+mod dock_quit;
 mod drag;
 mod explorer;
 mod fuzzy;
