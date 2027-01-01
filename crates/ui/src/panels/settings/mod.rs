@@ -11,7 +11,7 @@ pub(crate) use mounts::mount_limit_fields;
 mod sections;
 
 impl Workspace {
-    pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let section = self.settings.section;
         let page = match section {
             SettingsSection::General => self.general_section(cx).into_any_element(),
@@ -58,7 +58,7 @@ impl Workspace {
                             .child(v_flex().w_full().max_w(rem(600.0)).child(page)),
                     ),
             );
-        self.modal_overlay(false, |this, cx| this.set_screen(None, cx), card, cx)
+        self.modal_overlay(false, window, |this, cx| this.set_screen(None, cx), card, cx)
     }
 
     fn settings_nav(&self, current: SettingsSection, cx: &mut Context<Self>) -> impl IntoElement {

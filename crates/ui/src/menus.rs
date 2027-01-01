@@ -23,10 +23,10 @@ impl Workspace {
 
     /// Render the one open menu/popover, if any. The rc/sync popovers render their
     /// bodies inline in the status bar; here they contribute only the backdrop.
-    pub(crate) fn render_active_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_active_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(match self.menu.as_ref()? {
             ActiveMenu::Items { menu, pos, .. } => {
-                popover_layer(gpui::Anchor::TopLeft, Some(*pos), menu.clone()).into_any_element()
+                popover_layer(gpui::Anchor::TopLeft, Some(*pos), menu.clone(), window).into_any_element()
             }
             ActiveMenu::RcPopover { .. } | ActiveMenu::SyncPopover => self.rc_popover_backdrop(cx).into_any_element(),
         })

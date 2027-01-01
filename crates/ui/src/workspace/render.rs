@@ -112,15 +112,19 @@ impl Render for Workspace {
             )
             .child(self.render_status_bar(window, cx))
             .map(|el| match self.screen {
-                Some(Screen::Settings) => el.child(self.render_settings(cx)),
-                Some(Screen::Tasks) => {
-                    el.child(self.modal_overlay(false, |this, cx| this.set_screen(None, cx), self.tasks.clone(), cx))
-                }
+                Some(Screen::Settings) => el.child(self.render_settings(window, cx)),
+                Some(Screen::Tasks) => el.child(self.modal_overlay(
+                    false,
+                    window,
+                    |this, cx| this.set_screen(None, cx),
+                    self.tasks.clone(),
+                    cx,
+                )),
                 None => el,
             })
             // After the Tasks dialog, whose rows open a menu over it.
-            .children(self.render_active_menu(cx))
-            .children(self.render_modal(cx))
+            .children(self.render_active_menu(window, cx))
+            .children(self.render_modal(window, cx))
             .child(self.toasts.clone())
     }
 }

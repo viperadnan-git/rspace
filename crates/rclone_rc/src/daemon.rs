@@ -162,7 +162,7 @@ impl Launch {
         #[cfg(unix)]
         cmd.process_group(0);
         #[cfg(windows)]
-        cmd.creation_flags(0x0000_0200); // CREATE_NEW_PROCESS_GROUP
+        cmd.creation_flags(0x0000_0200 | crate::proc::NO_WINDOW); // CREATE_NEW_PROCESS_GROUP
         // The password goes through the environment, never argv (world-readable).
         if let Some(pass) = &self.config_pass {
             cmd.env("RCLONE_CONFIG_PASS", pass);

@@ -31,7 +31,7 @@ impl Workspace {
             (plural(self.remotes.len() as u64, "remote"), None)
         };
         bar()
-            .child(self.rc_status(compact, self.sidebar_shown_width(window, cx), cx))
+            .child(self.rc_status(compact, self.sidebar_shown_width(window, cx), window, cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -45,13 +45,13 @@ impl Workspace {
                         }),
                     ),
             )
-            .when(self.is_split(), |el| el.child(self.sync_status(cx)))
+            .when(self.is_split(), |el| el.child(self.sync_status(window, cx)))
             .child(self.tasks_toggle(compact, cx))
     }
 
     /// Status-bar sync button (only while split): opens the compare/sync popover
     /// anchored above it. Mirrors the daemon status button.
-    fn sync_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sync_status(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.sync_popover_open();
         let card = open.then(|| {
             self.popover_surface("sync-popover", vec![self.sync_pane.clone().into_any_element()])
@@ -82,13 +82,14 @@ impl Workspace {
                 })),
             Anchor::BottomRight,
             card,
+            window,
         )
     }
 
     /// The daemon cell, as wide as the sidebar above it: a health dot and the
     /// version, or what's wrong. Opens the rcd popover; the tooltip is suppressed
     /// while that's open, like Zed's status-bar buttons.
-    fn rc_status(&self, compact: bool, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+    fn rc_status(&self, compact: bool, width: Pixels, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let popover = self.rc_popover();
         let open = popover.is_some();
         let health = self.daemon.read(cx).health().clone();
@@ -133,6 +134,7 @@ impl Workspace {
                 })),
             Anchor::BottomLeft,
             popover,
+            window,
         )
     }
 
@@ -256,11 +258,11 @@ fn bar() -> Div {
 
 /// A cell and the popover opening upward from its `corner` side, kept apart so
 /// the card doesn't take after the cell. The open-menu backdrop handles dismissal.
-fn cell_with_popover(cell: Stateful<Div>, corner: Anchor, card: Option<impl IntoElement>) -> Div {
+fn cell_with_popover(cell: Stateful<Div>, corner: Anchor, card: Option<impl IntoElement>, window: &Window) -> Div {
     div().relative().h_full().flex_shrink_0().child(cell).children(card.map(|card| {
         let edge = div().absolute().top_0();
         let edge = if corner == Anchor::BottomRight { edge.right_0() } else { edge.left_0() };
-        edge.child(popover_layer(corner, None, card))
+        edge.child(popover_layer(corner, None, card, window))
     }))
 }
 
@@ -288,11 +290,11 @@ mod tests {
     struct Bar;
 
     impl Render for Bar {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let cell = |text: &'static str| {
                 let cell = status_cell(text).debug_selector(|| "cell".into()).child(text);
                 let card = div().w(px(200.0)).child(div().debug_selector(move || text.into()).child(text));
-                cell_with_popover(cell, Anchor::BottomLeft, Some(card))
+                cell_with_popover(cell, Anchor::BottomLeft, Some(card), window)
             };
             div().size_full().flex().items_end().child(bar().child(cell("short")).child(cell(LONG)))
         }

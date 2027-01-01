@@ -435,15 +435,8 @@ impl Render for StatusScreen {
             RcloneStatus::Outdated { .. } => self.install_steps(true, cx).into_any_element(),
             _ => self.install_steps(false, cx).into_any_element(),
         };
-        let lead = if window.is_fullscreen() { 12.0 } else { TITLE_BAR_LEAD };
-        let title_bar = h_flex()
-            .h(px(TITLE_BAR_H))
-            .flex_shrink_0()
-            .pl(px(lead))
+        let title_bar = title_bar(window, cx)
             .gap(rem(6.0))
-            .bg(rgb(INSET))
-            .border_b_1()
-            .border_color(rgb(BORDER))
             .child(svg().path("logo.svg").size(rem(15.0)).text_color(rgb(FG)))
             .child(div().text_sm().font_weight(gpui::FontWeight::BOLD).text_color(rgb(FG)).child("rspace"));
         v_flex()

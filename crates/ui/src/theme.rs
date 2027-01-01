@@ -123,6 +123,11 @@ pub const RESIZE_HANDLE_W: f32 = 6.0;
 pub const SPLIT_MIN: f32 = 0.2;
 pub const SPLIT_MAX: f32 = 0.8;
 pub const TITLE_BAR_H: f32 = 36.0;
+/// One window button on Windows (minimize, maximize, close), at the system's size.
+pub const CAPTION_BUTTON_W: f32 = 46.0;
+/// The system's red behind a hovered close button, and pressed; under white.
+pub const CAPTION_CLOSE: u32 = 0xc42b1c;
+pub const CAPTION_CLOSE_PRESSED: u32 = 0xb3271a;
 /// At the base rem; scales with the UI font.
 pub const STATUS_BAR_H: f32 = 28.0;
 
