@@ -49,21 +49,81 @@ pub(crate) fn is_running(pid: u32) -> bool {
     is_alive(&pid.to_string())
 }
 
+/// A process that can't be queried counts as running: taking a live instance for a
+/// crashed one would kill its daemon.
 #[cfg(windows)]
 pub(crate) fn is_running(pid: u32) -> bool {
-    tasklist_row(pid).is_some()
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    match open(pid) {
+        // An exited process can still be opened while someone holds a handle to it.
+        // SAFETY: the handle is open for the call.
+        Ok(process) => unsafe { WaitForSingleObject(process.as_raw_handle(), 0) != WAIT_OBJECT_0 },
+        // What `OpenProcess` answers for a pid no process has.
+        Err(e) => e.raw_os_error() != Some(ERROR_INVALID_PARAMETER as i32),
+    }
 }
 
-/// True if `pid`'s command line contains every `needle` (case-insensitive) —
-/// used to confirm a pid is still the rclone process we think it is, never a
-/// recycled one, before terminating it.
+#[cfg(windows)]
+fn open(pid: u32) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
+
+    // SAFETY: a non-null result is a handle we own.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() { Err(std::io::Error::last_os_error()) } else { Ok(OwnedHandle::from_raw_handle(handle)) }
+    }
+}
+
+/// Whether `pid`, read from `pidfile`, is still the daemon and not a process that
+/// got its pid since.
 #[cfg(unix)]
-pub(crate) fn cmdline_contains(pid: u32, needles: &[&str]) -> bool {
+pub(crate) fn is_daemon(pid: u32, _pidfile: &std::fs::Metadata) -> bool {
     let Ok(out) = std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "args="]).output() else {
         return false;
     };
     let cmd = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    needles.iter().all(|n| cmd.contains(&n.to_lowercase()))
+    cmd.contains("rclone") && cmd.contains("rcd")
+}
+
+/// A process that got the pid since started after `pidfile` was written.
+#[cfg(windows)]
+pub(crate) fn is_daemon(pid: u32, pidfile: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+
+    // 2 s in 100 ns ticks: how much coarser file times can be than process times (FAT).
+    const SLACK: u64 = 20_000_000;
+    image_and_start(pid).is_some_and(|(image, started)| {
+        let name = image.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        name.starts_with("rclone") && started <= pidfile.last_write_time() + SLACK
+    })
+}
+
+/// The path of `pid`'s executable, and when it started in `FILETIME` ticks.
+#[cfg(windows)]
+fn image_and_start(pid: u32) -> Option<(std::path::PathBuf, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
+
+    let process = open(pid).ok()?;
+    let mut image = [0u16; 1024];
+    let mut len = image.len() as u32;
+    let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the handle is open for both calls, and `len` is the buffer's size.
+    let ok = unsafe {
+        let handle = process.as_raw_handle();
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, image.as_mut_ptr(), &mut len) != 0
+            && GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0
+    };
+    if !ok {
+        return None;
+    }
+    let started = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    Some((String::from_utf16_lossy(&image[..len as usize]).into(), started))
 }
 
 /// SIGKILL every process left in `pid`'s group (it led one: see `Launch`).
@@ -79,28 +139,6 @@ pub(crate) fn kill_group(pid: u32) {
 #[cfg(windows)]
 pub(crate) fn terminate(pid: u32) {
     let _ = command("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
-}
-
-#[cfg(windows)]
-pub(crate) fn cmdline_contains(pid: u32, needles: &[&str]) -> bool {
-    let Some(row) = tasklist_row(pid) else {
-        return false;
-    };
-    let row = row.to_lowercase();
-    needles.iter().all(|n| row.contains(&n.to_lowercase()))
-}
-
-/// `pid`'s CSV row from `tasklist`, or `None` if no such process. With no
-/// match tasklist still exits 0 and prints an `INFO:` line, so the row is
-/// matched on its PID field rather than trusting any output.
-#[cfg(windows)]
-fn tasklist_row(pid: u32) -> Option<String> {
-    let out = command("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).output().ok()?;
-    let pid = pid.to_string();
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find(|row| row.split("\",\"").nth(1) == Some(pid.as_str()))
-        .map(str::to_owned)
 }
 
 #[cfg(test)]

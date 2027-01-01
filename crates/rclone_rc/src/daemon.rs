@@ -259,7 +259,8 @@ pub fn reap_orphan(pidfile: &Path) {
             continue;
         }
         if let Some(pid) = read_pid(&path)
-            && crate::proc::cmdline_contains(pid, &["rclone", "rcd"])
+            && let Ok(pidfile) = path.metadata()
+            && crate::proc::is_daemon(pid, &pidfile)
         {
             crate::proc::terminate(pid);
             // TERM runs rclone's exit-time unmount of what it still lists, a
@@ -336,6 +337,49 @@ mod tests {
         reap_orphan(&ours);
         assert!(!stale.exists(), "a dead owner's pidfile is reaped");
         assert!(ours.exists(), "our own pidfile survives");
+    }
+
+    /// A process [`reap_orphan`] takes for a daemon; left alone, it exits
+    /// successfully after 30 seconds.
+    #[cfg(unix)]
+    fn daemon_stand_in(_dir: &Path) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        crate::proc::command("sh").args(["-c", "sleep 30; : rclone rcd"]).process_group(0).spawn().unwrap()
+    }
+
+    /// The same: `ping` under rclone's name.
+    #[cfg(windows)]
+    fn daemon_stand_in(dir: &Path) -> std::process::Child {
+        let exe = dir.join("rclone.exe");
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        std::fs::copy(system.join("PING.EXE"), &exe).unwrap();
+        crate::proc::command(exe).args(["-n", "31", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap()
+    }
+
+    #[test]
+    fn reap_orphan_kills_a_dead_owners_daemon() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut daemon = daemon_stand_in(dir.path());
+        write_pidfile(&dir.path().join("rcd-999999999.pid"), daemon.id()).unwrap();
+        reap_orphan(&dir.path().join("rcd-1.pid"));
+        assert!(!daemon.wait().unwrap().success(), "the orphaned daemon is killed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reap_orphan_spares_a_process_that_reused_the_pid() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut other = daemon_stand_in(dir.path());
+        let stale = dir.path().join("rcd-999999999.pid");
+        write_pidfile(&stale, other.id()).unwrap();
+        let file = std::fs::File::options().write(true).open(&stale).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+        reap_orphan(&dir.path().join("rcd-1.pid"));
+        let running = other.try_wait().unwrap().is_none();
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert!(running, "a process started after the pidfile was written is not the daemon");
+        assert!(!stale.exists());
     }
 
     #[test]
