@@ -37,6 +37,20 @@ signing-identity = "-"
 # "both": user picks per-machine (Program Files) or per-user, plus the install dir.
 [package.metadata.packager.nsis]
 installMode = "both"
+# Silent and passive runs (in-app updates) create the desktop and Start menu
+# shortcuts every time; over an existing install, `/NS` skips them. MUI's own Start
+# menu step ignores `/NS` but skips a folder starting with `>`.
+preinstall-section = '''
+Section "-KeepShortcuts"
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode == 1
+    ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+      StrCpy $CMDLINE "$CMDLINE /NS"
+      StrCpy $AppStartMenuFolder ">"
+    ${EndIf}
+  ${EndIf}
+SectionEnd
+'''
 
 # ponytail: gpui's Linux runtime libs — verify on a clean Debian box before
 # relying on the .deb; the AppImage bundles its own libs and is the safe channel.
