@@ -1,5 +1,8 @@
 //! App entry point: asset source, window bootstrap, global key bindings.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use super::*;
 
 /// Matches the packager `identifier`.
@@ -214,9 +217,13 @@ fn app_menus() -> Vec<Menu> {
     ]
 }
 
-pub fn run(startup: Startup) {
+/// Runs the app until it quits; an error means the main window never opened.
+/// macOS exits the process on quit, so there it doesn't return.
+pub fn run(startup: Startup) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     crate::dock_quit::install();
+    let failure = Rc::new(RefCell::new(None));
+    let failed = failure.clone();
     application().with_assets(Assets).run(move |cx: &mut App| {
         // Before any window or notification; Windows shows no notification without it.
         cx.set_app_identity(APP_ID, "rspace");
@@ -240,7 +247,8 @@ pub fn run(startup: Startup) {
             .unwrap_or_else(|| WindowBounds::Windowed(Bounds::centered(None, size(px(1000.0), px(640.0)), cx)));
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: None,
+                // Taskbar and Alt-Tab label; macOS would draw it over the title bar.
+                title: cfg!(windows).then(|| "rspace".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(9.0), px(9.0))),
             }),
@@ -268,15 +276,16 @@ pub fn run(startup: Startup) {
                 let task = cx.open_window(options, |window, cx| {
                     cx.new(|cx| Workspace::new(AppState { service, db, paths }, rclone_bin, version, store, window, cx))
                 });
-                quit_unless_opened(task, cx);
+                quit_unless_opened(task, failed, cx);
             }
             None => {
                 let task = cx.open_window(options, |_, cx| cx.new(|cx| StatusScreen::new(rclone, store, cx)));
-                quit_unless_opened(task, cx);
+                quit_unless_opened(task, failed, cx);
             }
         }
         cx.activate(true);
     });
+    failure.take().map_or(Ok(()), Err)
 }
 
 /// The last window geometry, if it still lands on a connected display (a
@@ -299,11 +308,16 @@ fn os_reduce_motion() -> bool {
 }
 
 /// The main window is the whole app: if it fails to open, quit rather than
-/// leave an invisible process running.
-fn quit_unless_opened<V: 'static>(task: gpui::Task<anyhow::Result<gpui::WindowHandle<V>>>, cx: &mut App) {
+/// leave an invisible process running, with the reason in `failure`.
+fn quit_unless_opened<V: 'static>(
+    task: gpui::Task<anyhow::Result<gpui::WindowHandle<V>>>,
+    failure: Rc<RefCell<Option<anyhow::Error>>>,
+    cx: &mut App,
+) {
     cx.spawn(async move |cx| {
         if let Err(e) = task.await {
             tracing::error!("failed to open main window: {e:#}");
+            failure.replace(Some(e.context("Couldn\u{2019}t open the main window")));
             cx.update(|cx| cx.quit());
         }
     })

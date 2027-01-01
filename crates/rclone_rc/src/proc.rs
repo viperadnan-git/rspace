@@ -1,6 +1,20 @@
 //! Cross-platform process control for the daemon: identifying and terminating
 //! an orphaned `rclone rcd` left by a crash.
 
+/// `CREATE_NO_WINDOW`: rspace has no console, so Windows would open one for each
+/// console program it runs.
+#[cfg(windows)]
+pub(crate) const NO_WINDOW: u32 = 0x0800_0000;
+
+/// A command that runs without a console window.
+pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[cfg_attr(not(windows), expect(unused_mut))]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, NO_WINDOW);
+    cmd
+}
+
 /// TERM then (after a grace period) KILL the process.
 #[cfg(unix)]
 pub(crate) fn terminate(pid: u32) {
@@ -64,7 +78,7 @@ pub(crate) fn kill_group(pid: u32) {
 
 #[cfg(windows)]
 pub(crate) fn terminate(pid: u32) {
-    let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
+    let _ = command("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
 }
 
 #[cfg(windows)]
@@ -81,10 +95,7 @@ pub(crate) fn cmdline_contains(pid: u32, needles: &[&str]) -> bool {
 /// matched on its PID field rather than trusting any output.
 #[cfg(windows)]
 fn tasklist_row(pid: u32) -> Option<String> {
-    let out = std::process::Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-        .output()
-        .ok()?;
+    let out = command("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).output().ok()?;
     let pid = pid.to_string();
     String::from_utf8_lossy(&out.stdout)
         .lines()

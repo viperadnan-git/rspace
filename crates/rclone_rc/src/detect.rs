@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use thiserror::Error;
 
@@ -110,7 +109,7 @@ fn known_locations() -> Vec<PathBuf> {
 }
 
 fn version(path: &Path) -> Option<String> {
-    let output = Command::new(path).arg("version").output().ok()?;
+    let output = crate::proc::command(path).arg("version").output().ok()?;
     if !output.status.success() {
         return None;
     }

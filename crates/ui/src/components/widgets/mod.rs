@@ -17,10 +17,12 @@ mod controls;
 mod format;
 mod icons;
 mod progress;
+mod window_controls;
 pub use controls::*;
 pub use format::*;
 pub use icons::*;
 pub use progress::*;
+pub use window_controls::*;
 
 /// A length expressed in rems for a px value at the base rem size, so it scales
 /// with the UI zoom. Use for content sizing (icons, control heights, widths);
@@ -296,22 +298,27 @@ pub fn status_dot(color: u32) -> Div {
 }
 
 /// Floats `card` with its `corner` at `at`, else where it is laid out, always
-/// clear of the window's edges. The gutter is part of what is kept inside the
+/// clear of the window's edges and of [`overlay_top`]. The gutter is part of what is kept inside the
 /// window: gpui's own snap margin applies only once the card overflows, so one
 /// flush with the edge would stay there.
-pub fn popover_layer(corner: Anchor, at: Option<Point<Pixels>>, card: impl IntoElement) -> impl IntoElement {
+pub fn popover_layer(
+    corner: Anchor,
+    at: Option<Point<Pixels>>,
+    card: impl IntoElement,
+    window: &Window,
+) -> impl IntoElement {
     let gutter = px(8.0);
-    let out = |far: bool| if far { gutter } else { -gutter };
+    let top = gutter + overlay_top(window);
     let offset = point(
-        out(matches!(corner, Anchor::TopRight | Anchor::BottomRight)),
-        out(matches!(corner, Anchor::BottomLeft | Anchor::BottomRight)),
+        if matches!(corner, Anchor::TopRight | Anchor::BottomRight) { gutter } else { -gutter },
+        if matches!(corner, Anchor::BottomLeft | Anchor::BottomRight) { gutter } else { -top },
     );
     let layer = anchored().anchor(corner).offset(offset).snap_to_window();
     let layer = match at {
         Some(at) => layer.position(at),
         None => layer,
     };
-    deferred(layer.child(div().p(gutter).child(card))).priority(3)
+    deferred(layer.child(div().p(gutter).pt(top).child(card))).priority(3)
 }
 
 /// The shadow under menus, the palette and toasts: lighter than a modal's.
@@ -563,16 +570,16 @@ mod tests {
     struct Popover(Anchor, Point<Pixels>);
 
     impl Render for Popover {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let card = div().debug_selector(|| "card".into()).size(px(100.0));
-            div().size_full().child(popover_layer(self.0, Some(self.1), card))
+            div().size_full().child(popover_layer(self.0, Some(self.1), card, window))
         }
     }
 
     #[gpui::test]
     fn a_popover_keeps_off_the_window_edges(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| Popover(Anchor::TopLeft, Point::default()));
-        let window = cx.update(|window, _| window.viewport_size());
+        let (window, top) = cx.update(|window, _| (window.viewport_size(), px(8.0) + overlay_top(window)));
         let mut card = |corner, at| {
             view.update(cx, |view, cx| {
                 *view = Popover(corner, at);
@@ -586,6 +593,8 @@ mod tests {
             assert_eq!(card(Anchor::BottomLeft, point(x, px(300.0))).left(), px(8.0));
             assert_eq!(card(Anchor::BottomRight, point(window.width - x, px(300.0))).right(), far);
         }
+        assert_eq!(card(Anchor::BottomLeft, point(px(50.0), px(60.0))).top(), top, "below the window buttons");
+        assert_eq!(card(Anchor::TopLeft, point(px(50.0), px(2.0))).top(), top);
         let free = card(Anchor::BottomLeft, point(px(50.0), px(300.0)));
         assert_eq!((free.left(), free.bottom()), (px(50.0), px(300.0)), "in line with its trigger");
         let corner = card(Anchor::TopLeft, point(window.width, window.height));

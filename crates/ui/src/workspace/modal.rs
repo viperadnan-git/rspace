@@ -59,8 +59,8 @@ impl Workspace {
         self.modal.as_ref().is_some_and(|m| m.view.clone().downcast::<V>().is_ok())
     }
 
-    pub(crate) fn render_modal(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub(crate) fn render_modal(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let modal = self.modal.as_ref()?;
-        Some(self.modal_overlay(modal.align_top, |this, cx| this.close_modal(cx), modal.view.clone(), cx))
+        Some(self.modal_overlay(modal.align_top, window, |this, cx| this.close_modal(cx), modal.view.clone(), cx))
     }
 }

@@ -38,6 +38,7 @@ impl Workspace {
     fn render_brand(&self, show_name: bool, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .id("brand-home")
+            .occlude()
             .gap_1p5()
             .px_1()
             .rounded_md()
@@ -52,7 +53,6 @@ impl Workspace {
     }
 
     pub(crate) fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let lead = if window.is_fullscreen() { 12.0 } else { TITLE_BAR_LEAD };
         // Equal-width sides keep the search field centred on the window.
         let density = Density::of(window);
         let (side, search_w) = match density {
@@ -63,17 +63,8 @@ impl Workspace {
         };
         let side = rem(side);
         let icon_only = density == Density::Min;
-        h_flex()
-            // Floor matches the macOS traffic-light strip; grows with content when zoomed.
-            .min_h(px(TITLE_BAR_H))
-            .py_1()
-            .flex_shrink_0()
-            .w_full()
-            .pl(px(lead))
+        title_bar(window, cx)
             .pr_2()
-            .bg(rgb(INSET))
-            .border_b_1()
-            .border_color(rgb(BORDER))
             .child(
                 h_flex()
                     .when(!icon_only, |el| el.w(side))
@@ -84,6 +75,7 @@ impl Workspace {
                 el.child(
                     h_flex()
                         .id("title-search")
+                        .occlude()
                         .w_full()
                         .max_w(rem(search_w))
                         .h(rem(24.0))
@@ -109,31 +101,36 @@ impl Workspace {
             }))
             .child(
                 h_flex()
-                    .when(!icon_only, |el| el.w(side))
+                    // Grows past `side` where the window buttons need the room.
+                    .when(!icon_only, |el| el.min_w(side))
                     .flex_shrink_0()
+                    .pr(window_controls_width(window))
                     .justify_end()
-                    .gap_1()
-                    .when(icon_only, |el| {
-                        el.child(
-                            icon_button_keyed("search-button", "icons/search.svg", "Search", TogglePalette).on_click(
-                                cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.toggle_palette(&TogglePalette, window, cx)
-                                }),
+                    .child(
+                        h_flex()
+                            .occlude()
+                            .gap_1()
+                            .when(icon_only, |el| {
+                                el.child(
+                                    icon_button_keyed("search-button", "icons/search.svg", "Search", TogglePalette)
+                                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                            this.toggle_palette(&TogglePalette, window, cx)
+                                        })),
+                                )
+                            })
+                            .child(
+                                icon_button_keyed(
+                                    "keybindings-button",
+                                    "icons/keyboard.svg",
+                                    "Keyboard shortcuts",
+                                    ShowKeybindings,
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_keybindings(cx))),
+                            )
+                            .child(
+                                icon_button("settings-button", "icons/settings.svg", "Settings")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings(cx))),
                             ),
-                        )
-                    })
-                    .child(
-                        icon_button_keyed(
-                            "keybindings-button",
-                            "icons/keyboard.svg",
-                            "Keyboard shortcuts",
-                            ShowKeybindings,
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_keybindings(cx))),
-                    )
-                    .child(
-                        icon_button("settings-button", "icons/settings.svg", "Settings")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings(cx))),
                     ),
             )
     }
@@ -144,26 +141,46 @@ impl Workspace {
     pub(crate) fn modal_overlay(
         &self,
         align_top: bool,
+        window: &Window,
         dismiss: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         card: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let top = overlay_top(window);
+        let body = div()
+            .absolute()
+            .top(top)
+            .bottom_0()
+            .left_0()
+            .right_0()
+            // A card taller than the window is cut off rather than reach the window buttons.
+            .overflow_hidden()
+            .flex()
+            .justify_center()
+            // Pickers anchor near the top (Zed-style); dialogs center vertically.
+            .map(|el| if align_top { el.items_start().pt(px(80.0) - top) } else { el.items_center() })
+            .child(card);
+        // The title bar still moves the window; pressing it is no outside click.
+        let drag = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(top)
+            .occlude()
+            .window_control_area(gpui::WindowControlArea::Drag);
         // Backdrop: occludes (blocks mouse to the content behind) and dismisses on
-        // an outside click. The card is a direct child so its sizing resolves
-        // against the full-size overlay; it guards inside-clicks via `modal_surface`.
+        // an outside click; the card guards inside-clicks via `modal_surface`.
         let overlay = div()
             .absolute()
             .top_0()
             .left_0()
             .size_full()
             .occlude()
-            .flex()
-            .justify_center()
-            // Pickers anchor near the top (Zed-style); dialogs center vertically.
-            .map(|el| if align_top { el.items_start().pt(px(80.0)) } else { el.items_center() })
             .bg(rgba(SCRIM))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| dismiss(this, cx)))
-            .child(card);
+            .child(body)
+            .child(drag);
         deferred(overlay).priority(3).into_any_element()
     }
 }
