@@ -23,6 +23,7 @@ async fn dropping_a_fetch_stops_it() {
         tmp.path().join("rcd.pid"),
         tmp.path().join("rclone.log"),
         Some("1M".into()),
+        None,
     )
     .await
     .expect("daemon");

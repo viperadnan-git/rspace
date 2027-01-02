@@ -11,7 +11,7 @@ async fn check_reports_diff_arrays() {
     let rclone = detect().expect("rclone");
     let tmp = tempfile::tempdir().unwrap();
     let mut daemon =
-        Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None)
+        Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None, None)
             .await
             .expect("daemon");
     let client = daemon.client();
@@ -54,9 +54,10 @@ async fn dry_run_compare_reports_without_changing_dst() {
 
     let rclone = detect().expect("rclone");
     let tmp = tempfile::tempdir().unwrap();
-    let daemon = Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None)
-        .await
-        .expect("daemon");
+    let daemon =
+        Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None, None)
+            .await
+            .expect("daemon");
     let service = Service::from_daemon(tokio::runtime::Handle::current(), daemon);
 
     let src = tmp.path().join("src");

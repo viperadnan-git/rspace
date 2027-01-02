@@ -66,8 +66,9 @@ async fn mounts_live_in_the_daemon() {
         std::env::set_var("RCLONE_CONFIG_SRC_TYPE", "alias");
         std::env::set_var("RCLONE_CONFIG_SRC_REMOTE", &data);
     }
-    let daemon =
-        Daemon::start(rclone.path.clone(), root.join("rcd.pid"), root.join("rclone.log"), None).await.expect("daemon");
+    let daemon = Daemon::start(rclone.path.clone(), root.join("rcd.pid"), root.join("rclone.log"), None, None)
+        .await
+        .expect("daemon");
     let service = Service::from_daemon(tokio::runtime::Handle::current(), daemon);
     let op =
         |op, remote: &str| service.mount_op(op, remote.into(), root.join("mnt").join(remote), MountConfig::default());

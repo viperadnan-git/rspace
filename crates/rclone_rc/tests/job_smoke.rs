@@ -11,7 +11,7 @@ async fn async_copy_job_reports_status_and_stats() {
     let rclone = detect().expect("rclone installed");
     let dir = tempfile::tempdir().unwrap();
     let mut daemon =
-        Daemon::start(rclone.path.clone(), dir.path().join("rcd.pid"), dir.path().join("rclone.log"), None)
+        Daemon::start(rclone.path.clone(), dir.path().join("rcd.pid"), dir.path().join("rclone.log"), None, None)
             .await
             .expect("daemon");
     let client = daemon.client();

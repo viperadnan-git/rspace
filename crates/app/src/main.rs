@@ -63,13 +63,6 @@ fn launch() -> Result<()> {
     let store = SettingsStore::load(paths.settings_path());
     let db = Db::open(&paths.db_path(), &paths.history_db_path());
 
-    // Point every rclone invocation (rcd, mounts, detection) at a custom config
-    // file via the env var rclone reads. Safe: startup is single-threaded, before
-    // the runtime or UI spawn any threads.
-    if let Some(config) = store.get().rclone_config_path.clone() {
-        unsafe { std::env::set_var("RCLONE_CONFIG", config) };
-    }
-
     // Before any exit below: the UI can start the daemon later (setup, Check again).
     set_mount_dir(store.get().mount_dir.as_ref().map(Into::into));
     let mount_paths = db.load_mount_paths();
@@ -109,7 +102,8 @@ fn launch() -> Result<()> {
     let pidfile = paths.pid_path();
 
     let bwlimit = store.get().bwlimit.clone();
-    match runtime.block_on(Daemon::start(found.path.clone(), pidfile, paths.rclone_log_path(), bwlimit)) {
+    let config = store.get().rclone_config_path.clone().map(Into::into);
+    match runtime.block_on(Daemon::start(found.path.clone(), pidfile, paths.rclone_log_path(), bwlimit, config)) {
         Ok(daemon) => {
             let service = Service::from_daemon(runtime.handle().clone(), daemon);
             service.install_signal_cleanup();

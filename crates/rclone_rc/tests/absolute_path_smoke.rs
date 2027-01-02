@@ -17,8 +17,9 @@ async fn absolute_paths_on_a_local_remote() {
 
     // SAFETY: this test binary runs only this test; set before the daemon spawns.
     unsafe { std::env::set_var("RCLONE_CONFIG_LOC_TYPE", "local") };
-    let daemon =
-        Daemon::start(rclone.path.clone(), root.join("rcd.pid"), root.join("rclone.log"), None).await.expect("daemon");
+    let daemon = Daemon::start(rclone.path.clone(), root.join("rcd.pid"), root.join("rclone.log"), None, None)
+        .await
+        .expect("daemon");
     let service = Service::from_daemon(tokio::runtime::Handle::current(), daemon);
     let path = |p: &str, is_dir| ArgValue::Path { remote: "loc".into(), path: p.into(), is_dir };
 

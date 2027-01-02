@@ -14,6 +14,7 @@ async fn bwlimit_survives_daemon_restart() {
         tmp.path().join("rcd.pid"),
         tmp.path().join("rclone.log"),
         Some("10M".into()),
+        None,
     )
     .await
     .expect("daemon");

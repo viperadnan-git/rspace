@@ -44,7 +44,8 @@ pub struct Daemon {
 
 impl Daemon {
     /// Spawn `rclone rcd` on a free loopback port with random credentials,
-    /// limiting transfers to `bwlimit` (rclone spec) if set.
+    /// limiting transfers to `bwlimit` (rclone spec) if set. `config` is the
+    /// rclone config file; `None` leaves it to rclone.
     ///
     /// Reaps any orphan recorded in `pidfile` first, then writes this daemon's
     /// pid there and waits until it answers `rc/noop`.
@@ -53,9 +54,10 @@ impl Daemon {
         pidfile: PathBuf,
         log_file: PathBuf,
         bwlimit: Option<String>,
+        config: Option<PathBuf>,
     ) -> Result<Self, DaemonError> {
         reap_orphan(&pidfile);
-        let launch = Launch { rclone, log_file, config_pass: None };
+        let launch = Launch { rclone, log_file, config, config_pass: None };
         let (child, client) = spawn_healthy(&launch, bwlimit.as_deref(), &pidfile).await?;
         Ok(Self { child, client, pidfile, launch, bwlimit, stopped: false })
     }
@@ -147,6 +149,7 @@ async fn spawn_healthy(
 pub(crate) struct Launch {
     rclone: PathBuf,
     log_file: PathBuf,
+    config: Option<PathBuf>,
     /// An encrypted config's password, once unlocked.
     pub(crate) config_pass: Option<String>,
 }
@@ -163,6 +166,11 @@ impl Launch {
         cmd.process_group(0);
         #[cfg(windows)]
         cmd.creation_flags(0x0000_0200 | crate::proc::NO_WINDOW); // CREATE_NEW_PROCESS_GROUP
+        // On rclone alone: in rspace's own environment it would outlive a restart
+        // that is meant to change it.
+        if let Some(config) = &self.config {
+            cmd.env("RCLONE_CONFIG", config);
+        }
         // The password goes through the environment, never argv (world-readable).
         if let Some(pass) = &self.config_pass {
             cmd.env("RCLONE_CONFIG_PASS", pass);
@@ -311,6 +319,18 @@ mod tests {
     #[test]
     fn token_has_requested_length() {
         assert_eq!(token(24).len(), 24);
+    }
+
+    #[test]
+    fn a_custom_config_reaches_rclone_only_when_set() {
+        let config_env = |config: Option<&str>| {
+            let config = config.map(PathBuf::from);
+            let launch = Launch { rclone: "rclone".into(), log_file: "rclone.log".into(), config, config_pass: None };
+            let cmd = launch.command(["rcd"]);
+            cmd.as_std().get_envs().find(|(k, _)| *k == "RCLONE_CONFIG").map(|(_, v)| v.map(PathBuf::from))
+        };
+        assert_eq!(config_env(Some("custom.conf")), Some(Some("custom.conf".into())));
+        assert_eq!(config_env(None), None, "the user's own RCLONE_CONFIG is left alone");
     }
 
     #[test]

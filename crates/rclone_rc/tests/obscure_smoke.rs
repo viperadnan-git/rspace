@@ -14,9 +14,10 @@ async fn passwords_round_trip() {
     let tmp = tempfile::tempdir().unwrap();
     // SAFETY: this test binary runs only this test; set before the daemon spawns.
     unsafe { std::env::set_var("RCLONE_CONFIG", tmp.path().join("rclone.conf")) };
-    let daemon = Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None)
-        .await
-        .expect("daemon");
+    let daemon =
+        Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None, None)
+            .await
+            .expect("daemon");
     let client = daemon.client().clone();
     let opt = json!({ "nonInteractive": true, "obscure": true });
     let stored = |key: &'static str| {

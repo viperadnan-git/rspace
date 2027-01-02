@@ -30,9 +30,10 @@ async fn rename_keeps_settings_and_dependents() {
         std::env::set_var("RCLONE_CONFIG", &conf);
         std::env::set_var("RCLONE_CACHE_DIR", tmp.path().join("cache"));
     }
-    let daemon = Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None)
-        .await
-        .expect("daemon");
+    let daemon =
+        Daemon::start(rclone.path.clone(), tmp.path().join("rcd.pid"), tmp.path().join("rclone.log"), None, None)
+            .await
+            .expect("daemon");
     let client = daemon.client().clone();
 
     let before = client.config_get("cloud").await.unwrap();
