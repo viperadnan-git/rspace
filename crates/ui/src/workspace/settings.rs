@@ -27,7 +27,7 @@ impl Exit {
     pub(crate) fn run(self, cx: &mut App) {
         match self {
             Self::Quit => cx.quit(),
-            Self::Restart => cx.restart(),
+            Self::Restart => crate::update::restart(cx),
         }
     }
 }
@@ -151,9 +151,17 @@ impl Workspace {
 
     /// Handled here (before the app-level fallback) so it can be confirmed.
     pub(crate) fn action_quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
-        if self.allow_exit(Exit::Quit, cx) {
-            cx.quit();
+        self.exit(Exit::Quit, cx);
+    }
+
+    /// Exit now, or once the user agrees to stop what is running. Returns whether
+    /// it went ahead without asking.
+    pub(crate) fn exit(&mut self, exit: Exit, cx: &mut Context<Self>) -> bool {
+        let allowed = self.allow_exit(exit, cx);
+        if allowed {
+            exit.run(cx);
         }
+        allowed
     }
 
     /// Whether `exit` may proceed now. It stops the daemon, and with it every

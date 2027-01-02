@@ -52,7 +52,8 @@ fn quit_if_hidden(cx: &mut App) {
     });
     if !shown {
         tracing::info!("nothing left to do in the background; quitting");
-        quit(cx);
+        // An update that finished downloading with the window hidden goes in now.
+        exit(if crate::update::pending() { Exit::Restart } else { Exit::Quit }, cx);
     }
 }
 
@@ -74,15 +75,19 @@ pub(crate) fn bind(cx: &mut App) {
     crate::dock_quit::listen(cx);
 }
 
-/// Quit with no window focused (hidden, or the status screen): still guarded
-/// while the workspace has work to lose, shown for the answer.
 pub(crate) fn quit(cx: &mut App) {
+    exit(Exit::Quit, cx);
+}
+
+/// Exit with no window focused (hidden, or the status screen): still guarded
+/// while the workspace has work to lose, shown for the answer.
+fn exit(exit: Exit, cx: &mut App) {
     let Some(handle) = cx.windows().iter().find_map(|w| w.downcast::<Workspace>()) else {
-        return cx.quit();
+        return exit.run(cx);
     };
-    let allowed = handle.update(cx, |ws, _, cx| ws.allow_exit(Exit::Quit, cx)).unwrap_or(true);
+    let allowed = handle.update(cx, |ws, _, cx| ws.allow_exit(exit, cx)).unwrap_or(true);
     if allowed {
-        cx.quit();
+        exit.run(cx);
     } else {
         with_workspace(cx, |ws, window, cx| ws.show_window(window, cx));
     }

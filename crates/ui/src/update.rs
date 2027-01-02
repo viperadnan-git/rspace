@@ -38,9 +38,58 @@ fn check() -> Result<Option<Available>, Error> {
     Ok(newer()?.map(|u| Available { version: u.version.to_string(), notes: u.body.clone() }))
 }
 
-/// Blocking; run off the main thread.
-fn install() -> bool {
+/// Get the new version in place for the next start. Blocking; run off the main thread.
+#[cfg(not(windows))]
+fn prepare() -> bool {
     matches!(newer(), Ok(Some(update)) if update.download_and_install().is_ok())
+}
+
+/// Download the new version's installer, for [`install_on_exit`]. Blocking; run off
+/// the main thread.
+#[cfg(windows)]
+fn prepare() -> bool {
+    let Ok(Some(update)) = newer() else { return false };
+    let Ok(installer) = update.download() else { return false };
+    *INSTALLER.lock().unwrap() = Some((update, installer));
+    true
+}
+
+#[cfg(windows)]
+static INSTALLER: std::sync::Mutex<Option<(Update, Vec<u8>)>> = std::sync::Mutex::new(None);
+
+/// Set by [`restart`]: a plain quit leaves the installer alone, as it starts rspace again.
+#[cfg(windows)]
+static RESTARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether an update is downloaded but not installed yet.
+pub(crate) fn pending() -> bool {
+    #[cfg(windows)]
+    return INSTALLER.lock().unwrap().is_some();
+    #[cfg(not(windows))]
+    false
+}
+
+/// Restart rspace, into the update if there is one.
+pub(crate) fn restart(cx: &mut App) {
+    #[cfg(windows)]
+    if pending() {
+        RESTARTING.store(true, std::sync::atomic::Ordering::Relaxed);
+        return cx.quit();
+    }
+    cx.restart();
+}
+
+/// Run the downloaded installer, which starts rspace again. The updater ends the
+/// process as soon as the installer starts, so this comes after everything quitting
+/// does; on success it doesn't return.
+#[cfg(windows)]
+pub(crate) fn install_on_exit() -> Result<(), Error> {
+    if RESTARTING.load(std::sync::atomic::Ordering::Relaxed)
+        && let Some((update, installer)) = INSTALLER.lock().unwrap().take()
+    {
+        update.install(installer)?;
+    }
+    Ok(())
 }
 
 impl Workspace {
@@ -109,30 +158,41 @@ impl Workspace {
         self.installing_update = true;
         self.background_changed(cx);
         cx.spawn(async move |this, cx| {
-            let ok = cx.background_executor().spawn(async { install() }).await;
+            let ok = cx.background_executor().spawn(async { prepare() }).await;
             this.update(cx, |this, cx| {
                 this.installing_update = false;
                 this.background_changed(cx);
                 let body = if ok {
-                    let restart = Self::toast_action(cx, |this, cx| {
-                        if this.allow_exit(Exit::Restart, cx) {
-                            Exit::Restart.run(cx);
-                        }
-                    });
-                    ToastBody::done(format!("{name} is installed"))
-                        .detail("Restart to start using it.")
-                        .action("Restart", restart)
-                        .sticky()
+                    Self::update_ready(name, cx)
                 } else {
                     ToastBody::failed(format!("Couldn\u{2019}t install {name}"))
                         .detail("Download it from the releases page instead.")
                         .action("Open releases page", |_, cx| cx.open_url(RELEASES_URL))
+                        .away(UPDATE_TAG)
                 };
-                this.resolve_toast(toast, body.away(UPDATE_TAG), cx);
+                this.resolve_toast(toast, body, cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Offers to restart into the update `name`, again if work still running makes
+    /// the user put it off.
+    fn update_ready(name: String, cx: &mut Context<Self>) -> ToastBody {
+        let (state, detail) = if cfg!(windows) {
+            ("is ready to install", "Restart to install it.")
+        } else {
+            ("is installed", "Restart to start using it.")
+        };
+        let title = format!("{name} {state}");
+        let restart = Self::toast_action(cx, move |this, cx| {
+            if !this.exit(Exit::Restart, cx) {
+                let again = Self::update_ready(name.clone(), cx);
+                this.toast(again, cx);
+            }
+        });
+        ToastBody::done(title).detail(detail).action("Restart", restart).sticky().away(UPDATE_TAG)
     }
 }
 

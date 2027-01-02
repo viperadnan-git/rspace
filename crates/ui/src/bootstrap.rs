@@ -217,7 +217,8 @@ fn app_menus() -> Vec<Menu> {
     ]
 }
 
-/// Runs the app until it quits; an error means the main window never opened.
+/// Runs the app until it quits; an error means the main window never opened, or an
+/// update couldn't be installed on the way out.
 /// macOS exits the process on quit, so there it doesn't return.
 pub fn run(startup: Startup) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
@@ -285,7 +286,17 @@ pub fn run(startup: Startup) -> anyhow::Result<()> {
         }
         cx.activate(true);
     });
-    failure.take().map_or(Ok(()), Err)
+    if let Some(failure) = failure.take() {
+        return Err(failure);
+    }
+    #[cfg(windows)]
+    {
+        use anyhow::Context as _;
+        crate::update::install_on_exit().with_context(|| {
+            format!("Couldn\u{2019}t install the update. Download it from {}", crate::update::RELEASES_URL)
+        })?;
+    }
+    Ok(())
 }
 
 /// The last window geometry, if it still lands on a connected display (a

@@ -28,20 +28,21 @@ fn main() -> Result<()> {
 fn main() -> Result<()> {
     // gpui panics when it can't start (no usable graphics device).
     match std::panic::catch_unwind(launch) {
-        Ok(result) => result.inspect_err(|e| show_error(&format!("rspace couldn\u{2019}t start.\n\n{e:#}"))),
+        Ok(result) => result.inspect_err(|e| show_error(&format!("{e:#}"))),
         Err(panic) => {
             let reason = panic.downcast_ref::<String>().map(String::as_str);
             let reason = reason.or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("Unknown error");
-            show_error(&format!("rspace stopped because of an error.\n\n{reason}"));
+            show_error(reason);
             std::panic::resume_unwind(panic)
         }
     }
 }
 
 #[cfg(windows)]
-fn show_error(text: &str) {
+fn show_error(reason: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 
+    let text = format!("rspace stopped because of an error.\n\n{reason}");
     let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
     // SAFETY: both strings are NUL-terminated and outlive the call.
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), windows_sys::core::w!("rspace"), MB_ICONERROR) };

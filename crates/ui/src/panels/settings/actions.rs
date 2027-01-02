@@ -31,8 +31,7 @@ impl Workspace {
             return;
         }
         if field == RcloneField::Config {
-            self.set_rclone_override(field, Some(path));
-            return cx.restart();
+            return self.set_rclone_override(field, Some(path), cx);
         }
         if self.settings.rclone_checking {
             return;
@@ -47,10 +46,7 @@ impl Workspace {
             this.update(cx, |this, cx| {
                 this.settings.rclone_checking = false;
                 match checked {
-                    Ok(_) => {
-                        this.set_rclone_override(field, Some(path));
-                        cx.restart();
-                    }
+                    Ok(_) => this.set_rclone_override(field, Some(path), cx),
                     Err(e) => {
                         this.toast(ToastBody::failed("Couldn\u{2019}t use this rclone").detail(e), cx);
                     }
@@ -71,16 +67,21 @@ impl Workspace {
 
     /// Drop an override and relaunch (back to automatic resolution).
     pub(super) fn reset_rclone(&mut self, field: RcloneField, cx: &mut Context<Self>) {
-        self.set_rclone_override(field, None);
-        cx.restart();
+        self.set_rclone_override(field, None, cx);
     }
 
-    /// Persist (`Some`) or clear (`None`) the override for `field`.
-    fn set_rclone_override(&mut self, field: RcloneField, value: Option<String>) {
+    /// Persist (`Some`) or clear (`None`) the override for `field`, then relaunch,
+    /// as it is only read at launch.
+    fn set_rclone_override(&mut self, field: RcloneField, value: Option<String>, cx: &mut Context<Self>) {
         self.store.update(|s| match field {
             RcloneField::Binary => s.rclone_path = value,
             RcloneField::Config => s.rclone_config_path = value,
         });
+        self.settings.rclone_edit = None;
+        if !self.exit(Exit::Restart, cx) {
+            self.toast(ToastBody::done("Saved").detail("Takes effect the next time rspace starts."), cx);
+        }
+        cx.notify();
     }
 
     /// Refuse while mounts are live (clearing the cache would corrupt them),
