@@ -58,6 +58,12 @@ jobs:
       - name: Install rclone
         if: runner.os != 'Windows'
         run: curl -fsSL https://rclone.org/install.sh | sudo bash
+      - name: Install rclone (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          curl.exe -fsSLo "$env:RUNNER_TEMP\rclone.zip" https://downloads.rclone.org/rclone-current-windows-amd64.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Expand-Archive "$env:RUNNER_TEMP\rclone.zip" "$env:RUNNER_TEMP\rclone"
+          (Get-Item "$env:RUNNER_TEMP\rclone\rclone-*").FullName >> $env:GITHUB_PATH
       - name: rclone integration tests
-        if: runner.os != 'Windows'
         run: cargo test -p rspace-rclone-rc --locked -- --ignored
