@@ -236,7 +236,7 @@ impl Service {
             let mounted = this.mounts.remotes();
             let mut by_remote: HashMap<String, Vec<String>> = HashMap::new();
             for (remote, dir) in dirs {
-                if mounted.contains(&remote) && !dir.starts_with('/') {
+                if mounted.contains(&remote) && rspace_core::root_of(&dir).is_empty() {
                     by_remote.entry(remote).or_default().push(dir);
                 }
             }
@@ -654,12 +654,11 @@ impl Service {
     }
 }
 
-/// rclone returns entry paths relative to the fs; under an absolute path (fs
-/// rooted at `/`, see [`fs_split`]) they need their leading `/` back.
+/// rclone returns entry paths relative to the fs; under an absolute path (see
+/// [`fs_split`]) they need its root back.
 fn reroot(path: &str, entries: &mut [Entry]) {
-    if path.starts_with('/') {
-        for e in entries {
-            e.path.insert(0, '/');
-        }
+    let root = rspace_core::root_of(path);
+    for e in entries {
+        e.path.insert_str(0, root);
     }
 }

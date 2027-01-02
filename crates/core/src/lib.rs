@@ -12,8 +12,8 @@ pub use cache::{Lookup, QueryCache};
 pub use db::{Db, Opened, RecentFolder, UiState, WindowGeometry};
 pub use mount_config::{CacheMode, MountConfig, is_duration, is_size, limit_errors};
 pub use paths::{
-    Paths, custom_mountpoint, default_mountpoint, dir_size, mount_root, mounted_path, mountpoint, set_mount_dir,
-    set_mount_path,
+    Paths, custom_mountpoint, default_mountpoint, dir_size, mount_root, mounted_path, mountpoint, root_of,
+    set_mount_dir, set_mount_path,
 };
 pub use settings::{Settings, SettingsStore};
 pub use sort::{SortField, SortOrder};

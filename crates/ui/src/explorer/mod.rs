@@ -181,7 +181,7 @@ impl Explorer {
         self.diff.clear();
         self.diff_dirs.clear();
         for e in entries {
-            let full = if root.is_empty() { e.path.clone() } else { format!("{root}/{}", e.path) };
+            let full = join_path(root, &e.path);
             // Only differing files get a row tint; matches don't.
             if e.state != DiffState::Match {
                 self.diff.insert(full.clone(), e.state);

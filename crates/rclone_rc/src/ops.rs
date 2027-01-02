@@ -6,6 +6,7 @@
 //! executor, and validation all derive from here — no per-operation param
 //! building duplicated elsewhere.
 
+use rspace_core::root_of;
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -429,16 +430,14 @@ pub(crate) fn basename(path: &str) -> String {
 }
 
 // Paths are `/`-separated and relative to the remote's root. A leading `/`
-// makes one absolute (rclone's `remote:/abs`), the way to reach anywhere on a
-// `local` remote, whose root is rcd's working directory.
+// (or a drive, `C:/`, on Windows) makes one absolute (rclone's `remote:/abs`), the
+// way to reach anywhere on a `local` remote, whose root is rcd's working directory.
 
-/// The parent directory: empty at the remote root, `/` at the absolute root.
+/// The parent directory: at a root (see [`root_of`]), that root.
 pub fn parent_of(path: &str) -> &str {
-    match path.rsplit_once('/') {
-        Some(("", _)) => "/",
-        Some((parent, _)) => parent,
-        None => "",
-    }
+    let root = root_of(path).len();
+    let parent = path[root..].rfind('/').unwrap_or(0);
+    &path[..root + parent]
 }
 
 /// `(parent, name)`; see [`parent_of`] for the parent at either root.
@@ -488,19 +487,17 @@ pub(crate) fn transfer(
     }
 }
 
-/// Whether `path` is a root (the remote's, or the absolute `/`): nothing above.
+/// Whether `path` is a root (the remote's, or an absolute one): nothing above.
 pub fn is_root(path: &str) -> bool {
-    path.is_empty() || path == "/"
+    path == root_of(path)
 }
 
 /// rclone's `(fs, remote)` pair for `remote:path`, for calls that take them
 /// separately. `remote` is always joined *under* `fs`, so an absolute path
-/// must root the fs at `/` instead.
+/// must root the fs at its own root instead.
 pub(crate) fn fs_split(remote: &str, path: &str) -> (String, String) {
-    match path.strip_prefix('/') {
-        Some(rest) => (format!("{remote}:/"), rest.to_string()),
-        None => (format!("{remote}:"), path.to_string()),
-    }
+    let root = root_of(path);
+    (format!("{remote}:{root}"), path[root.len()..].to_string())
 }
 
 /// The `{fs, remote}` params addressing `remote:path` (see [`fs_split`]).
@@ -587,7 +584,7 @@ mod tests {
 
 #[cfg(test)]
 mod path_tests {
-    use super::{fs_leaf, fs_split, join, parent_of, split_parent};
+    use super::{fs_leaf, fs_split, is_root, join, parent_of, split_parent};
 
     #[test]
     fn join_handles_root() {
@@ -607,6 +604,18 @@ mod path_tests {
         assert_eq!(fs_split("loc", "/Volumes/X"), ("loc:/".into(), "Volumes/X".into()));
         assert_eq!(fs_split("loc", "/"), ("loc:/".into(), String::new()));
         assert_eq!(fs_split("loc", "a/b"), ("loc:".into(), "a/b".into()));
+        assert!(is_root("/") && is_root("") && !is_root("/x") && !is_root("x"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_drive_is_an_absolute_root() {
+        assert_eq!(parent_of("C:/Users"), "C:/");
+        assert_eq!(parent_of("C:/Users/X"), "C:/Users");
+        assert_eq!(fs_leaf("loc", "C:/x"), ("loc:C:/".into(), "x".into()));
+        assert_eq!(fs_split("loc", "C:/Users/X"), ("loc:C:/".into(), "Users/X".into()));
+        assert!(is_root("C:/") && !is_root("C:/x"));
+        assert_eq!(fs_split("loc", "ab:/x"), ("loc:".into(), "ab:/x".into()), "not a drive");
     }
 
     #[test]

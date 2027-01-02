@@ -67,12 +67,16 @@ impl ActionBar {
     }
 
     /// Swap the breadcrumb for a field holding the open path. A typed path
-    /// starting with `/` is absolute (anywhere on a local remote); otherwise it's
-    /// relative to the remote's root, like the breadcrumb.
+    /// starting with `/`, or a drive on Windows, is absolute (anywhere on a local
+    /// remote); otherwise it's relative to the remote's root, like the breadcrumb.
     pub(crate) fn edit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, path)) = self.explorer.read(cx).location() else { return };
         let input = cx.new(|cx| {
-            let mut input = TextInput::new(cx, "Folder path (/ for absolute)").bare();
+            let mut input = TextInput::new(
+                cx,
+                if cfg!(windows) { "Folder path (C:/ for absolute)" } else { "Folder path (/ for absolute)" },
+            )
+            .bare();
             input.set_text(path, cx);
             input
         });
@@ -93,8 +97,7 @@ impl ActionBar {
 
     fn path_submit(&mut self, _: &PathSubmit, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.path_edit.as_ref().map(|e| e.input.clone()) else { return };
-        let typed = input.read(cx).text().trim();
-        let path = if typed.len() > 1 { typed.trim_end_matches('/') } else { typed }.to_string();
+        let path = typed_path(input.read(cx).text());
         self.close_path_edit(cx);
         let Some((remote, _)) = self.explorer.read(cx).location() else { return };
         self.workspace
@@ -210,16 +213,12 @@ impl ActionBar {
         };
 
         let mut segs: Vec<(String, String)> = vec![(remote.clone(), String::new())];
-        let mut acc = String::new();
-        for part in path.split('/') {
-            if part.is_empty() {
-                // Only the leading one: an absolute path's `/` crumb.
-                if acc.is_empty() && path.starts_with('/') {
-                    acc.push('/');
-                    segs.push(("/".into(), acc.clone()));
-                }
-                continue;
-            }
+        let root = root_of(&path);
+        let mut acc = root.to_string();
+        if !root.is_empty() {
+            segs.push((root.to_string(), acc.clone()));
+        }
+        for part in path[root.len()..].split('/').filter(|part| !part.is_empty()) {
             acc = join_path(&acc, part);
             segs.push((part.to_string(), acc.clone()));
         }
@@ -440,4 +439,45 @@ fn locator_field(context: &'static str, icon: &'static str, input: Entity<TextIn
         .items_center()
         .child(svg().path(icon).size(rem(14.0)).flex_shrink_0().text_color(rgb(FG_SUBTLE)))
         .child(div().flex_grow(1.0).min_w(px(0.0)).child(input))
+}
+
+/// A folder path as typed, in the form rspace keeps: no trailing `/` except a root's,
+/// and on Windows a drive path pasted with backslashes (`C:\Users`) made `/`-separated.
+fn typed_path(typed: &str) -> String {
+    let mut path = typed.trim().to_string();
+    if cfg!(windows)
+        && let [drive, b':', rest @ ..] = path.as_bytes()
+        && drive.is_ascii_alphabetic()
+        && matches!(rest.first(), None | Some(b'/' | b'\\'))
+    {
+        path = path.replace('\\', "/");
+        if path.len() == 2 {
+            path.push('/');
+        }
+    }
+    let end = path.trim_end_matches('/').len().max(root_of(&path).len());
+    path.truncate(end);
+    path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::typed_path;
+
+    #[test]
+    fn typed_paths_lose_trailing_slashes_but_not_their_root() {
+        assert_eq!(typed_path(" a/b/ "), "a/b");
+        assert_eq!(typed_path("/"), "/");
+        assert_eq!(typed_path("/etc/"), "/etc");
+        assert_eq!(typed_path(""), "");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn typed_drive_paths_are_slash_separated() {
+        assert_eq!(typed_path(r"C:\Users\me\"), "C:/Users/me");
+        assert_eq!(typed_path("C:"), "C:/");
+        assert_eq!(typed_path("C:/"), "C:/");
+        assert_eq!(typed_path(r"a\b"), r"a\b", "a backslash can be part of a name");
+    }
 }

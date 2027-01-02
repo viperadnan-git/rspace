@@ -92,7 +92,7 @@ impl Workspace {
         match &pane.open_remote {
             None => "Home".to_string(),
             Some(remote) if pane.path.is_empty() => remote.clone(),
-            Some(_) if pane.path == "/" => "/".to_string(),
+            Some(_) if is_root(&pane.path) => pane.path.clone(),
             Some(_) => pane.path.rsplit('/').next().unwrap_or_default().to_string(),
         }
     }

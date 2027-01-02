@@ -54,7 +54,7 @@ use gpui::{
 use gpui_platform::application;
 use rspace_core::{
     Db, Paths, Settings, SettingsStore, SortField, SortOrder, UiState, default_mountpoint, dir_size, mounted_path,
-    mountpoint,
+    mountpoint, root_of,
 };
 use rspace_rclone_rc::{
     ArgKind, ArgSpec, ArgValue, ConfigPaths, DiffEntry, DiffState, Entry, InfoOp, InfoResult, Matcher, MountConfig,

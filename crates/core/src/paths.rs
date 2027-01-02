@@ -48,10 +48,20 @@ pub fn mountpoint(remote: &str) -> Option<PathBuf> {
     custom_mountpoint(remote).or_else(|| default_mountpoint(remote))
 }
 
+/// The absolute root a remote's `path` starts at: `/`, or on Windows also a drive
+/// (`C:/`). Empty for a path relative to the remote's root.
+pub fn root_of(path: &str) -> &str {
+    match path.as_bytes() {
+        [b'/', ..] => &path[..1],
+        [drive, b':', b'/', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => &path[..3],
+        _ => "",
+    }
+}
+
 /// Where `path` on a mounted `remote` appears locally. An absolute path lies
 /// outside the mount, which is rooted at the remote's root.
 pub fn mounted_path(remote: &str, path: &str) -> Option<PathBuf> {
-    if path.starts_with('/') {
+    if !root_of(path).is_empty() {
         return None;
     }
     Some(mountpoint(remote)?.join(path))

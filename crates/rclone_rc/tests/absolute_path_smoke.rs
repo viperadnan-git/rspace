@@ -1,6 +1,10 @@
-//! A `local` remote reaches anywhere through a `/`-prefixed path, the same in
+//! A `local` remote reaches anywhere through an absolute path, the same in
 //! listings, operations and file fetches, while rcd runs in the home dir.
 //! Ignored by default.
+
+mod common;
+
+use std::path::Path;
 
 use rspace_rclone_rc::{ArgValue, Daemon, InfoOp, InfoResult, Operation, Service, detect};
 
@@ -9,11 +13,9 @@ use rspace_rclone_rc::{ArgValue, Daemon, InfoOp, InfoResult, Operation, Service,
 async fn absolute_paths_on_a_local_remote() {
     let rclone = detect().expect("rclone");
     let tmp = tempfile::tempdir().unwrap();
-    // Canonical: macOS temp dirs sit behind the `/var` → `/private/var` symlink,
-    // which rclone's local backend doesn't follow.
-    let root = tmp.path().canonicalize().unwrap();
+    let abs = common::remote_path(&tmp);
+    let root = Path::new(&abs);
     std::fs::write(root.join("hello.txt"), b"hi").unwrap();
-    let abs = root.to_string_lossy().into_owned();
 
     // SAFETY: this test binary runs only this test; set before the daemon spawns.
     unsafe { std::env::set_var("RCLONE_CONFIG_LOC_TYPE", "local") };

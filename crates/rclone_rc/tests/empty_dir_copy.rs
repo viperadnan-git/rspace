@@ -1,6 +1,9 @@
 //! Copying an empty folder creates it at the destination, as Finder does;
 //! rclone alone writes nothing when there is no file. Ignored by default.
 
+mod common;
+
+use std::path::Path;
 use std::time::Duration;
 
 use rspace_rclone_rc::{ArgValue, Daemon, Operation, Service, detect};
@@ -10,8 +13,8 @@ use rspace_rclone_rc::{ArgValue, Daemon, Operation, Service, detect};
 async fn copying_an_empty_folder_creates_it() {
     let rclone = detect().expect("rclone");
     let tmp = tempfile::tempdir().unwrap();
-    // Canonical: rclone's local backend doesn't follow macOS's `/var` symlink.
-    let root = tmp.path().canonicalize().unwrap();
+    let abs = common::remote_path(&tmp);
+    let root = Path::new(&abs);
     std::fs::create_dir_all(root.join("src/empty")).unwrap();
     std::fs::create_dir_all(root.join("dst")).unwrap();
 
@@ -21,10 +24,9 @@ async fn copying_an_empty_folder_creates_it() {
         .await
         .expect("daemon");
     let service = Service::from_daemon(tokio::runtime::Handle::current(), daemon);
-    let path =
-        |p: &std::path::Path| ArgValue::Path { remote: "loc".into(), path: p.to_string_lossy().into(), is_dir: true };
+    let path = |p: &str| ArgValue::Path { remote: "loc".into(), path: format!("{abs}/{p}"), is_dir: true };
 
-    let args = vec![path(&root.join("src/empty")), path(&root.join("dst"))];
+    let args = vec![path("src/empty"), path("dst")];
     let jobid = service.run_operation(Operation::Copy, args, "rspace-test/0".into()).await.expect("submit copy");
     for _ in 0..50 {
         let st = service.job_status(jobid).await.expect("job/status");

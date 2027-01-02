@@ -628,7 +628,7 @@ mod error_tests {
 }
 
 /// `--rc-serve` serves objects at `/[fs]/path` (literal brackets). The fs is
-/// rooted like [`fs_split`]'s, so an absolute local path serves from `/`.
+/// rooted like [`fs_split`]'s, so an absolute local path serves from its root.
 fn object_url(base: &str, remote: &str, path: &str) -> Result<reqwest::Url, String> {
     let mut url = reqwest::Url::parse(base).map_err(|e| e.to_string())?;
     let (fs, rel) = crate::ops::fs_split(remote, path);
